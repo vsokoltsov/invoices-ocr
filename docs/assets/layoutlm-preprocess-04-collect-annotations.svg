@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="406" viewBox="0 0 960 406" role="img" aria-labelledby="title description">
+<title id="title">Collect the reference boxes</title>
+<desc id="description">Look up configured field paths and pair each listed page with its annotation box.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="406" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">04</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Collect the reference boxes</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Look up configured field paths and pair each listed page with its annotation box.</text>
+<rect x="27" y="105" width="452" height="231" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · selected entries in json_data</text>
+<text x="43" y="170" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">invoice.seller_name</text>
+<text x="43" y="194" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">  pages: [0]</text>
+<text x="43" y="218" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">  bbox: [[0.10, 0.10, 0.30, 0.30]]</text>
+<text x="43" y="242" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">invoice.invoice_number</text>
+<text x="43" y="266" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">  pages: [0]</text>
+<text x="43" y="290" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">  bbox: [[0.64, 0.24, 0.72, 0.31]]</text>
+<path d="M490 218 L521 218" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="532" y="105" width="401" height="231" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="548" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · annotations</text>
+<text x="548" y="172" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[0] SELLER_NAME, page 0</text>
+<text x="548" y="202" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">    box: [0.10, 0.10, 0.30, 0.30]</text>
+<text x="548" y="232" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[1] INVOICE_NUMBER, page 0</text>
+<text x="548" y="262" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">    box: [0.64, 0.24, 0.72, 0.31]</text>
+<text x="29" y="366" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">An annotation ID is the position in this list. Each page-and-box pair gets its own entry.</text>
+<text x="29" y="390" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">The annotation boxes use the 0–1 page scale. Word matching happens in the next step.</text>
+</svg>

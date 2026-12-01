@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="526" viewBox="0 0 960 526" role="img" aria-labelledby="title description">
+<title id="title">Match words to annotation boxes</title>
+<desc id="description">For each OCR word, consider boxes on the same page that cover at least 50% of the word by default.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="526" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">05</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Match words to annotation boxes</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">For each OCR word, consider boxes on the same page that cover at least 50% of the word by default.</text>
+<rect x="27" y="105" width="391" height="239" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · OCR words inside reference boxes</text>
+<rect x="43" y="151" width="357" height="166" rx="8" fill="#ffffff" stroke="#d5dfeb"/>
+<rect x="78.7" y="192.5" width="71.39999999999999" height="82.99999999999999" rx="4" fill="#e3f5ef" stroke="#00665c"/>
+<rect x="271.48" y="250.59999999999997" width="28.559999999999985" height="29.05" rx="4" fill="#e3f5ef" stroke="#00665c"/>
+<rect x="78.7" y="192.5" width="71.39999999999999" height="20.749999999999996" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="81.7" y="206.875" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">ACME</text>
+<rect x="78.7" y="254.75" width="32.129999999999995" height="20.749999999999996" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="81.7" y="269.125" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">LTD</text>
+<rect x="275.05" y="192.5" width="71.39999999999998" height="20.749999999999996" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="278.05" y="206.875" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">Invoice</text>
+<rect x="275.05" y="254.75" width="17.849999999999977" height="20.749999999999996" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="278.05" y="269.125" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">42</text>
+<text x="50" y="165" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" font-weight="700" fill="#00665c">Seller name</text>
+<text x="281" y="309" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" font-weight="700" fill="#00665c">Invoice number</text>
+<path d="M428 216 L469 216" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="479" y="105" width="454" height="239" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="495" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · assigned words on page 0</text>
+<rect x="493" y="149" width="424" height="31" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="503" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">Word</text>
+<text x="602" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">Coverage</text>
+<text x="710" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">Owner ID</text>
+<rect x="493" y="180" width="424" height="31" rx="0" fill="#ffffff" stroke="none"/>
+<text x="503" y="201" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">ACME</text>
+<text x="602" y="201" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">100%</text>
+<text x="710" y="201" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">0 (SELLER_NAME)</text>
+<rect x="493" y="211" width="424" height="31" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="503" y="232" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">LTD</text>
+<text x="602" y="232" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">100%</text>
+<text x="710" y="232" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">0 (SELLER_NAME)</text>
+<rect x="493" y="242" width="424" height="31" rx="0" fill="#ffffff" stroke="none"/>
+<text x="503" y="263" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">Invoice</text>
+<text x="602" y="263" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">0%</text>
+<text x="710" y="263" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">None</text>
+<rect x="493" y="273" width="424" height="31" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="503" y="294" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">42</text>
+<text x="602" y="294" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">100%</text>
+<text x="710" y="294" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">1 (INVOICE_NUMBER)</text>
+<text x="495" y="327" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#00665c">Matched annotation IDs: {0, 1}</text>
+<rect x="27" y="360" width="906" height="132" rx="10" fill="#fff1dc" stroke="none"/>
+<text x="43" y="387" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#884609">When several boxes qualify</text>
+<text x="43" y="415" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Rank by coverage rounded to one decimal place, then by smaller box, then by lower annotation ID.</text>
+<text x="43" y="442" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">A full-height overlap of 0.14 across ACME’s 0.20 width covers 70% of its box.</text>
+<text x="43" y="469" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">ACME’s word box [0.10, 0.10, 0.30, 0.15] becomes [100, 100, 300, 150].</text>
+</svg>

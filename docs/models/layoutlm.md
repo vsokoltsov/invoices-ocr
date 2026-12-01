@@ -307,6 +307,59 @@ New input embeddings are:
 
 ## Implementation
 
+### Preprocessing
+
+Preprocessing turns existing OCR words and reference annotation boxes into labeled page records. Steps 1–2 are shared DocILE preparation. Steps 3–7 are the LayoutLM label-building pipeline. Training can reuse saved page records. When it builds pages from prepared document rows, it starts at step 3.
+
+The diagrams use a one-page invoice with two blocks. The left block contains the seller name `ACME LTD`. The right block contains the heading `Invoice` and the invoice number `42`.
+
+#### 1. Flatten OCR and put words in row order
+
+`ExtractOCRWords` reads the existing OCR hierarchy (pages, blocks, lines, and words) and makes one flat word list per document. It skips blank words and, by default, uses adjusted OCR boxes when they are available. The shared preparation also maps DocILE annotations to invoice field names. Then `OrderOCRWords` sorts the words by page, from top to bottom by row and left to right within each row. It joins them with spaces and records each word’s start and end character positions.
+
+![Nested OCR words become a flat list. Row ordering produces ACME Invoice LTD 42 and assigns character positions to each word.](../assets/layoutlm-preprocess-01-ocr-reading-order.svg)
+
+#### 2. Apply XY-cut to set the block reading order
+
+The `preprocess layoutlm` command runs XY-cut by default. It tries to split each page at a wide empty gap between word boxes. It looks for a gap between left and right blocks first, then for a gap between top and bottom blocks. It repeats inside each block. When no suitable gap remains, it reads the block by row. In this example it reads `ACME LTD` together before moving to the right block. It rebuilds the text and offsets in the new order. Use `--no-xy-cut` to keep the row order from step 1. [XY-cut details](../xy_cut.md)
+
+![The same word boxes appear in row order before XY-cut and in block order after it. The order changes from ACME Invoice LTD 42 to ACME LTD Invoice 42.](../assets/layoutlm-preprocess-02-xy-cut.svg)
+
+#### 3. Decode the document columns
+
+`DecodeDocuments` copies the DataFrame and reads `json_data` and `text_with_boxes`. It parses any JSON strings in those columns and converts nested NumPy arrays and values to Python lists and values. The OCR words and annotation coordinates keep their original values.
+
+![A JSON string becomes a Python dictionary, and stored OCR arrays become Python lists.](../assets/layoutlm-preprocess-03-decode-documents.svg)
+
+#### 4. Collect the reference annotation boxes
+
+`CollectAnnotations` looks up the configured fields, such as `invoice.seller_name`. For each occurrence it pairs a page number with its box, checks both, and adds an entry with the field name, zero-based page number, and box. A field listed on several pages gives one entry per page-and-box pair. The entry’s position in the list becomes its annotation ID.
+
+![Seller name and invoice number become two annotations on page 0, with IDs 0 and 1 and boxes on the 0–1 scale.](../assets/layoutlm-preprocess-04-collect-annotations.svg)
+
+#### 5. Assign each OCR word to an annotation
+
+`AssignWords` visits words in character-offset order. For each word it checks boxes on the same page. Coverage is the area shared by the two boxes divided by the **word box area**. A box qualifies if it covers at least the configured fraction of the word, which defaults to 50%. Among qualifying boxes, the highest coverage rounded to one decimal place wins. If that is tied, the smaller annotation box wins. If both are tied, the lower annotation ID wins.
+
+The output groups words by page, records the winning annotation ID or `None` for each word, and keeps the set of annotation IDs that received a word. It also scales the OCR boxes from 0–1 to integer coordinates on the 0–1000 page scale.
+
+![ACME and LTD go to the seller name, 42 goes to the invoice number, and Invoice has no owner. The step also scales each OCR box and records the matched annotation IDs.](../assets/layoutlm-preprocess-05-assign-words.svg)
+
+#### 6. Check that the annotations received words
+
+`ValidateMatches` rejects a document if it has no OCR words or if any selected annotation received no word. It uses a specific reason, `superseded_by_nested_annotation`, when an unmatched box covers **more than 80% of a matched annotation box** on the same page. In the diagram, the added address box covers the name box, but the smaller name box wins both words. The unmatched address box still causes the document to be rejected.
+
+![The example passes because both annotation IDs have words. A variant fails when an added address box surrounds the winning name box and receives no words itself.](../assets/layoutlm-preprocess-06-validate-matches.svg)
+
+#### 7. Create the page records
+
+`CreatePages` makes one record for each page with OCR words. A word with no owner gets `O`. A word that starts a span gets a `B-` label. A word immediately after another word with the same annotation ID gets an `I-` label. A new page starts the sequence again. The code stores these labels as numeric IDs.
+
+Each record contains `document_id`, `pdf_path`, `page`, `words`, `boxes`, and `labels`. The last three lists line up by index. These are the records passed to `InvoiceDataset`.
+
+![The four words become one page record with four aligned boxes and label IDs 7, 8, 0, and 9.](../assets/layoutlm-preprocess-07-create-pages.svg)
+
+
 ### Dataset
 
 #### Parameters

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" role="img" aria-labelledby="title description">
+<title id="title">Build the labeled page record</title>
+<desc id="description">Follow the assigned words in order. The first word of a span gets B-, the next gets I-.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="520" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">07</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Build the labeled page record</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Follow the assigned words in order. The first word of a span gets B-, the next gets I-.</text>
+<rect x="27" y="105" width="352" height="245" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · validated assignments</text>
+<rect x="43" y="150" width="320" height="34" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="53" y="171" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" font-weight="700" fill="#16263a">Word</text>
+<text x="144" y="171" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" font-weight="700" fill="#16263a">Owner</text>
+<text x="221" y="171" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" font-weight="700" fill="#16263a">Label ID</text>
+<rect x="43" y="184" width="320" height="34" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="205" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">ACME</text>
+<text x="144" y="205" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">0</text>
+<text x="221" y="205" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">7  (B-SELLER_NAME)</text>
+<rect x="43" y="218" width="320" height="34" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="53" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">LTD</text>
+<text x="144" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">0</text>
+<text x="221" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">8  (I-SELLER_NAME)</text>
+<rect x="43" y="252" width="320" height="34" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="273" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">Invoice</text>
+<text x="144" y="273" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">None</text>
+<text x="221" y="273" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">0  (O)</text>
+<rect x="43" y="286" width="320" height="34" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="53" y="307" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">42</text>
+<text x="144" y="307" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">1</text>
+<text x="221" y="307" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="13" font-weight="400" fill="#16263a">9  (B-INVOICE_NUMBER)</text>
+<path d="M388 224 L421 224" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="433" y="105" width="500" height="348" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="449" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · one record for page 0</text>
+<text x="451" y="165" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">{</text>
+<text x="451" y="190" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">  &quot;document_id&quot;: &quot;demo-42&quot;,</text>
+<text x="451" y="215" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">  &quot;pdf_path&quot;: &quot;demo-42.pdf&quot;,</text>
+<text x="451" y="240" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">  &quot;page&quot;: 0,</text>
+<text x="451" y="265" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">  &quot;words&quot;: [&quot;ACME&quot;, &quot;LTD&quot;, &quot;Invoice&quot;, &quot;42&quot;],</text>
+<text x="451" y="290" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">  &quot;boxes&quot;: [[100, 100, 300, 150],</text>
+<text x="451" y="315" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">            [100, 250, 190, 300],</text>
+<text x="451" y="340" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">            [650, 100, 850, 150],</text>
+<text x="451" y="365" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">            [650, 250, 700, 300]],</text>
+<text x="451" y="390" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">  &quot;labels&quot;: [7, 8, 0, 9]</text>
+<text x="451" y="415" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">}</text>
+<text x="29" y="487" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Words, boxes, and labels line up by index. These are the page records the dataset reads.</text>
+</svg>

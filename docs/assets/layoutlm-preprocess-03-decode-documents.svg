@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="350" viewBox="0 0 960 350" role="img" aria-labelledby="title description">
+<title id="title">Decode the two input columns</title>
+<desc id="description">Make a copy of the input rows so the label-building steps can read Python values.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="350" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">03</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Decode the two input columns</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Make a copy of the input rows so the label-building steps can read Python values.</text>
+<rect x="27" y="105" width="426" height="194" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · stored values</text>
+<text x="43" y="167" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">json_data · JSON text</text>
+<text x="43" y="193" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">&#x27;{&quot;metadata&quot;: {&quot;page_count&quot;: 1}, …}&#x27;</text>
+<text x="43" y="236" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">text_with_boxes · list or stored array</text>
+<text x="43" y="263" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">array([{&quot;text&quot;: &quot;ACME&quot;, …}, …])</text>
+<path d="M464 205 L500 205" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="511" y="105" width="422" height="194" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="527" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · Python containers</text>
+<text x="527" y="167" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">json_data · dictionary</text>
+<text x="527" y="193" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">{&quot;metadata&quot;: {&quot;page_count&quot;: 1}, …}</text>
+<text x="527" y="236" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">text_with_boxes · list of dictionaries</text>
+<text x="527" y="263" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[{&quot;text&quot;: &quot;ACME&quot;, …}, …]</text>
+<text x="29" y="328" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Both examples are shortened. The words, boxes, page numbers, and offsets keep their values.</text>
+</svg>

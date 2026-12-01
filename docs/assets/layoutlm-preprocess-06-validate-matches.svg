@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="445" viewBox="0 0 960 445" role="img" aria-labelledby="title description">
+<title id="title">Check that every annotation received a word</title>
+<desc id="description">Validation checks which annotation IDs won at least one OCR word.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="445" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">06</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Check that every annotation received a word</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Validation checks which annotation IDs won at least one OCR word.</text>
+<rect x="27" y="105" width="344" height="292" rx="12" fill="#e3f5ef" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#00665c">Example invoice · accepted</text>
+<text x="43" y="180" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Annotations: {0, 1}</text>
+<text x="43" y="206" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Assigned IDs: {0, 1}</text>
+<text x="43" y="251" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">Both boxes received words.</text>
+<text x="43" y="284" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Return the words grouped by page.</text>
+<rect x="389" y="105" width="544" height="292" rx="12" fill="#fff1dc" stroke="#d5dfeb"/>
+<text x="405" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#884609">Variant · an added address box is rejected</text>
+<rect x="405" y="151" width="271" height="164" rx="8" fill="#ffffff" stroke="#d5dfeb"/>
+<rect x="426.68" y="183.8" width="75.88" height="102.5" rx="4" fill="#fff1dc" stroke="#884609"/>
+<rect x="432.1" y="192.0" width="54.199999999999996" height="81.99999999999999" rx="4" fill="#e3f5ef" stroke="#00665c"/>
+<rect x="432.1" y="192.0" width="54.199999999999996" height="20.499999999999993" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="435.1" y="206.25" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">ACME</text>
+<rect x="432.1" y="253.5" width="24.39" height="20.499999999999993" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="435.1" y="267.75" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">LTD</text>
+<rect x="581.15" y="192.0" width="54.19999999999999" height="20.499999999999993" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="584.15" y="206.25" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">Invoice</text>
+<rect x="581.15" y="253.5" width="13.549999999999981" height="20.499999999999993" rx="3" fill="#e8f1ff" stroke="#124fa3"/>
+<text x="584.15" y="267.75" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#124fa3">42</text>
+<text x="691" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Larger address box</text>
+<text x="691" y="201" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">covers the name box.</text>
+<text x="691" y="227" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">The smaller name box</text>
+<text x="691" y="253" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">wins ACME and LTD.</text>
+<text x="691" y="279" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Address gets no words.</text>
+<text x="405" y="347" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="400" fill="#16263a">100% of the selected name box lies inside the unmatched address box.</text>
+<text x="405" y="373" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#884609">Recorded reason: superseded_by_nested_annotation</text>
+<text x="29" y="425" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">A document with no OCR words or an annotation without an assigned word is rejected.</text>
+</svg>
