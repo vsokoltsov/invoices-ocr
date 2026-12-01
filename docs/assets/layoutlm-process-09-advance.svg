@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="634" viewBox="0 0 960 634" role="img" aria-labelledby="title description">
+<title id="title">Finish the page, then move to the next page</title>
+<desc id="description">After saving a sample, set start = end. Advance to the next page after all its words are used. The result shows all seven keys of dataset[1], including both repeated LTD boxes and the shared full-page image tensor.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="634" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">09</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Finish the page, then move to the next page</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">After saving a sample, set start = end. Advance to the next page after all its words are used.</text>
+<rect x="27" y="108" width="278" height="158" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="136" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Save sample 0</text>
+<text x="43" y="169" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">Page 0 · words [0, 2)</text>
+<text x="43" y="196" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">Invoice, ACME</text>
+<text x="43" y="223" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">start ← 2</text>
+<path d="M314 188 L336 188" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="346" y="108" width="278" height="158" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="362" y="136" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Save sample 1</text>
+<text x="362" y="169" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">Page 0 · words [2, 4)</text>
+<text x="362" y="196" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">LTD, 42</text>
+<text x="362" y="223" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">start ← 4 (page done)</text>
+<path d="M633 188 L655 188" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="665" y="108" width="268" height="158" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="681" y="136" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Read the next page</text>
+<text x="681" y="169" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">page_index ← 1</text>
+<text x="681" y="196" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">Load its own full image.</text>
+<text x="681" y="223" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">Start again at word 0.</text>
+<rect x="27" y="281" width="906" height="329" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<rect x="43" y="326" width="874" height="239" rx="8" fill="#e3f5ef"/>
+<g font-family="system-ui,-apple-system,'Segoe UI',sans-serif">
+<text x="43" y="311" font-size="18" font-weight="700" fill="#00665c">Result · dataset[1] returns the LTD + 42 sample</text>
+<text x="43" y="591" font-size="17" fill="#455873">With only page 0, len(dataset) is 2. Both samples use the same full-page image tensor.</text>
+</g>
+<g xml:space="preserve" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" fill="#16263a">
+<text x="59" y="350">{</text>
+<text x="59" y="372">  "input_ids": tensor([0, 104, 105, 106, 2, 1]),</text>
+<text x="59" y="394">  "attention_mask": tensor([1, 1, 1, 1, 1, 0]),</text>
+<text x="59" y="416">  "bbox": tensor([[0, 0, 0, 0], [225, 240, 290, 290], [225, 240, 290, 290],</text>
+<text x="59" y="438">                  [100, 360, 140, 410], [1000, 1000, 1000, 1000], [0, 0, 0, 0]]),</text>
+<text x="59" y="460">  "labels": tensor([-100, 7, -100, 9, -100, -100]),</text>
+<text x="59" y="482">  "word_ids": tensor([-1, 2, -1, 3, -1, -1]),</text>
+<text x="59" y="504">  "page_index": tensor(0),</text>
+<text x="59" y="526">  "pixel_values": page_0_image_tensor,  <tspan fill="#00665c"># float tensor, shape (3, 224, 224)</tspan></text>
+<text x="59" y="548">}</text>
+</g>
+</svg>

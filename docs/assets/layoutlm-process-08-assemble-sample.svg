@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="476" viewBox="0 0 960 476" role="img" aria-labelledby="title description">
+<title id="title">Assemble and store the sample</title>
+<desc id="description">Pad the text arrays, convert them to integer tensors, and attach the floating-point page image.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="476" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">08</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Assemble and store the sample</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Pad the text arrays, convert them to integer tensors, and attach the floating-point page image.</text>
+<rect x="27" y="105" width="906" height="298" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · dataset[0]</text>
+<rect x="42" y="148" width="874" height="30" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="52" y="169" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Key</text>
+<text x="262" y="169" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Example value</text>
+<text x="748" y="169" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Tensor shape</text>
+<rect x="42" y="178" width="874" height="30" rx="0" fill="#ffffff" stroke="none"/>
+<text x="52" y="199" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">input_ids</text>
+<text x="262" y="199" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[0,101,102,103,2,1]</text>
+<text x="748" y="199" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[6]</text>
+<rect x="42" y="208" width="874" height="30" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="52" y="229" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">attention_mask</text>
+<text x="262" y="229" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[1,1,1,1,1,0]</text>
+<text x="748" y="229" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[6]</text>
+<rect x="42" y="238" width="874" height="30" rx="0" fill="#ffffff" stroke="none"/>
+<text x="52" y="259" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">bbox</text>
+<text x="262" y="259" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[zero,A,A,B,end_box,zero]</text>
+<text x="748" y="259" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[6,4]</text>
+<rect x="42" y="268" width="874" height="30" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="52" y="289" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">labels</text>
+<text x="262" y="289" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[-100,0,-100,7,-100,-100]</text>
+<text x="748" y="289" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[6]</text>
+<rect x="42" y="298" width="874" height="30" rx="0" fill="#ffffff" stroke="none"/>
+<text x="52" y="319" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">word_ids</text>
+<text x="262" y="319" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[-1,0,-1,1,-1,-1]</text>
+<text x="748" y="319" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[6]</text>
+<rect x="42" y="328" width="874" height="30" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="52" y="349" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">page_index</text>
+<text x="262" y="349" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">0</text>
+<text x="748" y="349" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[] (scalar)</text>
+<rect x="42" y="358" width="874" height="30" rx="0" fill="#e3f5ef" stroke="none"/>
+<text x="52" y="379" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">pixel_values</text>
+<text x="262" y="379" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">shared full-page image tensor</text>
+<text x="748" y="379" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[3,224,224]</text>
+<text x="29" y="430" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Model input: input_ids, attention_mask, bbox, pixel_values. Training target: labels.</text>
+<text x="29" y="453" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Report lookup: page_index and word_ids. A and B are the OCR boxes shown in steps 1 and 6.</text>
+</svg>

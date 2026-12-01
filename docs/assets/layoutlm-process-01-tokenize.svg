@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="379" viewBox="0 0 960 379" role="img" aria-labelledby="title description">
+<title id="title">Tokenize the whole page</title>
+<desc id="description">Read the prepared words and boxes. Keep every token piece and its source word index.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="379" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">01</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Tokenize the whole page</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Read the prepared words and boxes. Keep every token piece and its source word index.</text>
+<rect x="27" y="105" width="453" height="229" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · prepared page record</text>
+<rect x="43" y="149" width="420" height="32" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="53" y="171" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Index</text>
+<text x="118" y="171" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Word</text>
+<text x="210" y="171" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Box</text>
+<text x="385" y="171" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Label ID</text>
+<rect x="43" y="181" width="420" height="32" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="203" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">0</text>
+<text x="118" y="203" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Invoice</text>
+<text x="210" y="203" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[100,120,240,170]</text>
+<text x="385" y="203" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">0</text>
+<rect x="43" y="213" width="420" height="32" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="53" y="235" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">1</text>
+<text x="118" y="235" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">ACME</text>
+<text x="210" y="235" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[100,240,210,290]</text>
+<text x="385" y="235" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">7</text>
+<rect x="43" y="245" width="420" height="32" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="267" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">2</text>
+<text x="118" y="267" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">LTD</text>
+<text x="210" y="267" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[225,240,290,290]</text>
+<text x="385" y="267" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">8</text>
+<rect x="43" y="277" width="420" height="32" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="53" y="299" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">3</text>
+<text x="118" y="299" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">42</text>
+<text x="210" y="299" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">[100,360,140,410]</text>
+<text x="385" y="299" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">9</text>
+<path d="M490 218 L523 218" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="533" y="105" width="400" height="229" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="549" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · tokenizer fields the dataset reads</text>
+<rect x="548" y="149" width="370" height="32" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="558" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" font-weight="700" fill="#16263a">Field</text>
+<text x="698" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" font-weight="700" fill="#16263a">Value</text>
+<rect x="548" y="181" width="370" height="32" rx="0" fill="#ffffff" stroke="none"/>
+<text x="558" y="202" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">input_ids</text>
+<text x="698" y="202" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">[101,102,103,104,105,106]</text>
+<rect x="548" y="213" width="370" height="32" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="558" y="234" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">word_ids()</text>
+<text x="698" y="234" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">[0,  0,  1,  2,  2,  3]</text>
+<text x="548" y="269" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Invoice → 101, 102     ACME → 103</text>
+<text x="548" y="295" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">LTD     → 104, 105     42   → 106</text>
+<text x="29" y="358" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">The token IDs are illustrative. No start token, end token, or truncation is applied here.</text>
+</svg>

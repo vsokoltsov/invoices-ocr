@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="374" viewBox="0 0 960 374" role="img" aria-labelledby="title description">
+<title id="title">Choose the next complete-word window</title>
+<desc id="description">Example budget: max_length 6 − 2 special tokens = 4 positions for OCR pieces.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="374" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">04</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Choose the next complete-word window</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Example budget: max_length 6 − 2 special tokens = 4 positions for OCR pieces.</text>
+<rect x="27" y="107" width="554" height="225" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="135" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · try each word from start = 0</text>
+<rect x="43" y="152" width="521" height="34" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="53" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Word</text>
+<text x="153" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Pieces</text>
+<text x="244" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Total if added</text>
+<text x="368" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#16263a">Decision</text>
+<rect x="43" y="186" width="521" height="34" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="209" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Invoice</text>
+<text x="153" y="209" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">2</text>
+<text x="244" y="209" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">2</text>
+<text x="368" y="209" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Add → end = 1</text>
+<rect x="43" y="220" width="521" height="34" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="53" y="243" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">ACME</text>
+<text x="153" y="243" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">1</text>
+<text x="244" y="243" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">3</text>
+<text x="368" y="243" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Add → end = 2</text>
+<rect x="43" y="254" width="521" height="34" rx="0" fill="#fff1dc" stroke="none"/>
+<text x="53" y="277" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">LTD</text>
+<text x="153" y="277" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">2</text>
+<text x="244" y="277" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">5</text>
+<text x="368" y="277" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="16" font-weight="400" fill="#16263a">Stop → 1 slot left</text>
+<path d="M591 217 L626 217" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="636" y="107" width="297" height="225" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="652" y="135" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · window bounds</text>
+<text x="652" y="172" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="400" fill="#16263a">start = 0, end = 2</text>
+<text x="652" y="198" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="400" fill="#16263a">Take words 0 and 1.</text>
+<text x="652" y="224" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="400" fill="#16263a">Use 3 of 4 OCR positions.</text>
+<rect x="652" y="255" width="263" height="50" rx="8" fill="#e3f5ef" stroke="none"/>
+<text x="664" y="286" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#00665c">Next window starts at LTD.</text>
+<text x="29" y="356" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">end is the first word outside the window. The text windows do not overlap.</text>
+</svg>

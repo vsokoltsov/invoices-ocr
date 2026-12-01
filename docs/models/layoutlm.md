@@ -307,6 +307,58 @@ New input embeddings are:
 
 ## Implementation
 
+### Dataset
+
+#### Parameters
+
+- `pages` contains prepared OCR words, their bounding boxes and target labels, and the document ID, page number, and PDF path.
+- `tokenizer` converts each OCR word into one or more numeric token IDs.
+- `converter` loads a cached page image or renders the page from the PDF. `image_processor` turns that image into the tensor the model reads.
+- `ignore_index` defaults to `-100`. The loss and metrics skip positions with this target.
+- `max_length` defaults to `512`. It counts text token pieces, special tokens, and padding.
+
+#### Process
+
+The dataset prepares each page once. Steps 1–3 prepare the whole page. Steps 4–8 repeat for each text window on that page. Step 9 shows when the dataset advances to the next page. Each window is one sample and uses the full image of its source page.
+
+The diagrams follow one example invoice with four OCR words: `Invoice`, `ACME`, `LTD`, and `42`. The example uses illustrative token IDs and sets `max_length = 6` so the split and padding are easy to see. Boxes are in `[left, top, right, bottom]` order on a 0–1000 page scale. Label IDs `0`, `7`, `8`, and `9` stand for `O`, `B-SELLER_NAME`, `I-SELLER_NAME`, and `B-INVOICE_NUMBER`.
+
+1. **Tokenize the whole page.** Check that every OCR word has a box and a label. Read the token IDs and the source word index of every piece. For example, both pieces of `Invoice` point to word `0`.
+
+   ![Prepared invoice words, boxes, and labels go into the tokenizer. It returns six token pieces with source word indexes 0, 0, 1, 2, 2, and 3.](../assets/layoutlm-process-01-tokenize.svg)
+
+2. **Load and process the page image.** Use the document ID, page number, and resolution to look up a cached PNG. If it is missing, render that page from the PDF and cache it. The image processor returns a tensor for the full RGB page.
+
+   ![Page metadata leads to a cached or rendered RGB image. The image processor returns a full-page tensor with an example shape of 3 by 224 by 224.](../assets/layoutlm-process-02-page-image.svg)
+
+3. **Group the pieces by OCR word.** Pair each token ID with its word index. This turns the flat token list into four lists, one per OCR word. A word with two pieces moves as a unit when the text is split into windows.
+
+   ![The six token IDs are regrouped into lists for Invoice, ACME, LTD, and 42 using their source word indexes.](../assets/layoutlm-process-03-group-pieces.svg)
+
+4. **Choose the words for the next window.** Reserve two of the six positions for special tokens. `Invoice` and `ACME` use three of the four text positions. The two pieces of `LTD` would overflow the budget, so `LTD` starts the next window.
+
+   ![Invoice and ACME fit in the four-piece budget. LTD would bring the total to five, so the first window uses word indexes 0 and 1 and stops at index 2.](../assets/layoutlm-process-04-choose-window.svg)
+
+5. **Add the start token.** Read its ID from the tokenizer. Give it a zero box, the ignored target `-100`, and word index `-1` because it has no source OCR word.
+
+   ![The start token creates the first entry in four lists with ID 0, a zero box, label minus 100, and word index minus 1.](../assets/layoutlm-process-05-start-token.svg)
+
+6. **Add text, boxes, and target labels.** Copy each word’s box to every piece. Give the first piece the target and source word index. The model still reads the later pieces, which have no target of their own. If a window starts inside a field, change its first word’s target from `I-` to `B-` for that window. Here, that happens to `LTD` in the second window.
+
+   ![Both Invoice pieces share box A. Only the first piece receives the O target and source index 0. LTD starts the second window and receives B-SELLER_NAME in that sample.](../assets/layoutlm-process-06-align-labels.svg)
+
+7. **Add the end token and count the padding.** The start token, three OCR pieces, and end token take five positions. All five have attention value `1`. The sample needs one padding position to reach six.
+
+   ![The first window grows from four to five positions after the end token. Adding one pad next gives five attention values of 1 followed by 0.](../assets/layoutlm-process-07-end-and-padding.svg)
+
+8. **Assemble and store the sample.** Pad the text arrays, convert them to integer tensors, and attach the floating-point page image tensor. The sample also carries the training targets and the indexes used to trace predictions back to the page.
+
+   ![The stored sample lists all seven keys, example values, and shapes, including six token IDs, six boxes, and the full page image.](../assets/layoutlm-process-08-assemble-sample.svg)
+
+9. **Finish the page and continue.** Start another window at the first unread word. Once all the words on the page are used, move to the next page. If the example has only one page, `len(dataset)` is `2`, and `dataset[1]` returns the saved window for `LTD` and `42`.
+
+   ![Page 0 yields two samples. The complete dataset[1] dictionary shows token IDs, attention mask, boxes, labels, word indexes, page index, and the shared full-page image tensor.](../assets/layoutlm-process-09-advance.svg)
+
 ## Experiments
 
 ### 24.11.2026

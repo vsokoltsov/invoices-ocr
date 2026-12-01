@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="405" viewBox="0 0 960 405" role="img" aria-labelledby="title description">
+<title id="title">Add the end token and compute padding</title>
+<desc id="description">Window 1 has one start token and three OCR pieces. The end token brings the length to five.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="405" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">07</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Add the end token and compute padding</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Window 1 has one start token and three OCR pieces. The end token brings the length to five.</text>
+<rect x="27" y="107" width="906" height="242" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="135" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input → add end token → calculate how many pads to add in step 8</text>
+<rect x="43" y="150" width="865" height="35" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="53" y="174" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">State</text>
+<text x="273" y="174" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">Token IDs</text>
+<text x="568" y="174" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">Attention mask</text>
+<rect x="43" y="185" width="865" height="35" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="209" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">Before end token</text>
+<text x="273" y="209" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[0,101,102,103]</text>
+<text x="568" y="209" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">—</text>
+<rect x="43" y="220" width="865" height="35" rx="0" fill="#e3f5ef" stroke="none"/>
+<text x="53" y="244" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">After adding end</text>
+<text x="273" y="244" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[0,101,102,103,2]</text>
+<text x="568" y="244" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[1,1,1,1,1]</text>
+<rect x="43" y="255" width="865" height="35" rx="0" fill="#e8f1ff" stroke="none"/>
+<text x="53" y="279" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">After step 8 padding</text>
+<text x="273" y="279" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[0,101,102,103,2,1]</text>
+<text x="568" y="279" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[1,1,1,1,1,0]</text>
+<text x="43" y="321" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">End box [1000,1000,1000,1000]   ·   Label −100   ·   Word index −1</text>
+<text x="29" y="376" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">padding = 6 − 5 = 1. The end token has attention 1. The pad token has attention 0.</text>
+</svg>

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="368" viewBox="0 0 960 368" role="img" aria-labelledby="title description">
+<title id="title">Group token pieces by OCR word</title>
+<desc id="description">Pair each token ID with its word index, then append it to that word’s list.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="368" rx="18" fill="#f4f7fb" stroke="none"/>
+<rect x="27" y="24" width="42" height="33" rx="8" fill="#124fa3" stroke="none"/>
+<text x="48" y="47" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#ffffff">03</text>
+<text x="82" y="50" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="28" font-weight="700" fill="#16263a">Group token pieces by OCR word</text>
+<text x="29" y="82" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Pair each token ID with its word index, then append it to that word’s list.</text>
+<rect x="27" y="108" width="396" height="209" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="136" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · parallel tokenizer arrays</text>
+<rect x="42" y="154" width="364" height="32" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="52" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">Position</text>
+<text x="184" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">0</text>
+<text x="229" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">1</text>
+<text x="266" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">2</text>
+<text x="303" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">3</text>
+<text x="340" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">4</text>
+<text x="377" y="175" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="700" fill="#16263a">5</text>
+<rect x="42" y="186" width="364" height="32" rx="0" fill="#ffffff" stroke="none"/>
+<text x="52" y="207" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">Token ID</text>
+<text x="184" y="207" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">101</text>
+<text x="229" y="207" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">102</text>
+<text x="266" y="207" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">103</text>
+<text x="303" y="207" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">104</text>
+<text x="340" y="207" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">105</text>
+<text x="377" y="207" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">106</text>
+<rect x="42" y="218" width="364" height="32" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="52" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">Word index</text>
+<text x="184" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">0</text>
+<text x="229" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">0</text>
+<text x="266" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">1</text>
+<text x="303" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">2</text>
+<text x="340" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">2</text>
+<text x="377" y="239" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="15" font-weight="400" fill="#16263a">3</text>
+<text x="42" y="285" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#455873">The first two IDs both came from Invoice.</text>
+<path d="M435 210 L487 210" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="498" y="108" width="435" height="209" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="514" y="136" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Output · pieces[word_index]</text>
+<rect x="514" y="149" width="400" height="30" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="524" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">Word index</text>
+<text x="675" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">Word</text>
+<text x="774" y="170" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#16263a">Token IDs</text>
+<rect x="514" y="179" width="400" height="30" rx="0" fill="#e3f5ef" stroke="none"/>
+<text x="524" y="200" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">0</text>
+<text x="675" y="200" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">Invoice</text>
+<text x="774" y="200" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[101, 102]</text>
+<rect x="514" y="209" width="400" height="30" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="524" y="230" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">1</text>
+<text x="675" y="230" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">ACME</text>
+<text x="774" y="230" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[103]</text>
+<rect x="514" y="239" width="400" height="30" rx="0" fill="#e3f5ef" stroke="none"/>
+<text x="524" y="260" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">2</text>
+<text x="675" y="260" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">LTD</text>
+<text x="774" y="260" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[104, 105]</text>
+<rect x="514" y="269" width="400" height="30" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="524" y="290" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">3</text>
+<text x="675" y="290" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">42</text>
+<text x="774" y="290" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">[106]</text>
+<text x="29" y="345" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Reject a word with no pieces or with more pieces than the window can hold.</text>
+</svg>
