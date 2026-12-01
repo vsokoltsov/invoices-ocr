@@ -167,3 +167,22 @@ def test_reason_summary_is_limited_to_three_categories(capsys):
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 4
     assert lines[1:] == ["  a: 1", "  b: 1", "  c: 1"]
+
+
+def test_memorization_rejects_an_incomplete_selected_subset_and_saves_details(tmp_path):
+    from app.datasets.split import DatasetsSplit
+    from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+    from app.pipelines.layoutlm.preprocess import LayoutLMPreprocess
+
+    source = pd.DataFrame({"document_id": ["good", "bad"]})
+    failures = pd.DataFrame(
+        {"document_id": ["bad"], "reason": ["annotation_without_assigned_words"]}
+    )
+    preprocessor = Mock()
+    preprocessor.run.return_value = ([{"document_id": "good", "page": 0}], failures)
+    step = LayoutLMPreprocess(preprocessor, LayoutLMArtifacts(tmp_path), overfit=True)
+    with pytest.raises(ValueError, match="Every selected document"):
+        step.run(DatasetsSplit(source, source.copy(), source.iloc[:0].copy()))
+    preprocessor.run.assert_called_once()
+    assert pd.read_csv(tmp_path / "train_rejected.csv").document_id.tolist() == ["bad"]
+    assert not (tmp_path / "split_manifest.csv").exists()

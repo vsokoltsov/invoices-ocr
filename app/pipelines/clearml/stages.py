@@ -8,7 +8,6 @@ from transformers import set_seed
 from app.aggregates.bert.params import BertPytorchParams
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
 from app.datasets.source import DatasetSource
-from app.datasets.split import DatasetsSplit
 from app.extraction.results import EvaluationResult, TrainingResult
 from app.pipelines.bert.pipeline import BertTrainingPipeline
 from app.pipelines.clearml.artifacts import PreparedData
@@ -55,7 +54,7 @@ class ModelStages:
         """
         frame = self.components.load_source()
         self.components.prepare_run()
-        split = DatasetsSplit.create(frame, self.components.random_seed)
+        split = self.components.split_documents(frame, self.components.random_seed)
         result = self.components.preprocess_step.run(split)
         return PreparedData.for_run(self.components.artifacts.output_dir).save(
             split, result
@@ -115,6 +114,8 @@ class ModelStages:
         Returns:
             Serializable checkpoint and test-metric paths.
         """
+        if self.components.is_overfit:
+            raise ValueError("Memorization runs have no held-out test evaluation")
         _, result = self.load_prepared(prepared)
         loaders = {
             "test": self.components.loader_step.create_loader(
@@ -142,6 +143,10 @@ class ModelStages:
         Raises:
             RuntimeError: This stage is invoked outside a ClearML task.
         """
+        if self.components.is_overfit:
+            raise ValueError(
+                "Memorization runs do not publish models as held-out results"
+            )
         result = EvaluationResult(
             **{key: Path(value) for key, value in evaluated.items()}
         )

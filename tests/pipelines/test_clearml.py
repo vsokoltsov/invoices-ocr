@@ -138,6 +138,48 @@ def test_layoutlm_builds_one_branch_and_preserves_model_settings(tmp_path, monke
     assert run.params["diagnostic_dir"] == str(Path("layoutlm-diagnostics").resolve())
 
 
+@pytest.mark.parametrize("overfit", [False, True])
+def test_layoutlm_selection_survives_serialization_and_overfit_skips_test_tasks(
+    monkeypatch, overfit
+):
+    from dataclasses import asdict
+
+    from app.config import LayoutLMConfig
+
+    config = LayoutLMConfig(
+        _env_file=None, DOCUMENT_IDS=["doc-a", "doc-b"], OVERFIT=overfit
+    )
+    params = LayoutLMTrainingParams(
+        **{name.lower(): getattr(config, name) for name in LayoutLMConfig.model_fields}
+    )
+    controller = Mock()
+    monkeypatch.setattr(
+        pipeline_module, "PipelineController", Mock(return_value=controller)
+    )
+    pipeline = LayoutLMClearMLPipeline(params, ClearMLPipelineParams()).build()
+    assert pipeline.name == ("layoutlm-overfit" if overfit else "layoutlm-training")
+    assert pipeline.runs[0].params["document_ids"] == ["doc-a", "doc-b"]
+    assert (
+        LayoutLMTrainingParams(**pipeline.runs[0].params).document_ids
+        == params.document_ids
+    )
+    assert asdict(params)["overfit"] is overfit
+    pipeline.create()
+    names = [
+        call.kwargs["name"] for call in controller.add_function_step.call_args_list
+    ]
+    assert names == (
+        ["layoutlm-prepare", "layoutlm-train"]
+        if overfit
+        else [
+            "layoutlm-prepare",
+            "layoutlm-train",
+            "layoutlm-evaluate",
+            "layoutlm-publish",
+        ]
+    )
+
+
 @pytest.mark.parametrize("model", ["bert", "layoutlm"])
 def test_cli_forwards_model_and_pipeline_options(monkeypatch, capsys, model):
     settings = Settings(

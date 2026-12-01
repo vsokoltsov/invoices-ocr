@@ -69,11 +69,28 @@ class ModelPipeline(ABC):
         """
         ...
 
+    @property
+    def is_overfit(self) -> bool:
+        """Return whether held-out evaluation and publication must be skipped."""
+        return False
+
+    def split_documents(self, df: pd.DataFrame, random_seed: int) -> DatasetsSplit:
+        """Create document partitions before model preparation.
+
+        Args:
+            df: Selected source documents, with all their pages.
+            random_seed: Seed used by the normal train/validation/test split.
+
+        Returns:
+            Disjoint document partitions for normal training.
+        """
+        return DatasetsSplit.create(df, random_seed)
+
     def run(self) -> str:
         """Run the shared PipeFunc graph on the current machine.
 
         Returns:
-            Published ClearML model ID.
+            Published ClearML model ID, or a memorization checkpoint path.
 
         Validation happens before model initialization. ClearML orchestration uses
         the same components in separate processes and exchanges prepared files.
@@ -90,4 +107,6 @@ class ModelPipeline(ABC):
             train=self.train_prepared,
             evaluate=self.evaluation_step.eval,
             publish=self.publisher_step.publish,
+            split=self.split_documents,
+            overfit=self.is_overfit,
         ).run(frame)

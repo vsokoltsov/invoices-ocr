@@ -6,6 +6,7 @@ from transformers import AutoTokenizer, LayoutLMv3ImageProcessor
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
+from app.datasets.split import DatasetsSplit
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.inspector import EntityErrorInspector
@@ -54,7 +55,33 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                     "pdf_path",
                 }
             ),
+            document_ids=self.params.document_ids,
+            minimum_documents=1 if self.params.overfit else 6,
         ).load()
+
+    @property
+    def is_overfit(self) -> bool:
+        """Return whether the selected documents are used for memorization."""
+        return self.params.overfit
+
+    def split_documents(self, df, random_seed):
+        """Reuse selected documents for validation only in explicit overfit mode.
+
+        Args:
+            df: Selected document rows, retaining all source pages.
+            random_seed: Seed for the normal disjoint split.
+
+        Returns:
+            Normal partitions, or matching train/validation and an empty test set.
+        """
+        if not self.params.overfit:
+            return super().split_documents(df, random_seed)
+        print(
+            "[overfit] Training and validation use the same selected documents; "
+            "scores measure memorization. Held-out testing and publication are disabled.",
+            flush=True,
+        )
+        return DatasetsSplit(df.copy(), df.copy(), df.iloc[:0].copy())
 
     @cached_property
     def device(self):
@@ -120,6 +147,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 min_coverage=self.params.min_word_coverage,
             ),
             self.artifacts,
+            overfit=self.params.overfit,
         )
 
     @cached_property

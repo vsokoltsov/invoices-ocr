@@ -91,6 +91,9 @@ class ClearMLTrainingPipeline:
                 function_return=["trained"],
                 cache_executed_step=False,
             )
+            if run.params.get("overfit", False):
+                previous = train
+                continue
             controller.add_function_step(
                 name=evaluate,
                 function=evaluate_model,
@@ -223,7 +226,7 @@ class LayoutLMClearMLPipeline:
                 Path(values["diagnostic_dir"]).expanduser().resolve()
             )
         return ClearMLTrainingPipeline(
-            "layoutlm-training",
+            "layoutlm-overfit" if self.params.overfit else "layoutlm-training",
             (ModelRun("layoutlm", "layoutlm", values),),
             self.settings,
         )
