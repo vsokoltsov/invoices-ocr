@@ -122,6 +122,14 @@ class LayoutLMConfig(BaseSettings):
         default="./data/interim/docile-layoutlm.parquet",
         description="Prepared local Parquet or clearml://<dataset-id>/preprocessed.parquet.",
     )
+    DOCUMENT_IDS: list[str] = Field(
+        default_factory=list,
+        description="Only use these document IDs, retaining all their pages; empty uses all documents.",
+    )
+    OVERFIT: bool = Field(
+        default=False,
+        description="Train and validate on the selected documents; skip held-out evaluation and model publication.",
+    )
     MODEL_NAME: str = Field(
         default="microsoft/layoutlmv3-base",
         description="Hugging Face checkpoint used to initialize LayoutLMv3.",

@@ -325,6 +325,8 @@ uv run python -m commands.cli train layoutlm \
 | Option | Meaning |
 | --- | --- |
 | `--dataset-path` | Prepared DocILE data with OCR words, boxes, annotations, and PDF paths. |
+| `--document-ids` | Space-separated document IDs. Select whole documents and retain all their pages and windows. |
+| `--overfit` / `--no-overfit` | Reuse selected documents for training and validation. Default: disabled. Requires `--document-ids`. |
 | `--model-name` | Initial Hugging Face LayoutLMv3 checkpoint. |
 | `--output-dir` | Directory for history and reports. |
 | `--diagnostic-dir` | Optional per-epoch validation diagnostics. Empty disables inspection (default). |
@@ -340,6 +342,62 @@ uv run python -m commands.cli train layoutlm \
 | `--dataloader-num-workers` | Nonnegative number of data loader worker processes. |
 | `--random-seed` | Seed for data splitting and training. |
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
+
+### Select LayoutLM documents and test memorization
+
+Both `train layoutlm` and `pipeline layoutlm` accept `--document-ids`.
+The loader selects document rows from the prepared Parquet before splitting or
+creating page/window datasets. Missing IDs cause an error before model loading.
+Selection does not rewrite the Parquet. It retains all pages and windows of each
+selected document. With no IDs, the pipeline uses all documents as before.
+
+Without `--overfit`, the selected documents still use the normal disjoint
+80/10/10 split. At least six selected documents are required for that split.
+
+For a small-dataset memorization check, add `--overfit`. It supports one or more
+explicitly selected documents. The trainer prepares them once and uses the same
+pages for training and validation. There is no held-out test set. It saves the
+checkpoint, history, configuration, rejection reports, and enabled diagnostics.
+The split manifest marks these records with `evaluation_mode=memorization`.
+If any selected document is rejected during preparation, the run stops after
+saving the rejection report; it does not silently reduce the selected subset.
+
+Replace the example IDs with IDs in your Parquet, preferably from the original
+training partition. Use a separate output directory:
+
+```sh
+uv run --env-file .env python -m commands.cli pipeline layoutlm \
+  --execution local \
+  --dataset-path ./data/interim/docile-layoutlm.parquet \
+  --document-ids DOCUMENT_ID_1 DOCUMENT_ID_2 DOCUMENT_ID_3 \
+  --overfit \
+  --num-epoch 100 \
+  --batch-size 4 \
+  --learning-rate 1e-5 \
+  --weight-decay 0 \
+  --output-dir ./runs/layoutlm-overfit \
+  --checkpoint-path ./runs/layoutlm-overfit/best.pt \
+  --diagnostic-dir ./runs/layoutlm-overfit/diagnostics
+```
+
+ClearML uses a `layoutlm-overfit` controller with only prepare and train tasks.
+The local PipeFunc path also stops after training. Neither path runs held-out
+test evaluation or publishes a model for an overfit run. Scores measure
+memorization, not performance on new invoices. Normal runs keep all four stages.
+
+The flag changes data reuse and stage execution only. Dropout, warmup, and
+learning-rate decay keep their existing behavior. `--weight-decay 0` above is
+an explicit optimizer setting. Epoch count still controls the decay schedule.
+
+Environment defaults use a JSON array and a boolean:
+
+```dotenv
+LAYOUTLM_DOCUMENT_IDS=["DOCUMENT_ID_1", "DOCUMENT_ID_2"]
+LAYOUTLM_OVERFIT=true
+```
+
+An empty array uses all documents for normal training. Set `LAYOUTLM_OVERFIT=false`
+when restoring the normal split; `--no-overfit` can also override the environment.
 
 ### LayoutLM validation investigator
 

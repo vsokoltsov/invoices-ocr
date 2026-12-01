@@ -42,7 +42,14 @@ def pipeline_params(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "backend,diagnostics", [("pipefunc", False), ("pipefunc", True), ("clearml", True)]
+    "backend,diagnostics,overfit",
+    [
+        ("pipefunc", False, False),
+        ("pipefunc", True, False),
+        ("clearml", True, False),
+        ("pipefunc", True, True),
+        ("clearml", True, True),
+    ],
 )
 def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     pipeline_params,
@@ -54,10 +61,13 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     monkeypatch,
     backend,
     diagnostics,
+    overfit,
 ):
     pipeline_params = replace(
         pipeline_params,
         diagnostic_dir=str(tmp_path / "diagnostics") if diagnostics else "",
+        document_ids=["doc-3"] if overfit else [],
+        overfit=overfit,
     )
     frame = pd.DataFrame(
         [{**vars(document_row), "document_id": f"doc-{index}"} for index in range(10)]
@@ -107,6 +117,17 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     inspector_factory = Mock(wraps=pipeline_module.EntityErrorInspector)
     monkeypatch.setattr(pipeline_module, "EntityErrorInspector", inspector_factory)
+    datasets = []
+    create_dataset = pipeline_module.InvoiceDataLoaders.create_dataset
+
+    def capture_dataset(self, frame, *, training):
+        dataset = create_dataset(self, frame, training=training)
+        datasets.append(dataset)
+        return dataset
+
+    monkeypatch.setattr(
+        pipeline_module.InvoiceDataLoaders, "create_dataset", capture_dataset
+    )
     if backend == "pipefunc":
         cli.main(["train", "layoutlm"])
     else:
@@ -117,9 +138,25 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
         values = asdict(pipeline_params)
         prepared = stages.prepare_model("layoutlm", values)
         trained = stages.train_model("layoutlm", values, prepared)
-        evaluated = stages.evaluate_model("layoutlm", values, prepared, trained)
-        assert stages.publish_model("layoutlm", values, evaluated) == "clearml-model-id"
-    upload.assert_called_once()
+        if overfit:
+            with pytest.raises(ValueError, match="no held-out"):
+                stages.evaluate_model("layoutlm", values, prepared, trained)
+            with pytest.raises(ValueError, match="do not publish"):
+                stages.publish_model("layoutlm", values, {})
+        else:
+            evaluated = stages.evaluate_model("layoutlm", values, prepared, trained)
+            assert (
+                stages.publish_model("layoutlm", values, evaluated)
+                == "clearml-model-id"
+            )
+    if overfit:
+        upload.assert_not_called()
+        assert [len(dataset.pages) for dataset in datasets] == [2, 2, 0]
+        assert datasets[0].pages == datasets[1].pages
+        assert {page["document_id"] for page in datasets[0].pages} == {"doc-3"}
+        assert {page["page"] for page in datasets[0].pages} == {0, 1}
+    else:
+        upload.assert_called_once()
 
     output = tmp_path / "results"
     history = pd.read_csv(output / "history.csv")
@@ -128,14 +165,19 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     saved = torch.load(pipeline_params.checkpoint_path, weights_only=True)
     models[0].load_state_dict(saved["model_state_dict"])
     assert saved["max_length"] == 8
-    metrics = json.loads((output / "test_metrics.json").read_text())
-    assert 0 <= metrics["entity_f1"] <= 1
-    assert metrics["entity_report"]["SELLER_NAME"]["support"] == 1
+    if overfit:
+        assert not (output / "test_metrics.json").exists()
+    else:
+        metrics = json.loads((output / "test_metrics.json").read_text())
+        assert 0 <= metrics["entity_f1"] <= 1
+        assert metrics["entity_report"]["SELLER_NAME"]["support"] == 1
     config = json.loads((output / "config.json").read_text())
     assert config["warmup_ratio"] == 0.25
     assert config["min_word_coverage"] == 0.75
     assert config["device"] == "cpu"
     assert config["diagnostic_dir"] == pipeline_params.diagnostic_dir
+    assert config["overfit"] is overfit
+    assert config["document_ids"] == pipeline_params.document_ids
     assert inspector_factory.call_count == (1 if diagnostics else 0)
     if diagnostics:
         directory = Path(pipeline_params.diagnostic_dir) / "epoch_001"
@@ -152,12 +194,17 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     assert (output / "processor" / "tokenizer.json").is_file()
     assert (output / "processor" / "preprocessor_config.json").is_file()
     manifest = pd.read_csv(output / "split_manifest.csv")
-    assert manifest["document_id"].is_unique
-    assert manifest.groupby("split").size().to_dict() == {
-        "train": 8,
-        "val": 1,
-        "test": 1,
-    }
+    if overfit:
+        assert manifest.groupby("split").size().to_dict() == {"train": 1, "val": 1}
+        assert manifest.document_id.tolist() == ["doc-3", "doc-3"]
+        assert manifest.evaluation_mode.eq("memorization").all()
+    else:
+        assert manifest["document_id"].is_unique
+        assert manifest.groupby("split").size().to_dict() == {
+            "train": 8,
+            "val": 1,
+            "test": 1,
+        }
     assert manifest["accepted"].all()
     for name in ("train", "val", "test"):
         assert pd.read_csv(output / f"{name}_rejected.csv").empty
@@ -199,3 +246,33 @@ def test_split_is_repeatable_and_keeps_documents_disjoint():
     assert train | val | test == set(range(20))
     for name in ("train", "val", "test"):
         pd.testing.assert_frame_equal(getattr(first, name), getattr(second, name))
+
+
+def test_document_selection_filters_before_splitting_and_rejects_missing_ids(
+    pipeline_params, document_row, monkeypatch
+):
+    frame = pd.DataFrame(
+        [{**vars(document_row), "document_id": f"doc-{i}"} for i in range(10)]
+    )
+    frame.to_parquet(pipeline_params.dataset_path, index=False)
+    selected = [f"doc-{i}" for i in range(2, 8)]
+    pipeline = LayoutLMTrainingPipeline(replace(pipeline_params, document_ids=selected))
+    source = pipeline.load_source()
+    assert source.document_id.tolist() == selected
+    partitions = pipeline.split_documents(source, pipeline.random_seed)
+    sets = [
+        set(getattr(partitions, name).document_id) for name in ("train", "val", "test")
+    ]
+    assert set.union(*sets) == set(selected)
+    assert not (sets[0] & sets[1] or sets[0] & sets[2] or sets[1] & sets[2])
+    factory = Mock()
+    monkeypatch.setattr(pipeline_module.AutoTokenizer, "from_pretrained", factory)
+    with pytest.raises(
+        ValueError, match="Requested document IDs are missing.*missing-doc"
+    ):
+        LayoutLMTrainingPipeline(
+            replace(pipeline_params, document_ids=["missing-doc"], overfit=True)
+        ).run()
+    with pytest.raises(ValueError, match="At least six documents"):
+        LayoutLMTrainingPipeline(replace(pipeline_params, document_ids=["doc-2"])).run()
+    factory.assert_not_called()

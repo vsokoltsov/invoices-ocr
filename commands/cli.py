@@ -59,6 +59,15 @@ def add_config_options(
                 help=field.description,
                 default=default,
             )
+        elif isinstance(default, list):
+            parser.add_argument(
+                option_name(name),
+                dest=name,
+                nargs="+",
+                type=str,
+                default=default,
+                help=field.description,
+            )
         else:
             parser.add_argument(
                 option_name(name),

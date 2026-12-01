@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 
@@ -29,3 +29,18 @@ class LayoutLMTrainingParams:
     random_seed: int
     device: LayoutLMDevice
     diagnostic_dir: str = ""
+    document_ids: list[str] = field(default_factory=list)
+    overfit: bool = False
+
+    def __post_init__(self) -> None:
+        """Normalize selected IDs and require an explicit subset for memorization.
+
+        Raises:
+            ValueError: A selected ID is empty or overfit has no selected documents.
+        """
+        selected = list(dict.fromkeys(value.strip() for value in self.document_ids))
+        if any(not value for value in selected):
+            raise ValueError("Document IDs must not be empty")
+        if self.overfit and not selected:
+            raise ValueError("Overfit mode requires --document-ids")
+        object.__setattr__(self, "document_ids", selected)

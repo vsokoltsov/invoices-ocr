@@ -145,3 +145,38 @@ def test_device_choices_are_checked_by_parser(settings):
         cli.build_parser(settings).parse_args(
             ["train", "layoutlm", "--device", "invalid"]
         )
+
+
+@pytest.mark.parametrize("command", ["train", "pipeline"])
+def test_document_selection_options_work_for_both_backends(settings, command):
+    parser = cli.build_parser(settings)
+    args = parser.parse_args(
+        [command, "layoutlm", "--document-ids", "doc-b", "doc-a", "doc-b", "--overfit"]
+    )
+    params = cli.layoutlm_params(args)
+    assert params.document_ids == ["doc-b", "doc-a"]
+    assert params.overfit is True
+    with pytest.raises(ValueError, match="requires --document-ids"):
+        cli.layoutlm_params(parser.parse_args([command, "layoutlm", "--overfit"]))
+    with pytest.raises(ValueError, match="must not be empty"):
+        cli.layoutlm_params(
+            parser.parse_args([command, "layoutlm", "--document-ids", " "])
+        )
+
+
+def test_document_selection_reads_json_environment_defaults(monkeypatch):
+    monkeypatch.setenv("LAYOUTLM_DOCUMENT_IDS", '["doc-a", "doc-b"]')
+    monkeypatch.setenv("LAYOUTLM_OVERFIT", "true")
+    config = LayoutLMConfig(_env_file=None)
+    settings = Settings(_env_file=None, LAYOUTLM=config)
+    parser = cli.build_parser(settings)
+    params = cli.layoutlm_params(parser.parse_args(["train", "layoutlm"]))
+    assert params.document_ids == ["doc-a", "doc-b"]
+    assert params.overfit is True
+    params = cli.layoutlm_params(
+        parser.parse_args(
+            ["train", "layoutlm", "--document-ids", "doc-c", "--no-overfit"]
+        )
+    )
+    assert params.document_ids == ["doc-c"]
+    assert params.overfit is False
