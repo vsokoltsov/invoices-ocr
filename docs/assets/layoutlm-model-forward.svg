@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="966" viewBox="0 0 960 966" role="img" aria-labelledby="title description">
+<title id="title">How LayoutLM labels invoice text</title>
+<desc id="description">Follow the first text window from the dataset through the model to its label scores.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#124fa3"/></marker></defs>
+<rect x="0" y="0" width="960" height="966" rx="18" fill="#f4f7fb" stroke="none"/>
+<text x="29" y="48" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="30" font-weight="700" fill="#16263a">How LayoutLM labels invoice text</text>
+<text x="29" y="78" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">Follow the first text window from the dataset through the model to its label scores.</text>
+<rect x="27" y="105" width="906" height="169" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="133" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Input · one dataset window</text>
+<rect x="43" y="146" width="865" height="22" rx="6" fill="#e8f1ff" stroke="none"/>
+<text x="53" y="162" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" font-weight="700" fill="#16263a">Model input</text>
+<text x="244" y="162" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" font-weight="700" fill="#16263a">Example</text>
+<text x="519" y="162" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" font-weight="700" fill="#16263a">What it tells the model</text>
+<rect x="43" y="168" width="865" height="22" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="184" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">input_ids</text>
+<text x="244" y="184" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">[0, 101, 102, 103, 2, 1]</text>
+<text x="519" y="184" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">&lt;s&gt;, Invoice (2 pieces), ACME, &lt;/s&gt;, pad</text>
+<rect x="43" y="190" width="865" height="22" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="53" y="206" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">attention_mask</text>
+<text x="244" y="206" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">[1, 1, 1, 1, 1, 0]</text>
+<text x="519" y="206" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">Which text positions are available</text>
+<rect x="43" y="212" width="865" height="22" rx="0" fill="#ffffff" stroke="none"/>
+<text x="53" y="228" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">bbox</text>
+<text x="244" y="228" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">[zero, A, A, B, end, zero]</text>
+<text x="519" y="228" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">A = Invoice box, B = ACME box</text>
+<rect x="43" y="234" width="865" height="22" rx="0" fill="#f4f7fb" stroke="none"/>
+<text x="53" y="250" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">pixel_values</text>
+<text x="244" y="250" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">RGB page [3, 224, 224]</text>
+<text x="519" y="250" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">What the full page looks like</text>
+<path d="M480 281 L480 299" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="27" y="307" width="906" height="168" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="335" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">LayoutLMv3 backbone · combine text, layout, and image</text>
+<text x="44" y="363" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#16263a">The backbone returns one final feature vector per position in last_hidden_state.</text>
+<rect x="44" y="382" width="382" height="49" rx="8" fill="#e8f1ff" stroke="none"/>
+<text x="60" y="412" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#124fa3">Text positions · first 6 vectors</text>
+<rect x="437" y="382" width="478" height="49" rx="8" fill="#e3f5ef" stroke="none"/>
+<text x="453" y="412" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="700" fill="#00665c">Image positions · follow the text vectors</text>
+<text x="44" y="456" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#455873">The text vectors already carry context from the other words, the boxes, and the page image.</text>
+<path d="M480 483 L480 501" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="27" y="509" width="906" height="96" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="537" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Select the text positions · text_hidden</text>
+<text x="44" y="558" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#16263a">last_hidden_state[:, :input_ids.shape[1]]</text>
+<text x="44" y="585" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#455873">With 1 sample, 6 text positions, and 768 features per position, the shape is [1, 6, 768].</text>
+<path d="M240 612 L240 632" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="27" y="641" width="427" height="171" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="43" y="669" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Dropout · same shape</text>
+<text x="44" y="696" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Training: randomly zero some feature values.</text>
+<text x="44" y="724" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Evaluation: pass the features through.</text>
+<text x="44" y="772" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#124fa3">[1, 6, 768] → [1, 6, 768]</text>
+<path d="M465 721 L499 721" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="509" y="641" width="424" height="171" rx="12" fill="#ffffff" stroke="#d5dfeb"/>
+<text x="525" y="669" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="18" font-weight="700" fill="#124fa3">Linear classifier · one score per label</text>
+<text x="526" y="696" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Convert each text vector into raw scores.</text>
+<text x="526" y="724" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="400" fill="#16263a">Apply the same learned layer to all positions.</text>
+<text x="526" y="772" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="400" fill="#124fa3">[1, 6, 768] → [1, 6, num_labels]</text>
+<path d="M720 819 L720 839" fill="none" stroke="#124fa3" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="27" y="847" width="906" height="65" rx="10" fill="#e3f5ef" stroke="none"/>
+<text x="43" y="873" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="16" font-weight="700" fill="#00665c">Example · three scores at ACME’s text position</text>
+<text x="43" y="897" text-anchor="start" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="14" font-weight="400" fill="#16263a">O = 0.4    B-SELLER_NAME = 3.2    I-SELLER_NAME = −0.8    →    Highest shown: B-SELLER_NAME</text>
+<text x="29" y="943" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" font-weight="400" fill="#455873">The training loss uses the dataset targets. It skips positions whose target is −100.</text>
+</svg>

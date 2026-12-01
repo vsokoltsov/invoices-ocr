@@ -412,6 +412,32 @@ The diagrams follow one example invoice with four OCR words: `Invoice`, `ACME`, 
 
    ![Page 0 yields two samples. The complete dataset[1] dictionary shows token IDs, attention mask, boxes, labels, word indexes, page index, and the shared full-page image tensor.](../assets/layoutlm-process-09-advance.svg)
 
+
+### Model
+
+* Accepts as parameters:
+  * `model_name` - name of the model
+  * `num_labels` - number of classification labels
+  * `id2label` - maping of output ID to BIO label
+  * `label2id` - mapping of BIO label to output ID
+  * `encoder` - optional backbone of model from the restored checkpoint
+* For inference, it takes:
+  * `input_ids` - The tokenizer’s numeric IDs. An OCR word can produce several IDs. The sequence also includes the start, end, and padding tokens.
+  * `attention_mask` - 1 for every real token position, including special tokens and all pieces of a word. 0 for padding, so the backbone masks those positions in attention.
+  * `bbox` - One box per text position, in `[left, top, right, bottom]` order on a 0–1000 page scale. All pieces of the same word get the same box. Special tokens and padding get fixed boxes.
+  * `pixel_values` - The resized and normalized _full RGB page image_. 3 is the number of color channels. Windows from the same page use the same image, and a typical input size is `224 × 224`.
+* Also introduces
+  * Dropout layer
+    * Helps reduce overfit
+    * The backbone combines text, layout, and image information
+    * During training, dropout randomly zeros some values in those feature vectors
+    * During evaluation, it passes the vectors through unchanged.
+  * Classification layer
+    * Classifies given token feature vector into one score per possible label
+    * The evaluation code then picks the highest-scoring label.
+
+![LayoutLM forward pass from a dataset window through the backbone, text slice, dropout, and classifier to BIO label scores.](../assets/layoutlm-model-forward.svg)
+
 ## Experiments
 
 ### 24.11.2026
