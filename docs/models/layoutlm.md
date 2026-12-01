@@ -442,4 +442,52 @@ The diagrams follow one example invoice with four OCR words: `Invoice`, `ACME`, 
 
 ### 24.11.2026
 
-<TODO>
+Fine-tuned `microsoft/layoutlmv3-base` for 20 epochs with batch size 16, a learning rate of `3e-05`, and up to 512 text positions per window. The split contained 4,217 training, 527 validation, and 528 held-out test documents. The trainer selected epoch 9 by exact entity F1 and evaluated that checkpoint on the test split. [Published ClearML run](https://app.clear.ml/projects/9ff23653e4e945c5a5915d49b304932a/tasks/27339b39511e43dfa75be5be31fb3f45/output/log)
+
+#### Training curves
+
+![Seaborn plots of training and validation loss and validation F1 across 20 epochs. Validation loss is lowest at epoch 5, and exact entity F1 is highest at epoch 9.](../assets/layoutlm-20261124-training.svg)
+
+#### Main metrics
+
+Epoch columns show training loss and validation scores. The test column shows the selected epoch 9 checkpoint on held-out documents.
+
+| Metric | Epoch 1 | Epoch 5 | Epoch 9 | Epoch 20 | Held-out test |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Training loss | 0.5428 | 0.0359 | 0.0206 | 0.0053 | — |
+| Validation or test loss | 0.0893 | 0.0494 | 0.0576 | 0.0855 | 0.0682 |
+| BIO word accuracy | 97.20% | 98.45% | 98.50% | 98.51% | 98.43% |
+| Field-word micro F1 | 86.09% | 91.02% | 91.43% | 91.49% | 90.99% |
+| Field-word macro F1 | 63.38% | 82.56% | 84.70% | 87.02% | 84.45% |
+| Exact entity micro precision | 59.48% | 84.66% | 85.10% | 83.15% | 84.43% |
+| Exact entity micro recall | 66.77% | 80.52% | 83.10% | 83.49% | 81.98% |
+| Exact entity micro F1 | 62.91% | 82.54% | 84.09% | 83.32% | 83.19% |
+
+#### Held-out test by entity
+
+Exact entity F1 requires the correct field type and both ends of the word span within a text window. Support is the number of reference spans for that field. [Metric definition](../metrics.md#6-strict-entity-precision-recall-and-f1)
+
+![Seaborn bar plot of held-out test exact entity F1 by field, with a reference line at 83.19% overall micro F1.](../assets/layoutlm-20261124-test-entities.svg)
+
+| Entity | Precision | Recall | F1 | Support |
+| --- | ---: | ---: | ---: | ---: |
+| Account number | 60.00% | 66.67% | 63.16% | 9 |
+| Client address | 84.19% | 84.30% | 84.24% | 796 |
+| Client name | 79.77% | 78.08% | 78.92% | 616 |
+| Invoice date | 95.32% | 93.79% | 94.55% | 564 |
+| Invoice number | 93.50% | 95.57% | 94.53% | 542 |
+| Seller address | 86.75% | 78.15% | 82.23% | 888 |
+| Seller name | 75.11% | 74.68% | 74.89% | 711 |
+| Tax | 90.00% | 63.16% | 74.23% | 57 |
+| Total | 78.39% | 75.49% | 76.91% | 567 |
+| Micro avg | 84.43% | 81.98% | 83.19% | 4,750 |
+| Macro avg | 82.56% | 78.88% | 80.41% | 4,750 |
+| Weighted avg | 84.45% | 81.98% | 83.14% | 4,750 |
+
+#### Summary
+
+* Training loss fell from 0.5428 to 0.0053, while validation loss rose from its epoch 5 minimum of 0.0494 to 0.0855
+* That gap is consistent with overfitting later in training
+* Exact entity F1 peaked at **84.09%** on validation and reached **83.19%** on the held-out test
+* Invoice date and invoice number both scored about 94.5% exact F1
+* Account number scored 63.16% on just nine reference spans.
