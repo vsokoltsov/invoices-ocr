@@ -21,6 +21,12 @@ class DiagnosticDataset(Dataset):
             {
                 "document_id": "doc-a",
                 "page": 0,
+                "reference_json": {
+                    "invoice": {
+                        "seller_name": {"value": "Acme Ltd", "bbox": [[0, 0, 1, 1]]},
+                        "invoice_number": {"value": "123"},
+                    }
+                },
                 "words": ["Acme", "Ltd", "Other"],
                 "boxes": [
                     [100, 100, 200, 200],
@@ -31,6 +37,12 @@ class DiagnosticDataset(Dataset):
             {
                 "document_id": "doc-a",
                 "page": 1,
+                "reference_json": {
+                    "invoice": {
+                        "seller_name": {"value": "Acme Ltd", "bbox": [[0, 0, 1, 1]]},
+                        "invoice_number": {"value": "123"},
+                    }
+                },
                 "words": ["123"],
                 "boxes": [[100, 100, 300, 200]],
             },
@@ -82,7 +94,8 @@ def test_inspector_matches_validation_and_preserves_window_word_coordinates(tmp_
         }
     )
     model = DiagnosticModel()
-    loader = DataLoader(DiagnosticDataset(), batch_size=2)
+    dataset = DiagnosticDataset()
+    loader = DataLoader(dataset, batch_size=2)
     evaluator = LayoutLMEvaluation(
         model=model,
         metrics=WindowMetrics(schema.id2label),
@@ -119,6 +132,23 @@ def test_inspector_matches_validation_and_preserves_window_word_coordinates(tmp_
     assert words.window_index.tolist() == [0, 0, 1, 2]
     assert words.page.tolist() == [0, 0, 0, 1]
     assert words.confidence.between(0, 1).all()
+    documents = json.loads((epoch.output_dir / "document_predictions.json").read_text())
+    assert len(documents["documents"]) == 1
+    document = documents["documents"][0]
+    assert document["predicted_json"] == {
+        "invoice": {
+            "seller_name": "Acme",
+            "invoice_number": "Other",
+        }
+    }
+    assert document["reference_values"] == {
+        "invoice": {
+            "seller_name": "Acme Ltd",
+            "invoice_number": "123",
+        }
+    }
+    assert document["reference_json"] == dataset.pages[0]["reference_json"]
+    assert not document["exact_match"]
     assert len(errors) == 4
     assert errors.loc[errors.status.eq("false_negative"), "text"].tolist() == [
         "Acme Ltd",
@@ -152,6 +182,14 @@ def test_inspector_matches_validation_and_preserves_window_word_coordinates(tmp_
     assert pd.read_csv(later.output_dir / "entity_errors.csv").empty
     assert not (later.output_dir / "overlays").exists()
     assert json.loads((later.output_dir / "summary.json").read_text())["entity_f1"] == 1
+    decoded = json.loads((later.output_dir / "document_predictions.json").read_text())
+    assert decoded["documents"][0]["exact_match"]
+    assert (
+        json.loads((later.output_dir / "document_metrics.json").read_text())[
+            "exact_document_accuracy"
+        ]
+        == 1
+    )
     assert (epoch.output_dir / "entity_errors.csv").read_bytes() == before
 
 

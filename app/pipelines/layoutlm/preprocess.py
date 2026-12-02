@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 
 import pandas as pd
@@ -70,13 +71,27 @@ class LayoutLMPreprocess(PreprocessPartitions):
             frame: Source documents in one fixed partition.
 
         Returns:
-            Prepared page records and the preprocessor's rejection DataFrame.
+            Prepared pages with source JSON for document inspection, and the
+            preprocessor's rejection DataFrame. Saved OCR labels are unchanged.
         """
         preparation = ModelPreparation("layoutlm", self.preprocessor)
         pages = preparation.load(frame)
         rejected = preparation.rejection_frame([])
         if pages is None:
             pages, rejected = self.preprocessor.run(frame)
+        if "json_data" in frame:
+            references = {
+                document_id: source
+                if isinstance(source, str)
+                else json.dumps(source, ensure_ascii=False)
+                for document_id, source in zip(
+                    frame.document_id, frame.json_data, strict=True
+                )
+            }
+            pages = [
+                {**page, "reference_json": references[page["document_id"]]}
+                for page in pages
+            ]
         return pd.DataFrame(pages), rejected
 
     def save_manifest(self, split: DatasetsSplit, rejected: DatasetsSplit) -> None:

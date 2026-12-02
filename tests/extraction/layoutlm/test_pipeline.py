@@ -189,6 +189,20 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
                 )
         assert (directory / "word_predictions.csv").is_file()
         assert (directory / "per_entity.csv").is_file()
+        documents = json.loads((directory / "document_predictions.json").read_text())[
+            "documents"
+        ]
+        assert len(documents) == 1
+        assert documents[0]["reference_json"] == json.loads(document_row.json_data)
+        assert len({span["page"] for span in datasets[1].pages}) == 2
+        test_output = Path(pipeline_params.diagnostic_dir) / "test"
+        assert test_output.exists() is not overfit
+        if not overfit:
+            test_documents = json.loads(
+                (test_output / "document_predictions.json").read_text()
+            )["documents"]
+            assert len(test_documents) == 1
+            assert test_documents[0]["document_id"] != documents[0]["document_id"]
     else:
         assert not (tmp_path / "diagnostics").exists()
     assert (output / "processor" / "tokenizer.json").is_file()

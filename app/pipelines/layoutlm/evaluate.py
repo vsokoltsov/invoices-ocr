@@ -38,5 +38,10 @@ class EvaluateTraining(EvaluateCheckpoint):
             schema=schema,
             device=self.device,
             criterion=nn.CrossEntropyLoss(ignore_index=IGNORE_INDEX),
+            inspection_artifacts=LayoutLMArtifacts(
+                self.artifacts.diagnostics_dir / "test"
+            )
+            if self.artifacts.diagnostics_dir is not None
+            else None,
         )
         return model, evaluator, checkpoint["epoch"]

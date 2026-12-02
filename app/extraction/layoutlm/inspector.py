@@ -15,6 +15,7 @@ from app.extraction.batches import TensorBatchAdapter, token_loss
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
+from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.visualization import ErrorPageRenderer
 from app.extraction.metrics import WindowMetrics
 from app.extraction.schema import InvoiceLabelSchema
@@ -237,6 +238,12 @@ class EntityErrorInspector:
             pd.DataFrame(errors).reindex(columns=self.error_columns).assign(epoch=epoch)
         )
         word_frame = pd.DataFrame(words).assign(epoch=epoch)
+        DocumentJSONInspector(self.label_schema).save(
+            word_frame,
+            cast(InvoiceDataset, loader.dataset).pages,
+            artifacts,
+            epoch=epoch,
+        )
         artifacts.save_diagnostics(report, error_frame)
         fields = pd.DataFrame(
             {
