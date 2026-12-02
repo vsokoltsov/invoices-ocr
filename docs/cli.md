@@ -435,6 +435,9 @@ model's previous training mode and the CPU random state used for loader seeds.
 | `word_predictions.csv` | Every supervised word, its gold/predicted BIO labels, prediction confidence, box, and invalid-BIO flag. |
 | `confusion.csv` | BIO label counts; rows are gold labels and columns are predicted labels. |
 | `summary.json` | Aggregate validation scores, window/word counts, invalid-BIO counts and rate, and error-type counts. |
+| `document_predictions.json` | One record per document: predicted JSON, source `json_data`, reference values, decoded candidates, and document match flags. |
+| `document_fields.csv` | Predicted and reference values per document and field, exact and whitespace match flags, and missing or unexpected fields. |
+| `document_metrics.json` | Per-field value accuracy, missing and unexpected counts and rates, and complete-document accuracy. |
 | `overlays/` | Up to ten failed pages with the most incorrect BIO word labels. Gold labels are on the left and predicted labels on the right. |
 
 Reports use zero-based page, word, and window indices. Entity `start` and `end`
@@ -444,6 +447,40 @@ The window index follows validation loader order and spans the complete loader.
 `overlays/index.csv` maps image names to source document IDs and page numbers.
 Only words with incorrect BIO labels are drawn. Original images stay unchanged.
 No overlay directory is created when strict entity scoring finds no errors.
+
+Document JSON decoding is separate from strict span scoring. It combines words
+from all evaluated pages and windows of each document. Repeated predictions for
+the same page word use the highest confidence. An orphan I-tag starts a span.
+An I-tag can continue across adjacent windows on the same page. A B-tag always
+starts another span, including at a window boundary. Spans never cross pages.
+Scalar fields use the candidate with the highest mean word confidence. Address
+fields join unique predicted fragments with newlines in page reading order.
+These are simple selection rules. They can select a wrong scalar occurrence or
+combine different address occurrences. All candidates remain in the JSON file
+so you can inspect that decision. Gold labels never select predicted values.
+
+`reference_json` is the source document's `json_data`, including annotations and
+unmodeled fields. `reference_values` contains the configured fields' canonical
+`value` entries. It is not reconstructed from OCR labels or annotation boxes.
+The reference uses the canonical value, not alternative `source_values` entries.
+Existing prepared Parquet files work without another preprocessing command:
+training preparation attaches source JSON to page records before inspection.
+
+Value comparisons report exact equality and a separate whitespace comparison.
+The latter collapses spaces and line breaks. It keeps case, punctuation, date
+format, amount format, currency symbols, and leading zeros unchanged. It does
+not perform fuzzy matching or date and decimal conversion. Per-field accuracy
+uses only documents where that reference field is present. If none are present,
+accuracy is null. Unexpected predictions are counted separately. A complete
+document match requires every configured field to match, including absent fields.
+The missing rate uses documents with the reference field. The unexpected rate
+uses documents without that reference field. A rate is null when its denominator
+is zero.
+
+When inspection is enabled, held-out evaluation also saves these reports under
+`<diagnostic-dir>/test/`, using the best checkpoint. It adds one test inference
+pass. Its `epoch` is the saved checkpoint epoch. Memorization runs skip this
+test output. Existing strict metrics and checkpoint selection stay unchanged.
 
 Error types are `boundary` (overlap with the same field), `wrong_field` (overlap
 only with other fields), `missed` (a gold span with no predicted overlap), and
