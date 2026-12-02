@@ -99,6 +99,17 @@ class ModelStages:
         split, result = self.load_prepared(prepared)
         loaders = self.components.loader_step.build(result)
         trained = self.components.train_prepared(loaders, result, split)
+        debug_dir = getattr(
+            getattr(self.components, "params", None), "model_debug_dir", ""
+        )
+        if debug_dir:
+            task = Task.current_task()
+            if task is not None and not task.upload_artifact(
+                name="layoutlm_model_debug",
+                artifact_object=Path(debug_dir),
+                wait_on_upload=True,
+            ):
+                raise RuntimeError("ClearML upload failed: layoutlm_model_debug")
         return {
             "checkpoint_path": str(trained.checkpoint_path),
             "history_path": str(trained.history_path),

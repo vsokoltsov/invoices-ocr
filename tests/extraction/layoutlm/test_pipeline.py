@@ -42,13 +42,15 @@ def pipeline_params(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "backend,diagnostics,overfit",
+    "backend,diagnostics,overfit,debug",
     [
-        ("pipefunc", False, False),
-        ("pipefunc", True, False),
-        ("clearml", True, False),
-        ("pipefunc", True, True),
-        ("clearml", True, True),
+        ("pipefunc", False, False, False),
+        ("pipefunc", True, False, False),
+        ("clearml", True, False, False),
+        ("pipefunc", True, True, False),
+        ("clearml", True, True, False),
+        ("pipefunc", False, True, True),
+        ("clearml", False, True, True),
     ],
 )
 def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
@@ -62,12 +64,17 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     backend,
     diagnostics,
     overfit,
+    debug,
 ):
     pipeline_params = replace(
         pipeline_params,
         diagnostic_dir=str(tmp_path / "diagnostics") if diagnostics else "",
         document_ids=["doc-3"] if overfit else [],
         overfit=overfit,
+        model_debug_dir=str(tmp_path / "model_debug") if debug else "",
+        debug_words=["A"] if debug else [],
+        debug_max_samples=1,
+        captum_steps=2 if debug else 0,
     )
     frame = pd.DataFrame(
         [{**vars(document_row), "document_id": f"doc-{index}"} for index in range(10)]
@@ -133,7 +140,8 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     else:
         from app.pipelines.clearml import stages
 
-        monkeypatch.setattr(stages.Task, "current_task", lambda: Mock())
+        task = Mock()
+        monkeypatch.setattr(stages.Task, "current_task", lambda: task)
         monkeypatch.setattr(ClearMLPublisher, "publish_to", lambda self, task: upload())
         values = asdict(pipeline_params)
         prepared = stages.prepare_model("layoutlm", values)
@@ -179,6 +187,19 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     assert config["overfit"] is overfit
     assert config["document_ids"] == pipeline_params.document_ids
     assert inspector_factory.call_count == (1 if diagnostics else 0)
+    if debug:
+        debug_dir = tmp_path / "model_debug/epoch_001"
+        assert (debug_dir / "training_hooks.jsonl").is_file()
+        assert (debug_dir / "parameter_audit.json").is_file()
+        assert (debug_dir / "word_attributions.html").is_file()
+        records = json.loads((debug_dir / "word_debug.json").read_text())["records"]
+        assert len(records) == 1 and "captum" in records[0]
+        if backend == "clearml":
+            stages.Task.current_task().upload_artifact.assert_called_once_with(
+                name="layoutlm_model_debug",
+                artifact_object=tmp_path / "model_debug",
+                wait_on_upload=True,
+            )
     if diagnostics:
         directory = Path(pipeline_params.diagnostic_dir) / "epoch_001"
         summary = json.loads((directory / "summary.json").read_text())

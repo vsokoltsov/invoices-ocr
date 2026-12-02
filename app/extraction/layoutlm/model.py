@@ -40,12 +40,14 @@ class LayoutLMFieldExtractor(nn.Module):
         attention_mask,
         bbox,
         pixel_values,
+        position_ids=None,
     ):
         outputs = self.backbone(
             input_ids=input_ids,
             attention_mask=attention_mask,
             bbox=bbox,
             pixel_values=pixel_values,
+            position_ids=position_ids,
             return_dict=True,
         )
 

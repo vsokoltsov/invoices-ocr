@@ -9,6 +9,7 @@ from transformers import PreTrainedModel
 from app.extraction.batches import TensorBatchAdapter
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpoint
+from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.metrics import (
@@ -55,6 +56,17 @@ class DiagnosticsWriter(TrainingCallback):
 
 
 @dataclass
+class ModelDebugWriter(TrainingCallback):
+    """Save selected word probabilities and Captum results after validation."""
+
+    debugger: LayoutLMModelDebugger
+    loader: DataLoader
+
+    def on_epoch(self, epoch: int, validation: ValidationResult, history: pd.DataFrame):
+        self.debugger.inspect(self.loader, epoch)
+
+
+@dataclass
 class OCRInvoiceTraining(
     TokenClassificationTraining[EpochMetricsResult, ValidationMetricsResult]
 ):
@@ -69,6 +81,7 @@ class OCRInvoiceTraining(
         schema: Field mapping and deterministic BIO IDs.
         artifacts: Storage used for epoch history and best.pt.
         inspector: Optional investigator for validation error reports.
+        debugger: Optional training hooks and selected word attribution.
     """
 
     metrics: EpochMetrics
@@ -76,6 +89,7 @@ class OCRInvoiceTraining(
     schema: InvoiceLabelSchema
     artifacts: LayoutLMArtifacts
     inspector: EntityErrorInspector | None = None
+    debugger: LayoutLMModelDebugger | None = None
 
     batch_adapter = TensorBatchAdapter(
         ("input_ids", "attention_mask", "bbox", "pixel_values")
@@ -123,6 +137,13 @@ class OCRInvoiceTraining(
             criterion=self.criterion,
         )
 
+    def train_one_epoch(self, epoch: int) -> EpochMetricsResult:
+        """Run the shared optimizer loop with optional temporary PyTorch hooks."""
+        if self.debugger is None:
+            return super().train_one_epoch(epoch)
+        with self.debugger.hooks(self.optimizer, epoch):
+            return super().train_one_epoch(epoch)
+
     def callbacks(self) -> tuple[TrainingCallback, ...]:
         """Configure epoch history and improved-checkpoint persistence.
 
@@ -144,6 +165,8 @@ class OCRInvoiceTraining(
                 ),
             ),
         )
+        if self.debugger is not None:
+            callbacks = (*callbacks, ModelDebugWriter(self.debugger, self.val_loader))
         if self.inspector is not None and self.artifacts.diagnostics_dir is not None:
             return (
                 *callbacks,

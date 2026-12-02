@@ -1,0 +1,203 @@
+"""Coordinate optional training hooks and per-word LayoutLM diagnostics."""
+
+from dataclasses import dataclass
+from html import escape
+from pathlib import Path
+from typing import cast
+
+import torch
+from torch.utils.data import DataLoader
+
+from app.extraction.batches import TensorBatchAdapter
+from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.dataset import InvoiceDataset
+from app.extraction.layoutlm.debug_hooks import TrainingHookDebugger
+from app.extraction.schema import InvoiceLabelSchema
+
+
+@dataclass
+class LayoutLMModelDebugger:
+    """Save bounded word diagnostics independently of the error inspector.
+
+    Attributes:
+        model: Classifier used for training and evaluation.
+        schema: Output BIO labels.
+        device: Model device.
+        output_dir: Debug report root.
+        words: Exact OCR words to inspect; empty selects gold TOTAL words.
+        max_samples: Maximum word occurrences inspected per epoch.
+        captum_steps: Integration steps; zero disables attribution.
+    """
+
+    model: torch.nn.Module
+    schema: InvoiceLabelSchema
+    device: torch.device
+    output_dir: Path
+    words: tuple[str, ...] = ()
+    max_samples: int = 4
+    captum_steps: int = 0
+
+    def __post_init__(self) -> None:
+        if self.max_samples < 1:
+            raise ValueError("max_samples must be positive")
+        if self.captum_steps < 0 or self.captum_steps == 1:
+            raise ValueError("captum_steps must be zero or at least two")
+
+    @staticmethod
+    def render_attributions(reports: list[dict]) -> str:
+        """Return a standalone signed-attribution report with escaped OCR text."""
+        sections = [
+            '<!doctype html><html lang="en"><meta charset="utf-8"><title>LayoutLM text attribution</title>',
+            "<style>body{font:16px sans-serif;max-width:1100px;margin:32px auto;line-height:2}span{padding:4px;margin:2px;display:inline-block}section{border-top:1px solid #aaa;margin-top:24px}</style>",
+            "<h1>LayoutLM text attribution</h1><p>Blue: supports the target field over O. Red: opposes it. "
+            "Image and layout stay fixed. Attribution is not proof of causation. Pages start at zero.</p>",
+        ]
+        for report in reports:
+            attribution = report.get("captum")
+            if attribution is None:
+                continue
+            words = attribution["words"]
+            scale = max((abs(word["attribution"]) for word in words), default=0) or 1
+            sections.append(
+                f"<section><h2>{escape(report['document_id'])} — page {report['page']}: {escape(report['text'])}</h2>"
+            )
+            sections.append(
+                f"<p>Target: {escape(report['attribution_target'])} versus O. Predicted: {escape(report['predicted_label'])}. "
+                f"Convergence delta: {attribution['convergence_delta']:.6g}</p>"
+            )
+            for word in words:
+                value = word["attribution"]
+                color = "40,110,220" if value >= 0 else "220,60,60"
+                sections.append(
+                    f'<span title="word {word["word_index"]}; contribution {value:.6g}" style="background:rgba({color},{abs(value) / scale:.3f})">{escape(word["text"])}</span>'
+                )
+            sections.append("</section>")
+        return "\n".join([*sections, "</html>"])
+
+    def artifacts(self, epoch: int) -> LayoutLMArtifacts:
+        return LayoutLMArtifacts(Path(self.output_dir) / f"epoch_{epoch:03d}")
+
+    def hooks(self, optimizer, epoch: int) -> TrainingHookDebugger:
+        """Return an epoch context that removes hooks even when training fails."""
+        return TrainingHookDebugger(self.model, optimizer, self.artifacts(epoch), epoch)
+
+    def inspect(self, loader: DataLoader, epoch: int) -> None:
+        """Save word masks, losses, probabilities, and optional text attribution.
+
+        Accesses dataset windows directly to keep loader random state unchanged.
+        Restores model mode and leaves existing parameter gradients unchanged.
+        """
+        dataset = cast(InvoiceDataset, loader.dataset)
+        adapter = TensorBatchAdapter(
+            ("input_ids", "attention_mask", "bbox", "pixel_values")
+        )
+        reports = []
+        was_training = self.model.training
+        self.model.eval()
+        try:
+            for window_index in range(len(dataset)):
+                sample = dataset[window_index]
+                page = dataset.pages[int(sample["page_index"])]
+                selected = []
+                for position, word_id in enumerate(sample["word_ids"].tolist()):
+                    if word_id < 0:
+                        continue
+                    text = page["words"][word_id]
+                    gold = int(sample["labels"][position])
+                    gold_name = self.schema.id2label.get(gold)
+                    matches = (
+                        text in self.words
+                        if self.words
+                        else gold_name in {"B-TOTAL", "I-TOTAL"}
+                    )
+                    if matches:
+                        selected.append((position, word_id))
+                if not selected:
+                    continue
+                inputs = adapter(
+                    {key: value.unsqueeze(0) for key, value in sample.items()},
+                    self.device,
+                )
+                with torch.no_grad():
+                    logits = self.model(**inputs)[0]
+                    probabilities = logits.softmax(dim=-1)
+                for position, word_id in selected:
+                    gold = int(sample["labels"][position])
+                    target = (
+                        gold if gold > 0 else self.schema.label2id.get("B-TOTAL", 1)
+                    )
+                    report = {
+                        "document_id": page["document_id"],
+                        "page": page["page"],
+                        "window_index": window_index,
+                        "word_index": word_id,
+                        "token_position": position,
+                        "text": page["words"][word_id],
+                        "bbox": [
+                            coordinate / 1000 for coordinate in page["boxes"][word_id]
+                        ],
+                        "gold_label": self.schema.id2label.get(gold, "IGNORED"),
+                        "supervised": gold != -100,
+                        "attention_mask": int(sample["attention_mask"][position]),
+                        "predicted_label": self.schema.id2label[
+                            int(logits[position].argmax())
+                        ],
+                        "probabilities": {
+                            name: float(probabilities[position, index])
+                            for index, name in self.schema.id2label.items()
+                        },
+                        "token_loss": float(
+                            torch.nn.functional.cross_entropy(
+                                logits[position : position + 1],
+                                torch.tensor([gold], device=self.device),
+                            )
+                        )
+                        if gold != -100
+                        else None,
+                        "attribution_target": self.schema.id2label[target],
+                        "window": {
+                            key: sample[key].tolist()
+                            for key in (
+                                "input_ids",
+                                "word_ids",
+                                "labels",
+                                "attention_mask",
+                            )
+                        },
+                        "window_words": [
+                            page["words"][int(word_id)]
+                            for word_id in sample["word_ids"]
+                            if int(word_id) >= 0
+                        ],
+                    }
+                    if self.captum_steps:
+                        from app.extraction.layoutlm.attribution import TextAttribution
+
+                        report["captum"] = TextAttribution(
+                            self.model, self.captum_steps
+                        ).explain(inputs, sample, page, position, target)
+                    reports.append(report)
+                    if len(reports) >= self.max_samples:
+                        break
+                if len(reports) >= self.max_samples:
+                    break
+        finally:
+            self.model.train(was_training)
+        self.artifacts(epoch).write_json(
+            self.artifacts(epoch).output_dir / "word_debug.json",
+            {
+                "epoch": epoch,
+                "requested_words": list(self.words),
+                "max_samples": self.max_samples,
+                "captum_steps": self.captum_steps,
+                "records": reports,
+                "note": "Text attribution is conditional on the fixed image and layout. It is not proof of causation.",
+            },
+        )
+        if self.captum_steps:
+            path = self.artifacts(epoch).output_dir / "word_attributions.html"
+            path.write_text(self.render_attributions(reports), encoding="utf-8")
+        print(
+            f"[model-debug] Epoch {epoch}: {len(reports)} word records; Captum steps {self.captum_steps}; {self.artifacts(epoch).output_dir}",
+            flush=True,
+        )

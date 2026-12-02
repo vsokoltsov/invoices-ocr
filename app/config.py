@@ -142,6 +142,22 @@ class LayoutLMConfig(BaseSettings):
         default="",
         description="Directory for per-epoch validation diagnostics; empty disables inspection.",
     )
+    MODEL_DEBUG_DIR: str = Field(
+        default="",
+        description="Directory for optional training hooks and word debug reports; empty disables them.",
+    )
+    DEBUG_WORDS: list[str] = Field(
+        default_factory=list,
+        description="Exact OCR words to debug; empty selects gold total words.",
+    )
+    DEBUG_MAX_SAMPLES: int = Field(
+        default=4, gt=0, description="Maximum debug word occurrences per epoch."
+    )
+    CAPTUM_STEPS: int = Field(
+        default=0,
+        ge=0,
+        description="Text attribution integration steps; zero disables Captum; use at least two.",
+    )
     CHECKPOINT_PATH: str = Field(
         default="./data/interim/layoutlm_experiment/best.pt",
         description="File path for the checkpoint with the best validation entity F1.",

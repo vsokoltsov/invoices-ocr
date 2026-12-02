@@ -1,5 +1,6 @@
 from dataclasses import asdict, dataclass
 from functools import cached_property
+from pathlib import Path
 from typing import cast
 
 from transformers import AutoTokenizer, LayoutLMv3ImageProcessor
@@ -9,6 +10,7 @@ from app.aggregates.layoutlm.params import LayoutLMTrainingParams
 from app.datasets.split import DatasetsSplit
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
+from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
@@ -186,6 +188,17 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             warmup_ratio=self.params.warmup_ratio,
             artifacts=self.artifacts,
             inspector=inspector,
+            debugger=LayoutLMModelDebugger(
+                self.model,
+                self.schema,
+                self.device,
+                Path(self.params.model_debug_dir),
+                words=tuple(self.params.debug_words),
+                max_samples=self.params.debug_max_samples,
+                captum_steps=self.params.captum_steps,
+            )
+            if self.params.model_debug_dir
+            else None,
         )
 
     @cached_property

@@ -31,6 +31,10 @@ class LayoutLMTrainingParams:
     diagnostic_dir: str = ""
     document_ids: list[str] = field(default_factory=list)
     overfit: bool = False
+    model_debug_dir: str = ""
+    debug_words: list[str] = field(default_factory=list)
+    debug_max_samples: int = 4
+    captum_steps: int = 0
 
     def __post_init__(self) -> None:
         """Normalize selected IDs and require an explicit subset for memorization.
@@ -43,4 +47,10 @@ class LayoutLMTrainingParams:
             raise ValueError("Document IDs must not be empty")
         if self.overfit and not selected:
             raise ValueError("Overfit mode requires --document-ids")
+        if self.debug_max_samples < 1:
+            raise ValueError("debug_max_samples must be positive")
+        if self.captum_steps < 0 or self.captum_steps == 1:
+            raise ValueError("captum_steps must be zero or at least two")
+        if self.captum_steps and not self.model_debug_dir:
+            raise ValueError("Captum requires --model-debug-dir")
         object.__setattr__(self, "document_ids", selected)

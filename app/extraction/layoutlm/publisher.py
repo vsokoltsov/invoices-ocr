@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pathlib import Path
 
 from clearml import OutputModel
 
@@ -18,6 +19,15 @@ class ClearMLPublisher(BaseClearMLPublisher):
 
     artifacts: LayoutLMArtifacts
     task_name: str = "layoutlmv3"
+
+    def artifact_payloads(self, files: dict, config: dict, metrics: dict) -> dict:
+        """Include configured model-debug reports in completed-run publication."""
+        payloads = super().artifact_payloads(files, config, metrics)
+        if config.get("model_debug_dir"):
+            path = Path(config["model_debug_dir"]).expanduser().resolve()
+            self.artifacts.require_directory(path)
+            payloads["layoutlm_model_debug"] = path
+        return payloads
 
     def upload_weights(self, model: OutputModel) -> None:
         """Upload the LayoutLM best.pt checkpoint.

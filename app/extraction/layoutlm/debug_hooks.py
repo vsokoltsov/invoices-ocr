@@ -1,0 +1,182 @@
+"""Record training signals without changing tensors or gradients."""
+
+import json
+import math
+from functools import partial
+
+import torch
+
+from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+
+
+class TrainingHookDebugger:
+    """Capture selected activations, gradients, and optimizer updates for an epoch.
+
+    Hooks monitor the classifier, word embeddings, and output projections in the
+    first and last encoder layers. Weight snapshots exclude the large embedding
+    table. Records are written as JSON Lines, including when training fails.
+    """
+
+    def __init__(self, model, optimizer, artifacts: LayoutLMArtifacts, epoch: int):
+        self.model = model
+        self.optimizer = optimizer
+        self.artifacts = artifacts
+        self.epoch = epoch
+        self.step = 0
+        self.handles = []
+        self.snapshots = {}
+        self.stream = None
+        self.parameters = dict(model.named_parameters())
+        modules = dict(model.named_modules())
+        layers = [
+            name
+            for name in modules
+            if name.startswith("backbone.encoder.layer.") and name.count(".") == 3
+        ]
+        self.modules = [
+            name
+            for name in ("classifier", "backbone.embeddings.word_embeddings")
+            if name in modules
+        ]
+        if layers:
+            self.modules.extend(dict.fromkeys((layers[0], layers[-1])))
+        projections = {f"{name}.output.dense.weight" for name in self.modules}
+        self.monitored = [
+            name
+            for name in self.parameters
+            if name.startswith("classifier.")
+            or name == "backbone.embeddings.word_embeddings.weight"
+            or name in projections
+        ]
+
+    @staticmethod
+    def statistics(tensor: torch.Tensor) -> dict:
+        """Return finite checks and norms without retaining the autograd graph."""
+        value = tensor.detach().float()
+        finite = bool(torch.isfinite(value).all())
+        norm = float(value.norm()) if finite else None
+        norm_finite = norm is not None and math.isfinite(norm)
+        return {
+            "finite": finite,
+            "norm": norm if norm_finite else None,
+            "norm_finite": norm_finite,
+            "shape": list(value.shape),
+        }
+
+    def record(self, event: str, **values) -> None:
+        if self.stream is None:
+            raise RuntimeError("Training debug hooks are not active")
+        self.stream.write(
+            json.dumps(
+                {"epoch": self.epoch, "step": self.step, "event": event, **values},
+                allow_nan=False,
+            )
+            + "\n"
+        )
+        self.stream.flush()
+
+    def forward_start(self, module, args) -> None:
+        self.step += 1
+
+    def activation(self, name, module, args, output) -> None:
+        value = output[0] if isinstance(output, tuple) else output
+        if isinstance(value, torch.Tensor):
+            self.record("activation", name=name, **self.statistics(value))
+
+    def gradient(self, name, gradient) -> None:
+        self.record("gradient_before_clipping", name=name, **self.statistics(gradient))
+
+    def before_step(self, optimizer, args, kwargs) -> None:
+        """Check optimizer gradients after clipping and snapshot selected weights."""
+        self.record(
+            "optimizer",
+            learning_rates=[group["lr"] for group in optimizer.param_groups],
+        )
+        for name in self.monitored:
+            parameter = self.parameters[name]
+            self.record(
+                "gradient_after_clipping",
+                name=name,
+                requires_grad=parameter.requires_grad,
+                missing=parameter.grad is None,
+                **(
+                    self.statistics(parameter.grad)
+                    if parameter.grad is not None
+                    else {}
+                ),
+            )
+            if (
+                parameter.requires_grad
+                and name != "backbone.embeddings.word_embeddings.weight"
+            ):
+                self.snapshots[name] = parameter.detach().clone()
+
+    def after_step(self, optimizer, args, kwargs) -> None:
+        for name, before in self.snapshots.items():
+            self.record(
+                "weight_update",
+                name=name,
+                **self.statistics(self.parameters[name].detach() - before),
+            )
+        self.snapshots.clear()
+
+    def __enter__(self):
+        self.artifacts.output_dir.mkdir(parents=True, exist_ok=True)
+        optimizer_ids = {
+            id(parameter)
+            for group in self.optimizer.param_groups
+            for parameter in group["params"]
+        }
+        self.artifacts.write_json(
+            self.artifacts.output_dir / "parameter_audit.json",
+            {
+                "epoch": self.epoch,
+                "monitored_parameters": self.monitored,
+                "parameters": [
+                    {
+                        "name": name,
+                        "requires_grad": parameter.requires_grad,
+                        "in_optimizer": id(parameter) in optimizer_ids,
+                        "shape": list(parameter.shape),
+                    }
+                    for name, parameter in self.parameters.items()
+                ],
+            },
+        )
+        self.stream = (self.artifacts.output_dir / "training_hooks.jsonl").open(
+            "w", encoding="utf-8"
+        )
+        try:
+            self.handles.append(
+                self.model.register_forward_pre_hook(self.forward_start)
+            )
+            modules = dict(self.model.named_modules())
+            for name in self.modules:
+                self.handles.append(
+                    modules[name].register_forward_hook(partial(self.activation, name))
+                )
+            for name in self.monitored:
+                if self.parameters[name].requires_grad:
+                    self.handles.append(
+                        self.parameters[name].register_hook(
+                            partial(self.gradient, name)
+                        )
+                    )
+            self.handles.append(self.optimizer.register_step_pre_hook(self.before_step))
+            self.handles.append(self.optimizer.register_step_post_hook(self.after_step))
+        except Exception:
+            self.close()
+            raise
+        return self
+
+    def close(self) -> None:
+        """Remove all hooks and release snapshots on success or failure."""
+        for handle in self.handles:
+            handle.remove()
+        self.handles.clear()
+        self.snapshots.clear()
+        if self.stream is not None:
+            self.stream.close()
+
+    def __exit__(self, error_type, error, traceback):
+        self.close()

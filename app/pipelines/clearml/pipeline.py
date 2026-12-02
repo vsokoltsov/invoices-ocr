@@ -221,10 +221,9 @@ class LayoutLMClearMLPipeline:
             ):
                 continue
             values[key] = str(Path(values[key]).expanduser().resolve())
-        if values["diagnostic_dir"]:
-            values["diagnostic_dir"] = str(
-                Path(values["diagnostic_dir"]).expanduser().resolve()
-            )
+        for key in ("diagnostic_dir", "model_debug_dir"):
+            if values[key]:
+                values[key] = str(Path(values[key]).expanduser().resolve())
         return ClearMLTrainingPipeline(
             "layoutlm-overfit" if self.params.overfit else "layoutlm-training",
             (ModelRun("layoutlm", "layoutlm", values),),
