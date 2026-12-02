@@ -60,10 +60,8 @@ def test_bert_and_layoutlm_use_identical_window_reports(predicted, entity_f1):
         labels = torch.tensor([[1, -100, 2, 0, -100], [-100] * 5])
         ids = torch.tensor([[predicted[0], 0, predicted[1], predicted[2], 0], [0] * 5])
         logits = torch.nn.functional.one_hot(ids, schema.num_labels).float()
-        evaluator.update({}, logits, labels, torch.tensor(0.25))
-        report = evaluator.compute(
-            torch.utils.data.DataLoader(torch.utils.data.TensorDataset(torch.empty(0)))
-        )
+        evaluator.metrics.update(logits, labels, torch.tensor(0.25))
+        report = evaluator.metrics.compute()
         assert report.entity_f1 == entity_f1
         assert report.word_metrics.field_word_micro_f1 == 1.0
         assert report.word_metrics.per_field["NAME"].support == 2

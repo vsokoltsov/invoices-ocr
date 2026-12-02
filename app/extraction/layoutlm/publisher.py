@@ -3,8 +3,8 @@ from dataclasses import dataclass
 from clearml import OutputModel
 
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.publisher import ClearMLPublisher as BaseClearMLPublisher
-from app.extraction.word_metrics import ValidationMetricsResult
 
 
 @dataclass
@@ -40,6 +40,6 @@ class ClearMLPublisher(BaseClearMLPublisher):
             metrics: Saved test metric dictionary.
 
         Returns:
-            Entity precision, recall, and F1 as Python floats.
+            Word, BIO entity, and document scores as Python floats.
         """
         return ValidationMetricsResult.from_dict(metrics).scalars

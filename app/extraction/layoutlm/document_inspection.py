@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.occurrence import FieldOccurrenceEvaluator
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -16,30 +17,33 @@ class DocumentJSONInspector:
 
     Attributes:
         schema: Fields decoded and compared in this run.
+        join_address_fragments: Reproduce address assembly in older experiments.
     """
 
     schema: InvoiceLabelSchema
+    join_address_fragments: bool = False
 
     @staticmethod
     def _whitespace(value):
         """Collapse whitespace only; keep case, punctuation, and numeric format."""
         return " ".join(value.split()) if isinstance(value, str) else value
 
-    def save(
+    def inspect(
         self,
         words: pd.DataFrame,
         pages: list[dict],
-        artifacts: LayoutLMArtifacts,
         *,
         epoch: int,
-    ) -> None:
-        """Save one JSON comparison record per evaluated document.
+    ) -> tuple[dict, pd.DataFrame, dict]:
+        """Build document predictions and metrics without writing files.
 
         Args:
             words: Raw predicted word labels and confidence scores.
             pages: Evaluated page records with reference_json from source json_data.
-            artifacts: Inspection output directory.
             epoch: Model epoch used for inference.
+
+        Returns:
+            Prediction payload, field comparison table, and metric payload.
 
         Raises:
             ValueError: No pages are supplied, or a reference is missing or differs
@@ -59,25 +63,38 @@ class DocumentJSONInspector:
             if document_id in references and references[document_id] != source:
                 raise ValueError(f"Conflicting source JSON for document {document_id}")
             references[document_id] = source
-        builder = InvoiceJSONBuilder(self.schema)
+        builder = InvoiceJSONBuilder(self.schema, self.join_address_fragments)
+        evaluator = FieldOccurrenceEvaluator()
         candidates = LayoutLMSpanDecoder(self.schema).decode(words)
-        documents, comparisons = [], []
+        documents, comparisons, occurrence_results = [], [], []
         for document_id, source in references.items():
             entities = [
                 span for span in candidates if span["document_id"] == document_id
             ]
             predicted = builder.build(entities)
+            matches = builder.matches(entities)
             reference = builder.reference_values(source)
-            fields = []
+            fields, evaluations = [], {}
             for field in self.schema.field_to_entity:
                 group, key = field.split(".", 1)
                 expected, actual = reference[group][key], predicted[group][key]
-                present = expected is not None and expected != ""
-                returned = actual is not None and actual != ""
-                exact = actual == expected or (not present and not returned)
-                normalized = self._whitespace(actual) == self._whitespace(expected) or (
-                    not present and not returned
+                evaluation = evaluator.evaluate(
+                    matches[field], source.get(group, {}).get(key), expected
                 )
+                accepted = evaluation["accepted_values"]
+                evaluations[field] = evaluation
+                occurrence_results.append(
+                    {"document_id": document_id, "field": field, **evaluation}
+                )
+                present = bool(accepted)
+                returned = actual is not None and actual != ""
+                exact = actual in accepted or (not present and not returned)
+                normalized = any(
+                    self._whitespace(actual) == self._whitespace(value)
+                    for value in accepted
+                ) or (not present and not returned)
+                evaluation["selected_exact_match"] = exact
+                evaluation["selected_whitespace_match"] = normalized
                 status = "absent"
                 if present:
                     status = (
@@ -90,6 +107,9 @@ class DocumentJSONInspector:
                         "document_id": document_id,
                         "field": field,
                         "reference_value": expected,
+                        "accepted_reference_values": json.dumps(
+                            accepted, ensure_ascii=False
+                        ),
                         "predicted_value": actual,
                         "expected": present,
                         "returned": returned,
@@ -97,6 +117,12 @@ class DocumentJSONInspector:
                         "whitespace_match": normalized,
                         "status": status,
                         "epoch": epoch,
+                        "candidate_count": len(matches[field]),
+                        "candidate_recovered": evaluation["candidate_recovered"],
+                        "occurrences_available": evaluation["occurrences_available"],
+                        "true_positives": evaluation["true_positives"],
+                        "false_positives": evaluation["false_positives"],
+                        "false_negatives": evaluation["false_negatives"],
                     }
                 )
             comparisons.extend(fields)
@@ -104,6 +130,8 @@ class DocumentJSONInspector:
                 {
                     "document_id": document_id,
                     "predicted_json": predicted,
+                    "matches": matches,
+                    "field_evaluation": evaluations,
                     "reference_values": reference,
                     "reference_json": source,
                     "entities": entities,
@@ -113,15 +141,23 @@ class DocumentJSONInspector:
                     ),
                 }
             )
-        artifacts.write_json(
-            artifacts.output_dir / "document_predictions.json",
-            {
-                "epoch": epoch,
-                "documents": documents,
+        prediction_payload = {
+            "epoch": epoch,
+            "prediction_contract": {
+                "selection": "highest mean word confidence; reading order breaks ties",
+                "total_selection": "highest mean word confidence on the last page with a subtotal.total candidate",
+                "join_address_fragments": self.join_address_fragments,
+                "confidence": "mean word probability; not calibrated",
+                "page_base": 0,
+                "bbox": "normalized [left, top, right, bottom], range 0 to 1",
+                "text_normalization": "collapse whitespace only",
+                "selected_value_matching": "any complete annotated value; source_values first, stored value only if unavailable",
+                "candidate_recall": "any complete annotated value after whitespace normalization",
+                "occurrence_matching": "maximum one-to-one; same field and page; IoU >= 0.5",
             },
-        )
+            "documents": documents,
+        }
         frame = pd.DataFrame(comparisons)
-        artifacts.write_csv(artifacts.output_dir / "document_fields.csv", frame)
         metrics = []
         for field, records in frame.groupby("field", sort=False):
             expected = records.loc[records.expected]
@@ -145,19 +181,50 @@ class DocumentJSONInspector:
                     "reference_absent": absent,
                     "unexpected": unexpected,
                     "unexpected_rate": unexpected / absent if absent else None,
+                    "occurrences": evaluator.summarize(
+                        [row for row in occurrence_results if row["field"] == field]
+                    ),
                 }
             )
+        metric_payload = {
+            "epoch": epoch,
+            "metric_contract": "document_field_occurrence_whitespace_page_iou_0.5_v1",
+            "selected_value_contract": "any_annotated_value_v1",
+            "documents": len(documents),
+            "occurrences": evaluator.summarize(occurrence_results),
+            "exact_document_accuracy": sum(doc["exact_match"] for doc in documents)
+            / len(documents),
+            "whitespace_document_accuracy": sum(
+                doc["whitespace_match"] for doc in documents
+            )
+            / len(documents),
+            "fields": metrics,
+        }
+        return prediction_payload, frame, metric_payload
+
+    def save(
+        self,
+        words: pd.DataFrame,
+        pages: list[dict],
+        artifacts: LayoutLMArtifacts,
+        *,
+        epoch: int,
+    ) -> dict:
+        """Save the same document results used by normal evaluation.
+
+        Args:
+            words: Predicted word labels and confidence scores.
+            pages: Evaluated page records with source reference_json.
+            artifacts: Inspection output directory.
+            epoch: Model epoch used for inference.
+
+        Returns:
+            Aggregate and per-field document scores.
+        """
+        predictions, fields, metrics = self.inspect(words, pages, epoch=epoch)
         artifacts.write_json(
-            artifacts.output_dir / "document_metrics.json",
-            {
-                "epoch": epoch,
-                "documents": len(documents),
-                "exact_document_accuracy": sum(doc["exact_match"] for doc in documents)
-                / len(documents),
-                "whitespace_document_accuracy": sum(
-                    doc["whitespace_match"] for doc in documents
-                )
-                / len(documents),
-                "fields": metrics,
-            },
+            artifacts.output_dir / "document_predictions.json", predictions
         )
+        artifacts.write_csv(artifacts.output_dir / "document_fields.csv", fields)
+        artifacts.write_json(artifacts.output_dir / "document_metrics.json", metrics)
+        return metrics

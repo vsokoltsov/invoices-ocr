@@ -94,33 +94,71 @@ class InvoiceJSONBuilder:
 
     Attributes:
         schema: Invoice field paths included in the output, including absent fields.
+        join_address_fragments: Join addresses only to reproduce older experiments.
     """
 
     schema: InvoiceLabelSchema
+    join_address_fragments: bool = False
 
     def build(self, entities: list[dict]) -> dict:
-        """Join unique address fragments and select the most confident scalars.
+        """Select totals on their last candidate page and other fields by confidence.
 
         Args:
             entities: Spans for one document, with canonical field-path labels.
 
         Returns:
             Nested invoice JSON. Fields without candidates contain None. Tied
-            scalar candidates use the first occurrence in page reading order.
+            candidates use the first occurrence in page reading order. Address
+            occurrences remain separate; this method does not join fragments.
+            subtotal.total uses the most confident candidate on the last page
+            with a total prediction, even when an earlier page is more confident.
         """
         result = {}
         ordered = sorted(entities, key=lambda span: (span["page"], span["start"]))
         for field in self.schema.field_to_entity:
             group, key = field.split(".", 1)
             candidates = [span for span in ordered if span["label"] == field]
+            if candidates and field == "subtotal.total":
+                last_page = max(span["page"] for span in candidates)
+                candidates = [span for span in candidates if span["page"] == last_page]
             value = None
-            if candidates and field.endswith("_address"):
-                fragments = dict.fromkeys(span["text"] for span in candidates)
-                value = "\n".join(fragments)
+            if (
+                candidates
+                and self.join_address_fragments
+                and field.endswith("_address")
+            ):
+                value = "\n".join(dict.fromkeys(span["text"] for span in candidates))
             elif candidates:
                 value = max(candidates, key=lambda span: span["confidence"])["text"]
             result.setdefault(group, {})[key] = value
         return result
+
+    def matches(self, entities: list[dict]) -> dict[str, list[dict]]:
+        """Return every predicted occurrence, including repeated values.
+
+        Args:
+            entities: Decoded spans for one document with boxes on a 0–1000 scale.
+
+        Returns:
+            Candidates by field path. Pages start at zero. Boxes use normalized
+            [left, top, right, bottom] coordinates from zero to one. Confidence
+            is the mean word probability, not a calibrated field probability.
+            These are predictions, not confirmed reference matches.
+        """
+        ordered = sorted(entities, key=lambda span: (span["page"], span["start"]))
+        return {
+            field: [
+                {
+                    "value": span["text"],
+                    "confidence": span["confidence"],
+                    "page": span["page"],
+                    "bbox": [coordinate / 1000 for coordinate in span["bbox"]],
+                }
+                for span in ordered
+                if span["label"] == field
+            ]
+            for field in self.schema.field_to_entity
+        }
 
     def reference_values(self, source: dict) -> dict:
         """Read canonical values from source JSON, without using OCR labels.

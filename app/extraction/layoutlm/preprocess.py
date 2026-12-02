@@ -285,6 +285,7 @@ class CreatePages(DocumentStep):
                     "words": [word["text"] for word in words],
                     "boxes": [word["box"] for word in words],
                     "labels": labels,
+                    "reference_json": row.json_data,
                 }
             )
         return records

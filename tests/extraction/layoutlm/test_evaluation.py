@@ -1,14 +1,20 @@
 import json
 import math
+from dataclasses import asdict
 
+import pytest
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
+from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
+from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
+from app.extraction.layoutlm.publisher import ClearMLPublisher
+from app.extraction.metrics import WindowMetrics
 from app.extraction.results import TrainingResult
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.layoutlm.evaluate import EvaluateTraining
@@ -57,3 +63,109 @@ def test_test_step_loads_saved_weights_without_live_trainer(
     metrics = json.loads(result.metrics_path.read_text())
     assert math.isfinite(metrics["word_metrics"]["loss"])
     assert metrics["entity_report"]["SELLER_NAME"]["support"] == 1
+    assert "occurrences" in metrics["document_metrics"]
+
+
+class OccurrenceDataset(Dataset):
+    def __init__(self):
+        reference = {
+            "invoice": {
+                "seller_name": {
+                    "value": "A B",
+                    "source_values": ["A B", "C"],
+                    "pages": [0, 1],
+                    "bbox": [[0.1, 0.1, 0.3, 0.2], [0.1, 0.1, 0.2, 0.2]],
+                }
+            }
+        }
+        self.pages = [
+            {
+                "document_id": "doc",
+                "page": page,
+                "reference_json": reference,
+                "words": words,
+                "boxes": boxes,
+            }
+            for page, words, boxes in (
+                (0, ["A", "B"], [[100, 100, 200, 200], [200, 100, 300, 200]]),
+                (1, ["C", "Extra"], [[100, 100, 200, 200], [400, 100, 500, 200]]),
+            )
+        ]
+        # Reverse sample order to exercise page reconstruction across batches.
+        self.samples = [
+            {
+                "input_ids": torch.tensor([0, token, 0]),
+                "attention_mask": torch.ones(3, dtype=torch.long),
+                "bbox": torch.zeros(3, 4, dtype=torch.long),
+                "pixel_values": torch.zeros(3, 2, 2),
+                "labels": torch.tensor([-100, gold, -100]),
+                "word_ids": torch.tensor([-1, word, -1]),
+                "page_index": torch.tensor(page),
+            }
+            for token, gold, word, page in [
+                (4, 0, 1, 1),
+                (3, 1, 0, 1),
+                (2, 1, 1, 0),
+                (1, 1, 0, 0),
+            ]
+        ]
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, index):
+        return self.samples[index]
+
+
+class OccurrenceTagger(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def forward(self, input_ids, **kwargs):
+        self.calls += 1
+        predictions = torch.tensor([0, 1, 2, 1, 1])[input_ids]
+        strengths = torch.tensor([1.0, 8.0, 8.0, 10.0, 12.0])[input_ids]
+        return torch.nn.functional.one_hot(
+            predictions, 3
+        ).float() * strengths.unsqueeze(-1)
+
+
+def test_normal_evaluation_returns_occurrence_scores_without_inspection(tmp_path):
+    schema = InvoiceLabelSchema({"invoice.seller_name": "SELLER_NAME"})
+    dataset, model = OccurrenceDataset(), OccurrenceTagger()
+    evaluator = LayoutLMEvaluation(
+        model=model,
+        device=torch.device("cpu"),
+        criterion=torch.nn.CrossEntropyLoss(ignore_index=-100),
+        metrics=WindowMetrics(schema.id2label),
+        schema=schema,
+    )
+    result = evaluator.evaluate(DataLoader(dataset, batch_size=2), epoch=1)
+    assert model.calls == 2
+    assert result.document_metrics["occurrences"]["true_positives"] == 2
+    assert result.scalars["occurrence_precision"] == pytest.approx(2 / 3)
+    assert result.scalars["occurrence_recall"] == 1
+    assert result.scalars["occurrence_f1"] == pytest.approx(0.8)
+    assert result.scalars["candidate_recall"] == 1
+    assert result.document_metrics["fields"][0]["value_accuracy"] == 0
+    assert result.score == result.entity_f1
+    assert not list(tmp_path.iterdir())
+    saved = json.loads(json.dumps(asdict(result)))
+    assert ValidationMetricsResult.from_dict(saved) == result
+    publisher = ClearMLPublisher(LayoutLMArtifacts(tmp_path))
+    assert publisher.test_scalars(saved) == result.scalars
+    saved.pop("document_metrics")
+    assert "occurrence_f1" not in publisher.test_scalars(saved)
+    assert publisher.test_scalars(saved)["entity_f1"] == result.entity_f1
+    # A repeated evaluation must not retain candidates from the first pass.
+    repeated = evaluator.evaluate(DataLoader(dataset, batch_size=1), epoch=2)
+    assert repeated.document_metrics == result.document_metrics
+    assert repeated.scalars == pytest.approx(result.scalars)
+    # Remove the extra prediction: the selected C is an annotated alternative
+    # to the stored first value A B.
+    dataset.samples[0]["input_ids"][1] = 0
+    alternative = evaluator.evaluate(DataLoader(dataset, batch_size=2), epoch=3)
+    assert alternative.document_metrics["fields"][0]["value_accuracy"] == 1
+    assert alternative.scalars["exact_document_accuracy"] == 1
+    assert alternative.scalars["occurrence_f1"] == 1

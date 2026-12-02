@@ -19,7 +19,29 @@ from app.extraction.schema import InvoiceLabelSchema
 
 class TinyPageDataset(Dataset):
     def __init__(self):
-        self.pages = [{"words": ["Acme", "Ltd", "Other"], "labels": [1, 2, 0]}]
+        self.pages = [
+            {
+                "document_id": "doc",
+                "page": 0,
+                "words": ["Acme", "Ltd", "Other"],
+                "labels": [1, 2, 0],
+                "boxes": [
+                    [100, 200, 200, 400],
+                    [200, 200, 300, 400],
+                    [400, 200, 500, 400],
+                ],
+                "reference_json": {
+                    "invoice": {
+                        "seller_name": {
+                            "value": "Acme Ltd",
+                            "source_values": ["Acme Ltd"],
+                            "pages": [0],
+                            "bbox": [[0.1, 0.2, 0.3, 0.4]],
+                        }
+                    }
+                },
+            }
+        ]
         self.samples = [
             {
                 "input_ids": torch.tensor(tokens),
@@ -143,6 +165,8 @@ def test_train_saves_scalar_history_and_restores_best_checkpoint(tmp_path, monke
     saved_history = pd.read_csv(trainer.artifacts.output_dir / "history.csv")
     pd.testing.assert_frame_equal(history, saved_history)
     assert history["validation_entity_f1"].tolist() == [1.0, 0.5]
+    assert "validation_occurrence_f1" in history
+    assert "validation_candidate_recall" in history
     assert all(dtype.kind in "if" for dtype in history.dtypes)
     checkpoint = torch.load(trainer.artifacts.checkpoint_path, weights_only=True)
     assert checkpoint["epoch"] == 1
