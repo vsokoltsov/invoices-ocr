@@ -491,3 +491,83 @@ Exact entity F1 requires the correct field type and both ends of the word span w
 * Exact entity F1 peaked at **84.09%** on validation and reached **83.19%** on the held-out test
 * Invoice date and invoice number both scored about 94.5% exact F1
 * Account number scored 63.16% on just nine reference spans.
+
+## Optional model debugging with hooks and Captum
+
+Set `--model-debug-dir` to enable training hooks and selected-word reports.
+It is independent of `--diagnostic-dir`. Empty disables model debugging.
+Set `--captum-steps 16` to add text attribution, or leave it at zero for hooks
+and word predictions only. Run `uv sync` after pulling these changes.
+
+Use both pages of one invoice for a memorization experiment:
+
+```bash
+uv run --env-file .env python -m commands.cli train layoutlm \
+  --document-ids 4e9a68446f1a4e249ca380e9 \
+  --overfit \
+  --num-epoch 20 \
+  --batch-size 2 \
+  --learning-rate 1e-5 \
+  --warmup-ratio 0 \
+  --weight-decay 0 \
+  --output-dir ./data/interim/overfit-total \
+  --checkpoint-path ./data/interim/overfit-total/best.pt \
+  --model-debug-dir ./data/interim/overfit-total/model_debug \
+  --debug-words '196,123.56' '484,913.84' \
+  --debug-max-samples 2 \
+  --captum-steps 16
+```
+
+This example uses dataset and image paths from `.env`, including ClearML URIs.
+It starts from `--model-name`, not a previous run's `best.pt`. Use
+`pipeline layoutlm` with the same model options to run through ClearML.
+The training stage uploads reports as `layoutlm_model_debug`, including overfit
+runs that skip held-out evaluation and model publication. Completed normal runs
+also include the directory in model publication.
+
+Each debug epoch has these files:
+
+| File | Contents | What to check |
+| --- | --- | --- |
+| `parameter_audit.json` | Parameter names, trainability, optimizer membership, and monitored names. | Intended trainable parameters must belong to the optimizer. |
+| `training_hooks.jsonl` | Activation checks, gradient norms before and after clipping, learning rates, and selected weight changes per training step. | Missing or nonfinite gradients, zero learning rates, and weights that do not change. |
+| `word_debug.json` | Selected validation words, source positions and boxes, supervision and attention masks, gold and predicted labels, all label probabilities, per-token loss, and window contents. | Correct labels, decreasing target-word loss, and increasing probability of the expected field. |
+| `word_attributions.html` | Captum contributions highlighted in reading order. | Words that support or oppose the target field relative to O. |
+
+Hooks monitor the classifier, word embeddings, and output projections in the
+first and last encoder layers. Weight snapshots omit the large embedding table.
+Hooks observe tensors without changing gradients or optimizer settings. They
+are removed after each training epoch, including failures. JSON Lines records
+are flushed as events occur, so partial diagnostics remain after a failure.
+Nonfinite norms are saved as `null`, with finite flags for the tensor and norm.
+
+Word reports run after validation and before the next training epoch. For overfit
+runs, these are the same source documents as training. For normal training,
+these are validation documents. Exact `--debug-words` matching uses OCR words,
+not substrings or a phrase spread across several words. Without this option,
+the debugger selects gold B-TOTAL and I-TOTAL words. `--debug-max-samples` bounds
+the number of word occurrences per epoch. An empty report means no selected
+word was found. Continuation subtokens are not separate attribution targets.
+
+Captum uses `LayerIntegratedGradients` on word embeddings. It explains the target
+BIO label logit minus the background O logit at a selected token. A supervised
+non-O word uses its gold BIO label. A requested O or ignored word uses B-TOTAL
+when available, otherwise label 1. This compares the missed total and the
+incorrect total against background classification.
+
+The baseline replaces text embeddings with padding-token embeddings. Start and
+end tokens, padding, image, boxes, attention masks, and position IDs stay fixed.
+Contributions are summed across embedding dimensions and across pieces of an OCR
+word. Positive values support the target field over O; negative values oppose it.
+These contributions do not explain image or layout influence and are not proof
+of causation. Color strength is scaled within each explanation; it is not a
+probability and cannot be compared directly across explanations.
+
+JSON includes `input_score`, `baseline_score`, `attribution_sum`, and
+`convergence_delta`. A large absolute delta means the numerical approximation
+needs review. Increase `--captum-steps` and check whether results stabilize.
+Attribution uses evaluation mode with gradients enabled for the explanation.
+It does not update parameters or clear training gradients. Direct access to
+cached windows avoids advancing the training loader's shuffle. Start with a
+small document subset and a small target limit because attribution adds work
+for each selected word after every epoch.
