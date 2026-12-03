@@ -35,6 +35,8 @@ class LayoutLMTrainingParams:
     debug_words: list[str] = field(default_factory=list)
     debug_max_samples: int = 4
     captum_steps: int = 0
+    initial_checkpoint: str = ""
+    early_stopping_patience: int = 0
 
     def __post_init__(self) -> None:
         """Normalize selected IDs and require an explicit subset for memorization.
@@ -53,4 +55,6 @@ class LayoutLMTrainingParams:
             raise ValueError("captum_steps must be zero or at least two")
         if self.captum_steps and not self.model_debug_dir:
             raise ValueError("Captum requires --model-debug-dir")
+        if self.early_stopping_patience < 0:
+            raise ValueError("early_stopping_patience must be at least zero")
         object.__setattr__(self, "document_ids", selected)

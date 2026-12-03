@@ -162,11 +162,24 @@ class LayoutLMConfig(BaseSettings):
         default="./data/interim/layoutlm_experiment/best.pt",
         description="File path for the checkpoint with the best validation entity F1.",
     )
+    INITIAL_CHECKPOINT: str = Field(
+        default="",
+        description="Existing best.pt weights for continued fine-tuning; empty starts from the pretrained backbone. Optimizer and schedule start fresh.",
+    )
+    EARLY_STOPPING_PATIENCE: int = Field(
+        default=0,
+        ge=0,
+        description="Stop after this many epochs without a higher validation entity F1; zero disables early stopping.",
+    )
     IMAGES_PATH: str = Field(
         default="./data/interim/docile_images",
         description="Local page cache or clearml://<dataset-id>/images.",
     )
-    NUM_EPOCH: int = Field(default=20, gt=0, description="Number of training epochs.")
+    NUM_EPOCH: int = Field(
+        default=20,
+        gt=0,
+        description="Maximum training epochs for this run; additional epochs when initial-checkpoint is set.",
+    )
     BATCH_SIZE: int = Field(
         default=16, gt=0, description="Token windows per training or evaluation batch."
     )

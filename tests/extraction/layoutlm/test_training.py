@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -266,3 +267,98 @@ def test_optional_inspection_runs_after_history_is_saved_for_each_epoch(
     assert inspector.run.call_count == (2 if enabled else 0)
     if not enabled:
         assert not (tmp_path / "diagnostics").exists()
+
+
+@pytest.mark.parametrize(
+    "scores,patience,expected_epochs,best_epoch",
+    [
+        ([0.5, 0.5, 0.5, 0.9], 2, 3, 1),
+        ([0.5, 0.5, 0.6, 0.6, 0.6, 0.9], 2, 5, 3),
+        ([0.5, 0.5, 0.5, 0.9], 0, 4, 4),
+    ],
+)
+def test_early_stopping_counts_ties_resets_on_improvement_and_saves_best(
+    tmp_path,
+    monkeypatch,
+    scores,
+    patience,
+    expected_epochs,
+    best_epoch,
+):
+    trainer = make_trainer(tmp_path, epochs=len(scores))
+    trainer.early_stopping_patience = patience
+    validation = trainer.eval_one_epoch(1)
+
+    def train_epoch(epoch):
+        with torch.no_grad():
+            trainer.model.embedding.weight.fill_(epoch)
+        return validation.word_metrics
+
+    monkeypatch.setattr(trainer, "train_one_epoch", train_epoch)
+    monkeypatch.setattr(
+        trainer,
+        "eval_one_epoch",
+        lambda epoch: replace(validation, entity_f1=scores[epoch - 1]),
+    )
+    trainer.inspector = Mock()
+    trainer.artifacts = replace(
+        trainer.artifacts, diagnostics_dir=tmp_path / "diagnostics"
+    )
+    history = trainer.train()
+    assert history.epoch.tolist() == list(range(1, expected_epochs + 1))
+    assert len(pd.read_csv(trainer.artifacts.history_path)) == expected_epochs
+    assert trainer.inspector.run.call_count == expected_epochs
+    assert trainer.artifacts.load_checkpoint()["epoch"] == best_epoch
+    assert torch.all(trainer.model.embedding.weight == best_epoch)
+
+
+@pytest.mark.parametrize("improves", [False, True])
+def test_continued_training_selects_best_weights_against_initial_baseline(
+    tmp_path,
+    monkeypatch,
+    improves,
+):
+    trainer = make_trainer(tmp_path, epochs=10)
+    trainer.start_epoch = 10
+    trainer.evaluate_initial = True
+    trainer.early_stopping_patience = 2
+    initial = trainer.snapshot()
+    validation = trainer.eval_one_epoch(10)
+    monkeypatch.setattr(
+        trainer,
+        "eval_one_epoch",
+        lambda epoch: replace(
+            validation,
+            entity_f1=(0.8 if epoch == 10 else 0.9)
+            if improves
+            else (0.8 if epoch in {10, 12} else 0.7),
+        ),
+    )
+
+    def train_epoch(epoch):
+        with torch.no_grad():
+            trainer.model.embedding.weight.fill_(epoch)
+        return validation.word_metrics
+
+    monkeypatch.setattr(trainer, "train_one_epoch", train_epoch)
+    history = trainer.train()
+    assert history.epoch.tolist() == ([11, 12, 13] if improves else [11, 12])
+    checkpoint = trainer.artifacts.load_checkpoint()
+    assert checkpoint["epoch"] == (11 if improves else 10)
+    assert checkpoint["val_entity_f1"] == (0.9 if improves else 0.8)
+    for key, value in initial.items():
+        expected = torch.full_like(value, 11) if improves else value
+        torch.testing.assert_close(trainer.model.state_dict()[key], expected)
+        torch.testing.assert_close(checkpoint["model_state_dict"][key], expected)
+
+    baseline = json.loads(
+        (trainer.artifacts.output_dir / "initial_metrics.json").read_text()
+    )
+    assert baseline["epoch"] == 10 and baseline["entity_f1"] == 0.8
+
+
+@pytest.mark.parametrize("attribute", ["start_epoch", "early_stopping_patience"])
+def test_negative_continuation_settings_are_rejected(tmp_path, attribute):
+    trainer = make_trainer(tmp_path)
+    with pytest.raises(ValueError, match=attribute):
+        replace(trainer, **{attribute: -1})

@@ -69,8 +69,34 @@ class LayoutLMCheckpointLoader:
     artifacts: LayoutLMArtifacts
     device: torch.device
 
-    def load(self) -> tuple[LayoutLMFieldExtractor, InvoiceLabelSchema, dict]:
+    @staticmethod
+    def schema(checkpoint: dict) -> InvoiceLabelSchema:
+        """Validate classifier metadata without constructing a model."""
+        schema = InvoiceLabelSchema(checkpoint["field_to_entity"])
+        if tuple(checkpoint["labels"]) != schema.labels:
+            raise ValueError("Checkpoint labels do not match its field schema")
+        classifier = checkpoint.get("classifier", "single_bio_v1")
+        if classifier not in {"single_bio_v1", "independent_bio_v1"}:
+            raise ValueError(f"Unknown checkpoint classifier: {classifier}")
+        if "field_order" in checkpoint and checkpoint["field_order"] != list(
+            schema.field_to_entity
+        ):
+            raise ValueError("Checkpoint field head order does not match its schema")
+        return schema
+
+    def read(self) -> dict:
+        """Read and validate a checkpoint without constructing its backbone."""
+        checkpoint = self.artifacts.load_checkpoint()
+        self.schema(checkpoint)
+        return checkpoint
+
+    def load(
+        self, checkpoint: dict | None = None
+    ) -> tuple[LayoutLMFieldExtractor, InvoiceLabelSchema, dict]:
         """Restore the saved classifier and verify its label schema.
+
+        Args:
+            checkpoint: Already-read weights and metadata; None reads the file.
 
         Returns:
             Model in evaluation mode, restored schema, and checkpoint metadata.
@@ -83,17 +109,9 @@ class LayoutLMCheckpointLoader:
         Older checkpoints without it use the saved pretrained model name, which
         can require a local Hugging Face cache or network access.
         """
-        checkpoint = self.artifacts.load_checkpoint()
-        schema = InvoiceLabelSchema(checkpoint["field_to_entity"])
-        if tuple(checkpoint["labels"]) != schema.labels:
-            raise ValueError("Checkpoint labels do not match its field schema")
+        checkpoint = self.read() if checkpoint is None else checkpoint
+        schema = self.schema(checkpoint)
         classifier = checkpoint.get("classifier", "single_bio_v1")
-        if classifier not in {"single_bio_v1", "independent_bio_v1"}:
-            raise ValueError(f"Unknown checkpoint classifier: {classifier}")
-        if "field_order" in checkpoint and checkpoint["field_order"] != list(
-            schema.field_to_entity
-        ):
-            raise ValueError("Checkpoint field head order does not match its schema")
         encoder = None
         # Keep existing best.pt files readable while new runs restore offline.
         if "model_config" in checkpoint:

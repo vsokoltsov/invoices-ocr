@@ -63,6 +63,10 @@ class TrainingCallback:
         """
         pass
 
+    def on_initial(self, epoch: int, validation: ValidationResult) -> None:
+        """Handle validation of loaded weights before optimizer updates."""
+        pass
+
 
 @dataclass
 class BestCheckpointWriter(TrainingCallback):
@@ -123,6 +127,10 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         val_loader: Validation batches.
         device: Device used for model execution.
         epochs: Positive number of epochs.
+        start_epoch: Last epoch of loaded weights; zero for a fresh model.
+        evaluate_initial: Validate and save loaded weights before updates.
+        early_stopping_patience: Epochs without a higher score before stopping;
+            zero runs the full epoch budget.
         batch_adapter: Model-specific selection and transfer of batch tensors.
     """
 
@@ -133,6 +141,9 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
     val_loader: DataLoader
     device: torch.device
     epochs: int
+    start_epoch: int = 0
+    evaluate_initial: bool = False
+    early_stopping_patience: int = 0
     batch_adapter: ClassVar[BatchAdapter]
 
     def __post_init__(self) -> None:
@@ -143,6 +154,17 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         """
         if self.epochs < 1:
             raise ValueError("epochs must be positive")
+        if self.start_epoch < 0:
+            raise ValueError("start_epoch must be at least zero")
+        if self.early_stopping_patience < 0:
+            raise ValueError("early_stopping_patience must be at least zero")
+
+    def snapshot(self) -> dict[str, torch.Tensor]:
+        """Copy weights to the CPU so optimizer updates cannot change them."""
+        return {
+            key: value.detach().cpu().clone()
+            for key, value in self.model.state_dict().items()
+        }
 
     @property
     @abstractmethod
@@ -238,11 +260,12 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         return self.make_evaluator().evaluate(loader, epoch)
 
     def train(self) -> pd.DataFrame:
-        """Run all epochs, call persistence hooks, and restore the best weights.
+        """Run additional epochs and restore the best validation weights.
 
-        Weights are copied to the CPU only on a strict score improvement. Callbacks
-        receive those weights for optional persistence. If training fails, the error
-        propagates; restoration occurs only after the loop completes successfully.
+        Loaded weights can establish a validation baseline. Later weights are
+        copied to the CPU only on a strict score improvement. Callbacks receive
+        selected weights for persistence. Early stopping is normal completion;
+        failures propagate without restoring weights.
 
         Returns:
             DataFrame with epoch, training loss, and prefixed validation scalars.
@@ -253,11 +276,31 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         self.model.to(self.device)
         best_score = -math.inf
         best_state = None
+        best_epoch = self.start_epoch
+        stale_epochs = 0
         history = []
         callbacks = self.callbacks()
-        progress = tqdm(range(1, self.epochs + 1), position=0, leave=True)
+        if self.evaluate_initial:
+            with torch.random.fork_rng(devices=[]):
+                baseline = self.eval_one_epoch(self.start_epoch)
+            if not math.isfinite(baseline.score):
+                raise FloatingPointError("Initial validation score is not finite")
+            best_score = float(baseline.score)
+            best_state = self.snapshot()
+            for callback in callbacks:
+                callback.on_best(self.start_epoch, best_score, best_state)
+                callback.on_initial(self.start_epoch, baseline)
+            logger.info(
+                "Initial checkpoint validated",
+                epoch=self.start_epoch,
+                val_f1=best_score,
+            )
+        end_epoch = self.start_epoch + self.epochs
+        progress = tqdm(
+            range(self.start_epoch + 1, end_epoch + 1), position=0, leave=True
+        )
         for epoch in progress:
-            progress.set_description(f"Train model {epoch}/{self.epochs}")
+            progress.set_description(f"Train model {epoch}/{end_epoch}")
             training = self.train_one_epoch(epoch)
             validation = self.eval_one_epoch(epoch)
             if not math.isfinite(validation.score):
@@ -274,24 +317,38 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
             )
             logger.info(
                 "Training results",
-                epoch=f"{epoch}/{self.epochs}",
+                epoch=f"{epoch}/{end_epoch}",
                 train_loss=training.loss,
                 val_loss=validation.loss,
                 val_f1=validation.score,
             )
             if validation.score > best_score:
                 best_score = float(validation.score)
+                best_epoch = epoch
+                stale_epochs = 0
                 # Clone to keep subsequent optimizer updates out of this snapshot.
-                best_state = {
-                    key: value.detach().cpu().clone()
-                    for key, value in self.model.state_dict().items()
-                }
+                best_state = self.snapshot()
                 for callback in callbacks:
                     callback.on_best(epoch, best_score, best_state)
+            else:
+                stale_epochs += 1
             # Persist improved weights before diagnostics or history can fail.
             history_frame = pd.DataFrame(history)
             for callback in callbacks:
                 callback.on_epoch(epoch, validation, history_frame)
+            if (
+                self.early_stopping_patience
+                and stale_epochs >= self.early_stopping_patience
+            ):
+                logger.info(
+                    "Early stopping",
+                    epoch=epoch,
+                    epochs_without_improvement=stale_epochs,
+                    patience=self.early_stopping_patience,
+                    best_epoch=best_epoch,
+                    best_val_f1=best_score,
+                )
+                break
         if best_state is not None:
             self.model.load_state_dict(best_state)
         return pd.DataFrame(history)

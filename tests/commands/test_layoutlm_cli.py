@@ -36,6 +36,10 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             "diagnostics",
             "--checkpoint-path",
             "weights/best.pt",
+            "--initial-checkpoint",
+            "previous/best.pt",
+            "--early-stopping-patience",
+            "3",
             "--images-path",
             "images",
             "--num-epoch",
@@ -67,6 +71,8 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             output_dir="reports",
             diagnostic_dir="diagnostics",
             checkpoint_path="weights/best.pt",
+            initial_checkpoint="previous/best.pt",
+            early_stopping_patience=3,
             images_path="images",
             num_epoch=3,
             batch_size=2,
@@ -111,6 +117,8 @@ def test_layoutlm_help_does_not_run_pipeline(settings, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "--warmup-ratio" in output
     assert "--checkpoint-path" in output
+    assert "--initial-checkpoint" in output
+    assert "--early-stopping-patience" in output
     assert "--device" in output
     factory.assert_not_called()
 
@@ -127,6 +135,7 @@ def test_layoutlm_help_does_not_run_pipeline(settings, monkeypatch, capsys):
         ("--min-word-coverage", "0"),
         ("--dataloader-num-workers", "-1"),
         ("--random-seed", "-1"),
+        ("--early-stopping-patience", "-1"),
     ],
 )
 def test_invalid_training_values_fail_before_pipeline(
@@ -151,11 +160,25 @@ def test_device_choices_are_checked_by_parser(settings):
 def test_document_selection_options_work_for_both_backends(settings, command):
     parser = cli.build_parser(settings)
     args = parser.parse_args(
-        [command, "layoutlm", "--document-ids", "doc-b", "doc-a", "doc-b", "--overfit"]
+        [
+            command,
+            "layoutlm",
+            "--document-ids",
+            "doc-b",
+            "doc-a",
+            "doc-b",
+            "--overfit",
+            "--initial-checkpoint",
+            "previous/best.pt",
+            "--early-stopping-patience",
+            "3",
+        ]
     )
     params = cli.layoutlm_params(args)
     assert params.document_ids == ["doc-b", "doc-a"]
     assert params.overfit is True
+    assert params.initial_checkpoint == "previous/best.pt"
+    assert params.early_stopping_patience == 3
     with pytest.raises(ValueError, match="requires --document-ids"):
         cli.layoutlm_params(parser.parse_args([command, "layoutlm", "--overfit"]))
     with pytest.raises(ValueError, match="must not be empty"):

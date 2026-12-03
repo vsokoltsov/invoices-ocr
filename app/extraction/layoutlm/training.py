@@ -67,6 +67,20 @@ class ModelDebugWriter(TrainingCallback):
 
 
 @dataclass
+class InitialMetricsWriter(TrainingCallback):
+    """Save the validation baseline used to protect the initial checkpoint."""
+
+    artifacts: LayoutLMArtifacts
+
+    def on_initial(self, epoch: int, validation: ValidationResult) -> None:
+        """Write initial scores separately from the additional-epoch history."""
+        self.artifacts.write_json(
+            self.artifacts.output_dir / "initial_metrics.json",
+            {"epoch": epoch, **validation.scalars},
+        )
+
+
+@dataclass
 class OCRInvoiceTraining(
     TokenClassificationTraining[EpochMetricsResult, ValidationMetricsResult]
 ):
@@ -154,6 +168,7 @@ class OCRInvoiceTraining(
             History and checkpoint writers, then optional validation diagnostics.
         """
         callbacks = (
+            InitialMetricsWriter(self.artifacts),
             HistoryWriter(self.artifacts),
             BestCheckpointWriter(
                 LayoutLMCheckpoint(

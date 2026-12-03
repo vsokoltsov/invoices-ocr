@@ -9,6 +9,7 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
 from app.datasets.split import DatasetsSplit
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.inspector import EntityErrorInspector
@@ -96,9 +97,54 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         return LayoutLMArtifacts.from_params(self.params)
 
     @cached_property
+    def initial_loader(self) -> LayoutLMCheckpointLoader | None:
+        """Select an optional local checkpoint without changing its source files."""
+        if not self.params.initial_checkpoint:
+            return None
+        path = Path(self.params.initial_checkpoint).expanduser().resolve()
+        return LayoutLMCheckpointLoader(
+            LayoutLMArtifacts(path.parent, checkpoint_path=path), self.device
+        )
+
+    @cached_property
+    def initial_checkpoint(self) -> dict | None:
+        """Read initial architecture metadata before page preparation."""
+        if self.initial_loader is None:
+            return None
+        checkpoint = self.initial_loader.read()
+        if checkpoint["max_length"] != self.params.max_length_tokens:
+            raise ValueError("--max-length-tokens must match the initial checkpoint")
+        if checkpoint["epoch"] < 0:
+            raise ValueError("Initial checkpoint epoch must be at least zero")
+        return checkpoint
+
+    @property
+    def independent_fields(self) -> bool:
+        """Use the classifier architecture stored in the initial checkpoint."""
+        return (
+            self.initial_checkpoint is None
+            or self.initial_checkpoint.get("classifier", "single_bio_v1")
+            == "independent_bio_v1"
+        )
+
+    @property
+    def processor_source(self) -> str:
+        """Prefer the saved processor; use the checkpoint backbone as fallback."""
+        if self.initial_loader is None:
+            return self.params.model_name
+        checkpoint = self.initial_checkpoint
+        assert checkpoint is not None
+        processor = self.initial_loader.artifacts.output_dir / "processor"
+        return str(processor) if processor.is_dir() else checkpoint["model_name"]
+
+    @cached_property
     def schema(self):
         """Return the configured invoice BIO label mapping."""
-        return InvoiceLabelSchema()
+        return (
+            InvoiceLabelSchema()
+            if self.initial_checkpoint is None
+            else LayoutLMCheckpointLoader.schema(self.initial_checkpoint)
+        )
 
     @cached_property
     def tokenizer(self):
@@ -107,7 +153,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         Raises:
             ValueError: The checkpoint does not provide a fast tokenizer.
         """
-        tokenizer = AutoTokenizer.from_pretrained(self.params.model_name, use_fast=True)
+        tokenizer = AutoTokenizer.from_pretrained(self.processor_source, use_fast=True)
         if tokenizer is None or not tokenizer.is_fast:
             raise ValueError(
                 "LayoutLM training requires a fast tokenizer with word IDs"
@@ -118,26 +164,48 @@ class LayoutLMTrainingPipeline(ModelPipeline):
     def image_processor(self):
         """Load image preprocessing with built-in OCR disabled."""
         return LayoutLMv3ImageProcessor.from_pretrained(
-            self.params.model_name, apply_ocr=False
+            self.processor_source, apply_ocr=False
         )
 
     def prepare_run(self):
         """Create output directories and save model and processor configuration."""
+        if self.initial_loader is not None:
+            source = self.initial_loader.artifacts
+            if (
+                source.checkpoint_path == self.artifacts.checkpoint_path
+                or source.output_dir == self.artifacts.output_dir
+            ):
+                raise ValueError(
+                    "Use a new --output-dir and --checkpoint-path for continued training"
+                )
         self.artifacts.prepare()
         self.artifacts.save_processor(self.tokenizer, self.image_processor)
         self.artifacts.save_config(
             {
                 **asdict(self.params),
+                "model_name": self.initial_checkpoint["model_name"]
+                if self.initial_checkpoint
+                else self.params.model_name,
                 "field_to_entity": self.schema.field_to_entity,
-                "classifier": "independent_bio_v1",
+                "classifier": "independent_bio_v1"
+                if self.independent_fields
+                else "single_bio_v1",
                 "address_gap_ratio": 2.0,
-                "address_name_gap_ratio": 0.0,
+                "address_name_gap_ratio": 0.0 if self.independent_fields else 2.0,
+                "initial_epoch": self.initial_checkpoint["epoch"]
+                if self.initial_checkpoint
+                else 0,
+                "initialization": "saved weights; fresh optimizer and schedule"
+                if self.initial_checkpoint
+                else "pretrained backbone",
             }
         )
 
     @cached_property
     def model(self):
         """Initialize training weights only when the training task needs them."""
+        if self.initial_loader is not None:
+            return self.initial_loader.load(self.initial_checkpoint)[0]
         return LayoutLMFieldExtractor(
             model_name=self.params.model_name,
             num_labels=self.schema.num_labels,
@@ -154,7 +222,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 fields=self.schema.field_to_entity,
                 label2id=self.schema.label2id,
                 min_coverage=self.params.min_word_coverage,
-                independent_fields=True,
+                independent_fields=self.independent_fields,
             ),
             self.artifacts,
             overfit=self.params.overfit,
@@ -195,6 +263,11 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             weight_decay=self.params.weight_decay,
             warmup_ratio=self.params.warmup_ratio,
             artifacts=self.artifacts,
+            start_epoch=self.initial_checkpoint["epoch"]
+            if self.initial_checkpoint
+            else 0,
+            evaluate_initial=self.initial_checkpoint is not None,
+            early_stopping_patience=self.params.early_stopping_patience,
             inspector=inspector,
             debugger=LayoutLMModelDebugger(
                 self.model,

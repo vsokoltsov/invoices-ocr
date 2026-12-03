@@ -44,6 +44,9 @@ class LayoutLMTraining:
     artifacts: LayoutLMArtifacts
     inspector: EntityErrorInspector | None = None
     debugger: LayoutLMModelDebugger | None = None
+    start_epoch: int = 0
+    evaluate_initial: bool = False
+    early_stopping_patience: int = 0
 
     def train(self, dataloaders: dict[str, DataLoader]) -> TrainingResult:
         """Train LayoutLM with AdamW and linear warmup/decay.
@@ -92,5 +95,8 @@ class LayoutLMTraining:
             artifacts=self.artifacts,
             inspector=self.inspector,
             debugger=self.debugger,
+            start_epoch=self.start_epoch,
+            evaluate_initial=self.evaluate_initial,
+            early_stopping_patience=self.early_stopping_patience,
         )
         return TrainingRun(trainer, self.model, self.artifacts).run()

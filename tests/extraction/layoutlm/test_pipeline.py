@@ -10,8 +10,12 @@ import torch
 from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMTrainingParams
 from app.config import LayoutLMConfig, Settings
 from app.datasets.split import DatasetsSplit
+from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.checkpoint import LayoutLMCheckpoint
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.publisher import ClearMLPublisher
+from app.extraction.layoutlm.training import OCRInvoiceTraining
+from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.layoutlm import pipeline as pipeline_module
 from app.pipelines.layoutlm.pipeline import LayoutLMTrainingPipeline
 from commands import cli
@@ -320,3 +324,93 @@ def test_document_selection_filters_before_splitting_and_rejects_missing_ids(
     with pytest.raises(ValueError, match="At least six documents"):
         LayoutLMTrainingPipeline(replace(pipeline_params, document_ids=["doc-2"])).run()
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
+    pipeline_params,
+    document_row,
+    layout_tokenizer,
+    image_processor,
+    layout_backbone,
+    tmp_path,
+    monkeypatch,
+    independent,
+):
+    from transformers import AutoModel
+
+    schema = InvoiceLabelSchema(
+        {
+            "invoice.seller_name": "SELLER_NAME",
+            "invoice.seller_address": "SELLER_ADDRESS",
+        }
+    )
+    source = LayoutLMArtifacts(tmp_path / "source")
+    source.prepare()
+    source.save_processor(layout_tokenizer, image_processor)
+    initial = LayoutLMFieldExtractor(
+        "local-tiny",
+        schema.num_labels,
+        schema.id2label,
+        schema.label2id,
+        independent_fields=independent,
+    )
+    LayoutLMCheckpoint(
+        source,
+        layout_backbone.config,
+        schema,
+        list(schema.field_to_entity),
+        8,
+        independent,
+    ).save(initial.state_dict(), epoch=10, score=0.99)
+    original = source.checkpoint_path.read_bytes()
+    frame = pd.DataFrame(
+        [{**vars(document_row), "document_id": f"doc-{i}"} for i in range(10)]
+    )
+    frame.to_parquet(pipeline_params.dataset_path, index=False)
+    params = replace(
+        pipeline_params,
+        initial_checkpoint=str(source.checkpoint_path),
+        num_epoch=5,
+        early_stopping_patience=1,
+    )
+    pipeline = LayoutLMTrainingPipeline(params)
+    fetch = Mock(
+        side_effect=AssertionError("Continuation must load saved backbone weights")
+    )
+    monkeypatch.setattr(AutoModel, "from_pretrained", fetch)
+    monkeypatch.setattr(ClearMLPublisher, "run", lambda self: "continued-model")
+    evaluate = OCRInvoiceTraining.eval_one_epoch
+
+    def fixed_score(self, epoch, external_loader=None):
+        return replace(evaluate(self, epoch, external_loader), entity_f1=0.5)
+
+    monkeypatch.setattr(OCRInvoiceTraining, "eval_one_epoch", fixed_score)
+    assert pipeline.model.independent_fields is independent
+    for key, value in initial.state_dict().items():
+        torch.testing.assert_close(pipeline.model.state_dict()[key], value)
+    assert pipeline.schema.field_to_entity == schema.field_to_entity
+    assert pipeline.processor_source == str(source.processor_dir)
+    pipeline.run()
+    assert source.checkpoint_path.read_bytes() == original
+    history = pd.read_csv(pipeline.artifacts.history_path)
+    assert history.epoch.tolist() == [11]
+    saved = pipeline.artifacts.load_checkpoint()
+    assert saved["epoch"] == 10 and saved["val_entity_f1"] == 0.5
+    assert saved["classifier"] == (
+        "independent_bio_v1" if independent else "single_bio_v1"
+    )
+    for key, value in initial.state_dict().items():
+        torch.testing.assert_close(saved["model_state_dict"][key], value)
+    assert "initial_metrics.json" in pipeline.artifacts.publication_files()
+    fetch.assert_not_called()
+    with pytest.raises(ValueError, match="new --output-dir"):
+        LayoutLMTrainingPipeline(
+            replace(
+                params,
+                output_dir=str(source.output_dir),
+                checkpoint_path=str(source.checkpoint_path),
+            )
+        ).prepare_run()
+    with pytest.raises(ValueError, match="max-length-tokens"):
+        _ = LayoutLMTrainingPipeline(replace(params, max_length_tokens=16)).schema
