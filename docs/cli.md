@@ -331,8 +331,10 @@ uv run python -m commands.cli train layoutlm \
 | `--output-dir` | Directory for history and reports. |
 | `--diagnostic-dir` | Optional per-epoch validation diagnostics. Empty disables inspection (default). |
 | `--checkpoint-path` | Best-validation-F1 checkpoint file; independent of `--output-dir`. |
+| `--initial-checkpoint` | Existing LayoutLM `best.pt` weights. Empty starts from the pretrained backbone. The optimizer and learning-rate schedule start fresh. |
+| `--early-stopping-patience` | Stop after this many epochs without a higher validation entity F1. Zero disables early stopping. Tied scores count as no improvement. |
 | `--images-path` | Directory for cached PDF page images. |
-| `--num-epoch` | Positive number of training epochs. |
+| `--num-epoch` | Maximum epochs for this run. With `--initial-checkpoint`, these are additional epochs. |
 | `--batch-size` | Token windows per training or evaluation batch. |
 | `--max-length-tokens` | Window length including special tokens, between 4 and 512. |
 | `--learning-rate` | Positive peak AdamW learning rate. |
@@ -342,6 +344,39 @@ uv run python -m commands.cli train layoutlm \
 | `--dataloader-num-workers` | Nonnegative number of data loader worker processes. |
 | `--random-seed` | Seed for data splitting and training. |
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
+
+### Continue LayoutLM training
+
+Use the same prepared data, row order, seed, and window length to keep the
+document split and validation task fixed. Set a new output directory and
+checkpoint path. The source checkpoint remains unchanged.
+
+```sh
+uv run --env-file .env python -m commands.cli pipeline layoutlm \
+  --initial-checkpoint ./data/interim/previous-run/best.pt \
+  --dataset-path ./data/interim/previous-run/preprocessed.parquet \
+  --output-dir ./data/interim/continued-run \
+  --checkpoint-path ./data/interim/continued-run/best.pt \
+  --diagnostic-dir ./data/interim/continued-run/diagnostics \
+  --num-epoch 10 \
+  --early-stopping-patience 3 \
+  --learning-rate 1e-5 \
+  --random-seed 42
+```
+
+The saved classifier, field order, and backbone weights are restored. The saved
+processor is used when it is next to the checkpoint; otherwise the saved
+backbone name supplies the processor. The configured window length must match
+the checkpoint. The optimizer and schedule are new because `best.pt` contains
+no optimizer or scheduler state. This continues fine-tuning from saved weights.
+
+An initial validation pass measures the loaded weights on the current split.
+Its scores are saved in `initial_metrics.json` and form the checkpoint baseline.
+If no later epoch is better, the output `best.pt` keeps these initial weights.
+History contains only the additional epochs. For an epoch-10 checkpoint,
+`--num-epoch 10` trains epochs 11 through 20, unless early stopping ends the run.
+Early stopping saves the last completed history and diagnostics, restores the
+best weights, and allows test evaluation and ClearML publication to finish.
 
 ### Select LayoutLM documents and test memorization
 
