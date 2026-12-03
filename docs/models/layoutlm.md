@@ -525,17 +525,22 @@ The training stage uploads reports as `layoutlm_model_debug`, including overfit
 runs that skip held-out evaluation and model publication. Completed normal runs
 also include the directory in model publication.
 
-Each debug epoch has these files:
+Structured files are shared across epochs under `--model-debug-dir`. Each JSON
+Lines record and CSV row has an `epoch` field. Only HTML uses an epoch folder.
 
 | File | Contents | What to check |
 | --- | --- | --- |
 | `parameter_audit.json` | Parameter names, trainability, optimizer membership, and monitored names. | Intended trainable parameters must belong to the optimizer. |
 | `training_hooks.jsonl` | Activation checks, gradient norms before and after clipping, learning rates, and selected weight changes per training step. | Missing or nonfinite gradients, zero learning rates, and weights that do not change. |
-| `word_debug.json` | Selected validation words, source positions and boxes, supervision and attention masks, gold and predicted labels, all label probabilities, per-token loss, and window contents. | Correct labels, decreasing target-word loss, and increasing probability of the expected field. |
-| `word_attributions.html` | Captum contributions highlighted in reading order. | Words that support or oppose the target field relative to O. |
+| `word_debug.jsonl` | One record per selected validation word and epoch, with source positions and boxes, masks, labels, all label probabilities, per-token loss, window contents, and optional Captum results. | Correct labels, decreasing target-word loss, and increasing probability of the expected field. |
+| `debug_config.json` | Shared word selection and Captum settings. | Requested words and target limit. |
+| `debug_epochs.csv` | Number of selected word records and Captum steps per epoch. | Epochs with no matching words. |
+| `visualizations/epoch_NNN/word_attributions.html` | Captum contributions highlighted in reading order. | Words that support or oppose the target field relative to O. |
 
 Hooks monitor the classifier, word embeddings, and output projections in the
 first and last encoder layers. Weight snapshots omit the large embedding table.
+The parameter audit is written once. Changes to optimizer membership or
+trainability are appended as `parameter_audit_change` events in the hook log.
 Hooks observe tensors without changing gradients or optimizer settings. They
 are removed after each training epoch, including failures. JSON Lines records
 are flushed as events occur, so partial diagnostics remain after a failure.
@@ -571,3 +576,8 @@ It does not update parameters or clear training gradients. Direct access to
 cached windows avoids advancing the training loader's shuffle. Start with a
 small document subset and a small target limit because attribution adds work
 for each selected word after every epoch.
+
+Use a fresh directory for each run. Appending does not replace records with the
+same epoch. Read selected words with `pd.read_json(path, lines=True)` and filter
+the `epoch` column. Validation inspection also uses combined CSV and JSON Lines
+files. Its images are under `--diagnostic-dir/visualizations/epoch_NNN/overlays/`.

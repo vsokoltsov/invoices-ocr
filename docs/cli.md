@@ -418,8 +418,10 @@ When disabled, the pipeline does not create an inspector or run an extra pass.
 The diagnostic path is independent of `--output-dir`; a CLI option overrides
 the environment value. ClearML workers receive the absolute diagnostic path.
 
-After each completed validation epoch, the callback saves results under
-`<diagnostic-dir>/epoch_001/`, `epoch_002/`, and so on. It inspects validation
+After each completed validation epoch, the callback appends structured results
+directly under `<diagnostic-dir>`. Every CSV row and JSON Lines record has an
+`epoch` field. Images use `visualizations/epoch_001/`, `epoch_002/`, and so on.
+The callback inspects validation
 windows only. It uses the same first-subtoken mask, raw argmax predictions,
 and strict IOB2 span rules as validation. It does not repair predicted labels.
 History and improved checkpoints are saved before inspection starts.
@@ -434,19 +436,37 @@ model's previous training mode and the CPU random state used for loader seeds.
 | `false_positive.csv`, `false_negative.csv` | Separate views of the entity error report. |
 | `word_predictions.csv` | Every supervised word, its gold/predicted BIO labels, prediction confidence, box, and invalid-BIO flag. |
 | `confusion.csv` | BIO label counts; rows are gold labels and columns are predicted labels. |
-| `summary.json` | Aggregate validation scores, window/word counts, invalid-BIO counts and rate, and error-type counts. |
-| `document_predictions.json` | One record per document: predicted JSON, source `json_data`, reference values, decoded candidates, and document match flags. |
+| `metrics.csv` | One row per epoch: aggregate validation scores, window/word counts, invalid-BIO counts and rate, and error-type counts stored as JSON text. |
+| `document_predictions.jsonl` | One record per epoch and document: predicted JSON, source `json_data`, reference values, decoded candidates, and document match flags. |
 | `document_fields.csv` | Predicted and reference values per document and field, exact and whitespace match flags, and missing or unexpected fields. |
-| `document_metrics.json` | Per-field value accuracy, missing and unexpected counts and rates, and complete-document accuracy. |
-| `overlays/` | Up to ten failed pages with the most incorrect BIO word labels. Gold labels are on the left and predicted labels on the right. |
+| `document_metrics.jsonl` | One record per epoch with per-field value accuracy, missing and unexpected counts and rates, and complete-document accuracy. |
+| `prediction_contract.json` | Shared field selection, coordinate, and comparison rules. |
+| `overlays.csv` | Image paths, source documents, pages, and epochs for generated overlays. |
+| `visualizations/epoch_NNN/overlays/` | Up to ten failed pages with the most incorrect BIO word labels. Gold labels are on the left and predicted labels on the right. |
 
 Reports use zero-based page, word, and window indices. Entity `start` and `end`
 refer to page word indices, with `end` excluded. Boxes use the integer 0..1000
 page scale. Confidence is the softmax probability of the predicted BIO label.
 The window index follows validation loader order and spans the complete loader.
-`overlays/index.csv` maps image names to source document IDs and page numbers.
+`overlays.csv` maps image paths to source document IDs, page numbers, and epochs.
+Image paths are relative to the diagnostic directory.
 Only words with incorrect BIO labels are drawn. Original images stay unchanged.
 No overlay directory is created when strict entity scoring finds no errors.
+
+Use a fresh output directory for each run. Reports append records and do not
+replace repeated epoch numbers. CSV headers are written once. Empty error epochs
+add no error rows; `metrics.csv` still records the completed epoch. Test inspection
+uses `<diagnostic-dir>/test/`, so it does not mix with validation records.
+
+Read consolidated records in a notebook:
+
+```python
+import pandas as pd
+
+words = pd.read_csv("diagnostics/word_predictions.csv")
+documents = pd.read_json("diagnostics/document_predictions.jsonl", lines=True)
+epoch_words = words.loc[words["epoch"] == 10]
+```
 
 Document JSON decoding is separate from strict span scoring. It combines words
 from all evaluated pages and windows of each document. Repeated predictions for
