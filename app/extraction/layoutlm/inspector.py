@@ -16,6 +16,7 @@ from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
+from app.extraction.layoutlm.field_window import FieldWindow
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.layoutlm.visualization import ErrorPageRenderer
@@ -50,6 +51,7 @@ class EntityErrorInspector:
         "document_id",
         "page",
         "window_index",
+        "field",
         "status",
         "error_type",
         "label",
@@ -172,29 +174,35 @@ class EntityErrorInspector:
             loss = token_loss(logits, labels, criterion, "Inspection")
             guesses = logits.argmax(dim=-1)
             metrics.update(logits, labels, loss, predictions=guesses)
-            probabilities = (
-                logits.softmax(dim=-1).gather(-1, guesses.unsqueeze(-1)).squeeze(-1)
-            )
-            for index in range(len(labels)):
-                valid = batch["labels"][index] != metrics.ignore_index
+            for window in FieldWindow.from_batch(logits, labels):
+                index = window.batch_index
+                valid = window.targets != metrics.ignore_index
                 if not valid.any():
-                    window_index += 1
                     continue
                 page = dataset.pages[int(batch["page_index"][index])]
                 word_ids = batch["word_ids"][index][valid].tolist()
                 actual = [
                     self.label_schema.id2label[value]
-                    for value in batch["labels"][index][valid].tolist()
+                    for value in window.targets[valid].tolist()
                 ]
                 predicted = [
                     self.label_schema.id2label[value]
-                    for value in guesses[index].detach().cpu()[valid].tolist()
+                    for value in window.predictions[valid].tolist()
                 ]
-                confidence = probabilities[index].detach().cpu()[valid].tolist()
+                confidence = window.confidence[valid].tolist()
                 metadata = {
                     "document_id": page["document_id"],
                     "page": page["page"],
-                    "window_index": window_index,
+                    "window_index": window_index + index,
+                    **(
+                        {
+                            "field": list(self.label_schema.field_to_entity)[
+                                window.head_index
+                            ]
+                        }
+                        if window.head_index is not None
+                        else {}
+                    ),
                 }
                 predictions.extend(
                     {**metadata, **row}
@@ -206,7 +214,7 @@ class EntityErrorInspector:
                     {**metadata, **row}
                     for row in self._entity_errors(actual, predicted, word_ids, page)
                 )
-                window_index += 1
+            window_index += len(labels)
         return metrics, predictions, errors
 
     @torch.inference_mode()
@@ -277,8 +285,10 @@ class EntityErrorInspector:
             "epoch": epoch,
             "metric_contract": result.metric_contract,
             **result.scalars,
-            "windows": len(metrics.actual_sequences),
-            "words": len(words),
+            "windows": word_frame.window_index.nunique(),
+            "words": len(word_frame.drop_duplicates(["window_index", "word_index"])),
+            "word_field_decisions": len(words),
+            "field_sequences": len(metrics.actual_sequences),
             "incorrect_bio_words": int((~word_frame.correct).sum()),
             "invalid_bio_transitions": invalid_count,
             "invalid_bio_rate": invalid_count / len(words),

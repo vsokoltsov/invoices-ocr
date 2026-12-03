@@ -117,13 +117,15 @@ class AssignWords(DocumentStep):
 
     Attributes:
         min_coverage: Minimum fraction of a word covered by an annotation.
+        independent_fields: Select an owner for each field instead of one overall.
     """
 
     min_coverage: float
+    independent_fields: bool = False
     output_column = "assignment"
 
     def process(self, row: pd.Series) -> tuple[dict, set]:
-        """Select one annotation for each word with sufficient box coverage.
+        """Select one annotation per word, or one per field in independent mode.
 
         Args:
             row: Document with selected annotations and OCR words.
@@ -160,8 +162,9 @@ class AssignWords(DocumentStep):
                     )
 
             owner: int | None = None
+            owners: dict[str, int] = {}
             if matches:
-                best = min(
+                ranked = sorted(
                     matches,
                     key=lambda match: (
                         -round(match["coverage"], 1),
@@ -169,14 +172,20 @@ class AssignWords(DocumentStep):
                         match["annotation_id"],
                     ),
                 )
-                owner = best["annotation_id"]
-                matched.add(owner)
+                if self.independent_fields:
+                    for match in ranked:
+                        annotation_id = match["annotation_id"]
+                        field = row.annotations[annotation_id]["field"]
+                        owners.setdefault(field, annotation_id)
+                owner = ranked[0]["annotation_id"]
+                matched.update(owners.values() if self.independent_fields else [owner])
 
             words_by_page[page].append(
                 {
                     "text": word["text"],
                     "box": (box * 1000).astype(np.int64).tolist(),
                     "owner": owner,
+                    **({"owners": owners} if self.independent_fields else {}),
                 }
             )
         return dict(words_by_page), matched
@@ -250,9 +259,13 @@ class CreatePages(DocumentStep):
 
     Attributes:
         label2id: Mapping from BIO label names to integer targets.
+        independent_fields: Export one label sequence per field.
+        fields: Entity names in classifier head order.
     """
 
     label2id: dict[str, int]
+    independent_fields: bool = False
+    fields: tuple[str, ...] = ()
     output_column = "pages"
 
     def process(self, row: pd.Series) -> list[dict]:
@@ -262,7 +275,8 @@ class CreatePages(DocumentStep):
             row: Document with validated page words and source annotations.
 
         Returns:
-            One training record per page with OCR words.
+            One training record per page with OCR words. Independent labels have
+            shape [fields, words]; field_order stores the ordered entity names.
         """
         records = []
         for page, words in sorted(row.matched_pages.items()):
@@ -288,19 +302,39 @@ class CreatePages(DocumentStep):
                     "reference_json": row.json_data,
                 }
             )
+            if self.independent_fields:
+                field_labels = []
+                for field in self.fields:
+                    targets = []
+                    previous = None
+                    for word in words:
+                        owner = word["owners"].get(field)
+                        tag = (
+                            "O"
+                            if owner is None
+                            else f"{'I' if owner == previous else 'B'}-{field}"
+                        )
+                        targets.append(self.label2id[tag])
+                        previous = owner
+                    field_labels.append(targets)
+                records[-1]["labels"] = field_labels
+                records[-1]["field_order"] = list(self.fields)
         return records
 
 
 class InvoicePreprocessor(BoxGeometry):
     """Run annotation matching and validation steps to create page labels."""
 
-    def __init__(self, fields, label2id=None, min_coverage=0.5):
+    def __init__(
+        self, fields, label2id=None, min_coverage=0.5, independent_fields: bool = False
+    ):
         """Configure field selection and word matching.
 
         Args:
             fields: Mapping from invoice field paths to entity names.
             label2id: Optional BIO label IDs; None uses the field schema.
             min_coverage: Required annotation coverage of each OCR word.
+            independent_fields: Keep overlapping membership across field heads.
 
         Raises:
             ValueError: Coverage or label mappings are invalid.
@@ -312,7 +346,10 @@ class InvoicePreprocessor(BoxGeometry):
         self.label2id = dict(schema.label2id if label2id is None else label2id)
         if set(schema.labels) - self.label2id.keys():
             raise ValueError("label2id must include O and B/I labels for every field")
+        if independent_fields and self.label2id != schema.label2id:
+            raise ValueError("Independent heads require canonical BIO label IDs")
         self.min_coverage = min_coverage
+        self.independent_fields = independent_fields
 
     def pipeline(self) -> DataFramePipeline:
         """Compose independent annotation, assignment, validation, and page steps.
@@ -324,9 +361,13 @@ class InvoicePreprocessor(BoxGeometry):
             (
                 DecodeDocuments(),
                 CollectAnnotations(self.field_to_entity),
-                AssignWords(self.min_coverage),
+                AssignWords(self.min_coverage, self.independent_fields),
                 ValidateMatches(),
-                CreatePages(self.label2id),
+                CreatePages(
+                    self.label2id,
+                    self.independent_fields,
+                    tuple(self.field_to_entity.values()),
+                ),
             )
         )
 

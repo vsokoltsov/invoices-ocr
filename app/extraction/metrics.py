@@ -142,7 +142,10 @@ class BioEntityScorer:
 class WindowMetrics:
     """Score first-subtoken word labels and strict IOB2 entities per window.
 
-    Each input row is one evaluation sequence. Mask continuation subtokens,
+    Each input row is one evaluation sequence. Independent fields use one
+    sequence per field and window, so shared words can count for both fields.
+    Their BIO accuracy counts word-field decisions, including O for each head.
+    Mask continuation subtokens,
     special tokens, and padding with ignore_index before calling update.
     Field metrics merge B/I labels and exclude O. Predictions are not repaired.
     """
@@ -163,6 +166,7 @@ class WindowMetrics:
 
     def reset(self) -> None:
         self.words.reset()
+        self.independent_fields = False
         self.actual_sequences: list[list[str]] = []
         self.predicted_sequences: list[list[str]] = []
 
@@ -172,6 +176,10 @@ class WindowMetrics:
             return
         if predictions is None:
             predictions = logits.argmax(dim=-1)
+        if targets.ndim == 3:
+            targets = targets.reshape(-1, targets.shape[-1])
+            predictions = predictions.reshape_as(targets)
+            self.independent_fields = True
         self.words.update_predictions(predictions, targets, loss)
         for actual, predicted in zip(
             targets.detach().cpu(), predictions.detach().cpu(), strict=True
@@ -195,4 +203,7 @@ class WindowMetrics:
             entity_recall=report.recall,
             entity_f1=report.f1,
             entity_report=report.per_entity,
+            metric_contract="ocr_word_field_window_strict_iob2_v1"
+            if self.independent_fields
+            else "ocr_word_window_strict_iob2_v1",
         )

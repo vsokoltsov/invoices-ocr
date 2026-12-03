@@ -1,0 +1,246 @@
+"""Join nearby address spans without using reference annotations."""
+
+import math
+from dataclasses import dataclass
+from statistics import median
+
+
+@dataclass(frozen=True)
+class AddressReconstructor:
+    """Group aligned address fragments on one document page.
+
+    Attributes:
+        gap_ratio: Maximum gap in median OCR word heights. Zero disables grouping.
+        max_height_ratio: Maximum block height in median OCR word heights.
+    """
+
+    gap_ratio: float = 2.0
+    max_height_ratio: float = 12.0
+
+    def __post_init__(self) -> None:
+        """Reject nonfinite or negative distance limits."""
+        if not math.isfinite(self.gap_ratio) or self.gap_ratio < 0:
+            raise ValueError("gap_ratio must be finite and at least zero")
+        if not math.isfinite(self.max_height_ratio) or self.max_height_ratio <= 0:
+            raise ValueError("max_height_ratio must be finite and greater than zero")
+
+    @staticmethod
+    def _box(fragments: list[dict]) -> list[float]:
+        """Return the enclosing box without changing the source boxes."""
+        boxes = [fragment["bbox"] for fragment in fragments]
+        return [
+            min(b[0] for b in boxes),
+            min(b[1] for b in boxes),
+            max(b[2] for b in boxes),
+            max(b[3] for b in boxes),
+        ]
+
+    @staticmethod
+    def _height(fragments: list[dict]) -> float:
+        """Use word heights so multiline spans do not enlarge the gap limit."""
+        boxes = [
+            word["bbox"]
+            for span in fragments
+            for word in span.get("source_words", [span])
+        ]
+        heights = [box[3] - box[1] for box in boxes if box[3] > box[1]]
+        return median(heights) if heights else 0.0
+
+    def _distance(self, left: dict, right: dict, height: float) -> float:
+        """Accept nearby fragments on the same line or in aligned lines."""
+        a, b = left["bbox"], right["bbox"]
+        dx = max(0, a[0] - b[2], b[0] - a[2])
+        dy = max(0, a[1] - b[3], b[1] - a[3])
+        overlap_y = min(a[3], b[3]) - max(a[1], b[1])
+        same_line = overlap_y >= 0.5 * min(a[3] - a[1], b[3] - b[1])
+        overlap_x = min(a[2], b[2]) - max(a[0], b[0])
+        aligned = overlap_x >= 0.5 * min(a[2] - a[0], b[2] - b[0])
+        aligned = aligned or abs(a[0] - b[0]) <= 2 * height
+        if not (same_line or aligned):
+            return math.inf
+        distance = math.hypot(dx, dy) / height
+        return distance if distance <= self.gap_ratio else math.inf
+
+    @staticmethod
+    def _assemble(fragments: list[dict]) -> dict:
+        """Build text in geometric reading order and retain unique source words."""
+        if len(fragments) == 1:
+            return fragments[0]
+        words: dict[tuple, dict] = {}
+        for span in fragments:
+            for word in span.get("source_words", [span]):
+                identity = word.get(
+                    "word_index", word["start"] if "start" in word else None
+                )
+                key = (identity, tuple(word["bbox"]))
+                words.setdefault(key, word)
+        lines: list[list[dict]] = []
+        for word in sorted(words.values(), key=lambda w: (w["bbox"][1], w["bbox"][0])):
+            box = word["bbox"]
+            if lines:
+                previous = lines[-1][0]["bbox"]
+                overlap = min(box[3], previous[3]) - max(box[1], previous[1])
+                if overlap >= 0.5 * min(box[3] - box[1], previous[3] - previous[1]):
+                    lines[-1].append(word)
+                    continue
+            lines.append([word])
+        text = "\n".join(
+            " ".join(w["text"] for w in sorted(line, key=lambda w: w["bbox"][0]))
+            for line in lines
+        )
+        ordered_words = [
+            word for line in lines for word in sorted(line, key=lambda w: w["bbox"][0])
+        ]
+        weights = [
+            max(1, word.get("end", 1) - word.get("start", 0)) for word in ordered_words
+        ]
+        confidence = sum(
+            w["confidence"] * weight
+            for w, weight in zip(ordered_words, weights, strict=True)
+        ) / sum(weights)
+        return {
+            **fragments[0],
+            "text": text,
+            "confidence": confidence,
+            "bbox": AddressReconstructor._box(fragments),
+            "start": min(span["start"] for span in fragments),
+            "end": max(span["end"] for span in fragments),
+            "source_words": ordered_words,
+        }
+
+    def reconstruct(self, entities: list[dict]) -> list[dict]:
+        """Group only address spans; keep pages, roles, and documents separate.
+
+        Input boxes must share one coordinate scale. Source word boxes provide
+        the gap unit. Span heights are used when source words are unavailable.
+        The height limit prevents long chains from joining distant page blocks.
+        Names and other fields are not added to addresses.
+        """
+        if self.gap_ratio == 0:
+            return list(entities)
+        partitions: dict[tuple, list[dict]] = {}
+        result = []
+        for span in entities:
+            if span["label"] not in {
+                "invoice.client_address",
+                "invoice.seller_address",
+            }:
+                result.append(span)
+                continue
+            key = (span.get("document_id"), span["page"], span["label"])
+            partitions.setdefault(key, []).append(span)
+        for fragments in partitions.values():
+            groups: list[list[dict]] = []
+            for span in sorted(
+                fragments, key=lambda s: (s["bbox"][1], s["bbox"][0], s["start"])
+            ):
+                choices = []
+                for index, group in enumerate(groups):
+                    height = self._height([*group, span])
+                    box = self._box([*group, span])
+                    if height <= 0 or box[3] - box[1] > self.max_height_ratio * height:
+                        continue
+                    distance = min(
+                        self._distance(member, span, height) for member in group
+                    )
+                    if math.isfinite(distance):
+                        choices.append((distance, index))
+                if choices:
+                    groups[min(choices)[1]].append(span)
+                else:
+                    groups.append([span])
+            result.extend(self._assemble(group) for group in groups)
+        return sorted(
+            result, key=lambda s: (s.get("document_id", ""), s["page"], s["start"])
+        )
+
+
+@dataclass(frozen=True)
+class AddressNameAssociator:
+    """Add a nearby name to one address block of the same role and page.
+
+    Attributes:
+        gap_ratio: Maximum gap in OCR word heights. Zero disables association.
+        ambiguity_margin: Required distance advantage over another candidate,
+            in OCR word heights. Ambiguous pairs remain unchanged.
+    """
+
+    gap_ratio: float = 2.0
+    ambiguity_margin: float = 0.5
+
+    def __post_init__(self) -> None:
+        """Reject nonfinite or negative distance limits."""
+        for field in ("gap_ratio", "ambiguity_margin"):
+            value = getattr(self, field)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{field} must be finite and at least zero")
+
+    def _distance(self, name: dict, address: dict) -> float:
+        """Accept names directly above or to the left of an aligned address."""
+        a, b = name["bbox"], address["bbox"]
+        if any(box[2] <= box[0] or box[3] <= box[1] for box in (a, b)):
+            return math.inf
+        height = AddressReconstructor._height([name, address])
+        if height <= 0:
+            return math.inf
+        overlap_x = min(a[2], b[2]) - max(a[0], b[0])
+        aligned = abs(a[0] - b[0]) <= 2 * height
+        aligned = aligned or overlap_x >= 0.5 * min(a[2] - a[0], b[2] - b[0])
+        above = a[3] <= b[1] + 0.5 * height and aligned
+        overlap_y = min(a[3], b[3]) - max(a[1], b[1])
+        same_line = overlap_y >= 0.5 * min(a[3] - a[1], b[3] - b[1])
+        before = same_line and a[0] < b[0] and a[2] <= b[0] + 0.5 * height
+        if not (above or before):
+            return math.inf
+        box = AddressReconstructor._box([name, address])
+        if box[3] - box[1] > 12 * height:
+            return math.inf
+        dx = max(0, a[0] - b[2], b[0] - a[2])
+        dy = max(0, a[1] - b[3], b[1] - a[3])
+        distance = math.hypot(dx, dy) / height
+        return distance if distance <= self.gap_ratio else math.inf
+
+    def _unambiguous(self, distances: list[float]) -> bool:
+        """Require a clear nearest candidate instead of resolving close ties."""
+        ordered = sorted(distances)
+        return len(ordered) == 1 or ordered[1] - ordered[0] > self.ambiguity_margin
+
+    def associate(self, entities: list[dict]) -> list[dict]:
+        """Keep name predictions and extend only mutually nearest address blocks.
+
+        Each name can extend one address, and each address can receive one name.
+        Only predictions are read. Original entities are not changed. Added text
+        uses geometric reading order, with duplicate source words removed.
+        """
+        result = list(entities)
+        if self.gap_ratio == 0:
+            return result
+        pairs = []
+        for name_index, name in enumerate(entities):
+            if name["label"] not in {"invoice.client_name", "invoice.seller_name"}:
+                continue
+            for address_index, address in enumerate(entities):
+                if (
+                    address["label"] != name["label"].replace("_name", "_address")
+                    or address.get("document_id") != name.get("document_id")
+                    or address["page"] != name["page"]
+                ):
+                    continue
+                distance = self._distance(name, address)
+                if math.isfinite(distance):
+                    pairs.append((distance, name_index, address_index))
+        for distance, name_index, address_index in sorted(pairs):
+            name_pairs = [pair for pair in pairs if pair[1] == name_index]
+            address_pairs = [pair for pair in pairs if pair[2] == address_index]
+            if (
+                distance != min(pair[0] for pair in name_pairs)
+                or distance != min(pair[0] for pair in address_pairs)
+                or not self._unambiguous([pair[0] for pair in name_pairs])
+                or not self._unambiguous([pair[0] for pair in address_pairs])
+            ):
+                continue
+            name, address = entities[name_index], entities[address_index]
+            combined = AddressReconstructor._assemble([address, name])
+            combined["associated_name"] = name
+            result[address_index] = combined
+        return result

@@ -221,6 +221,7 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
         preprocessor = LayoutLMPreprocessor(
             fields=InvoiceLabelSchema().field_to_entity,
             min_coverage=args.MIN_WORD_COVERAGE,
+            independent_fields=True,
         )
     output = Path(args.OUTPUT_PATH).expanduser().resolve()
     path = InvoicePreprocess(

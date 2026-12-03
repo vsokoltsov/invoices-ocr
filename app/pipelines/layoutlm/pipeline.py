@@ -126,7 +126,13 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         self.artifacts.prepare()
         self.artifacts.save_processor(self.tokenizer, self.image_processor)
         self.artifacts.save_config(
-            {**asdict(self.params), "field_to_entity": self.schema.field_to_entity}
+            {
+                **asdict(self.params),
+                "field_to_entity": self.schema.field_to_entity,
+                "classifier": "independent_bio_v1",
+                "address_gap_ratio": 2.0,
+                "address_name_gap_ratio": 0.0,
+            }
         )
 
     @cached_property
@@ -137,6 +143,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             num_labels=self.schema.num_labels,
             id2label=self.schema.id2label,
             label2id=self.schema.label2id,
+            independent_fields=True,
         ).to(self.device)
 
     @cached_property
@@ -147,6 +154,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 fields=self.schema.field_to_entity,
                 label2id=self.schema.label2id,
                 min_coverage=self.params.min_word_coverage,
+                independent_fields=True,
             ),
             self.artifacts,
             overfit=self.params.overfit,

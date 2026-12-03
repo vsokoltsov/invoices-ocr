@@ -41,11 +41,16 @@ class ModelPreparation(PreprocessStatistics):
                 "labels": schema.label2id,
             }
         return {
-            "version": 1,
+            "version": 2 if self.preprocessor.independent_fields else 1,
             "model": self.model,
             "fields": self.preprocessor.field_to_entity,
             "labels": self.preprocessor.label2id,
             "min_coverage": self.preprocessor.min_coverage,
+            **(
+                {"classifier": "independent_bio_v1"}
+                if self.preprocessor.independent_fields
+                else {}
+            ),
         }
 
     def rejection_frame(self, failures) -> pd.DataFrame:
@@ -120,7 +125,9 @@ class ModelPreparation(PreprocessStatistics):
             frame: A document partition read from a processed export.
 
         Returns:
-            Prepared records, or None for an older common-only export.
+            Prepared records, or None when labels must be built from source
+            annotations. Single-head LayoutLM records cannot supply overlapping
+            targets and are rebuilt when independent heads are requested.
 
         Raises:
             ValueError: Saved model settings or record membership differ.
@@ -131,6 +138,19 @@ class ModelPreparation(PreprocessStatistics):
         for _, row in frame.iterrows():
             payload = json.loads(row.prepared_records)
             if payload["configuration"] != self.configuration:
+                single_head = {**self.configuration, "version": 1}
+                single_head.pop("classifier", None)
+                if (
+                    isinstance(self.preprocessor, LayoutLMPreprocessor)
+                    and self.preprocessor.independent_fields
+                    and payload["configuration"] == single_head
+                ):
+                    print(
+                        "[preprocess] Rebuilding independent field labels from annotations; "
+                        "saved single-head labels are not used.",
+                        flush=True,
+                    )
+                    return None
                 raise ValueError(
                     "Prepared model settings differ; run preprocess again with the training settings"
                 )
@@ -142,5 +162,14 @@ class ModelPreparation(PreprocessStatistics):
                     raise ValueError("Prepared record belongs to another document")
                 if self.model == "layoutlm":
                     record["pdf_path"] = row.pdf_path
+                    if (
+                        isinstance(self.preprocessor, LayoutLMPreprocessor)
+                        and self.preprocessor.independent_fields
+                        and record.get("field_order")
+                        != list(self.preprocessor.field_to_entity.values())
+                    ):
+                        raise ValueError(
+                            "Prepared field head order differs from the training schema"
+                        )
                 records.append(record)
         return records

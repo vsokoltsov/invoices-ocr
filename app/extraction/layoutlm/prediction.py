@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from app.extraction.layoutlm.address import AddressNameAssociator, AddressReconstructor
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -33,6 +34,16 @@ class LayoutLMSpanDecoder:
         Returns:
             Field spans with page word offsets, boxes, text, and confidence.
         """
+        if "field" in words:
+            return [
+                span
+                for _, group in words.groupby("field", sort=False)
+                for span in self._decode(group)
+            ]
+        return self._decode(words)
+
+    def _decode(self, words: pd.DataFrame) -> list[dict]:
+        """Decode one head without removing predictions from another head."""
         if words.empty:
             return []
         ordered = (
@@ -69,11 +80,20 @@ class LayoutLMSpanDecoder:
                     "bbox": box,
                     "words": [],
                     "scores": [],
+                    "source_words": [],
                 }
                 spans.append(active)
             active["end"] = word["word_index"] + 1
             active["words"].append(word["text"])
             active["scores"].append(word["confidence"])
+            active["source_words"].append(
+                {
+                    "word_index": word["word_index"],
+                    "text": word["text"],
+                    "bbox": box,
+                    "confidence": word["confidence"],
+                }
+            )
             previous = active["bbox"]
             active["bbox"] = [
                 min(previous[0], box[0]),
@@ -95,10 +115,34 @@ class InvoiceJSONBuilder:
     Attributes:
         schema: Invoice field paths included in the output, including absent fields.
         join_address_fragments: Join addresses only to reproduce older experiments.
+        address_gap_ratio: Maximum address gap in OCR word heights; zero disables it.
+        address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
+            zero disables name association.
     """
 
     schema: InvoiceLabelSchema
     join_address_fragments: bool = False
+    address_gap_ratio: float = 2.0
+    address_name_gap_ratio: float = 2.0
+
+    def __post_init__(self) -> None:
+        """Check the address gap before building any document output."""
+        AddressReconstructor(self.address_gap_ratio)
+        AddressNameAssociator(self.address_name_gap_ratio)
+
+    def _candidates(self, entities: list[dict]) -> list[dict]:
+        """Use the same address blocks for selected values and occurrence scores."""
+        grouped = (
+            entities
+            if self.join_address_fragments
+            else AddressReconstructor(self.address_gap_ratio).reconstruct(entities)
+        )
+        associated = (
+            grouped
+            if self.join_address_fragments
+            else AddressNameAssociator(self.address_name_gap_ratio).associate(grouped)
+        )
+        return sorted(associated, key=lambda span: (span["page"], span["start"]))
 
     def build(self, entities: list[dict]) -> dict:
         """Select totals on their last candidate page and other fields by confidence.
@@ -108,13 +152,13 @@ class InvoiceJSONBuilder:
 
         Returns:
             Nested invoice JSON. Fields without candidates contain None. Tied
-            candidates use the first occurrence in page reading order. Address
-            occurrences remain separate; this method does not join fragments.
+            candidates use the first occurrence in page reading order. Nearby
+            aligned address fragments form one candidate on the same page.
             subtotal.total uses the most confident candidate on the last page
             with a total prediction, even when an earlier page is more confident.
         """
         result = {}
-        ordered = sorted(entities, key=lambda span: (span["page"], span["start"]))
+        ordered = self._candidates(entities)
         for field in self.schema.field_to_entity:
             group, key = field.split(".", 1)
             candidates = [span for span in ordered if span["label"] == field]
@@ -145,7 +189,7 @@ class InvoiceJSONBuilder:
             is the mean word probability, not a calibrated field probability.
             These are predictions, not confirmed reference matches.
         """
-        ordered = sorted(entities, key=lambda span: (span["page"], span["start"]))
+        ordered = self._candidates(entities)
         return {
             field: [
                 {
@@ -153,6 +197,21 @@ class InvoiceJSONBuilder:
                     "confidence": span["confidence"],
                     "page": span["page"],
                     "bbox": [coordinate / 1000 for coordinate in span["bbox"]],
+                    **(
+                        {
+                            "associated_name": {
+                                "value": span["associated_name"]["text"],
+                                "confidence": span["associated_name"]["confidence"],
+                                "page": span["associated_name"]["page"],
+                                "bbox": [
+                                    coordinate / 1000
+                                    for coordinate in span["associated_name"]["bbox"]
+                                ],
+                            }
+                        }
+                        if "associated_name" in span
+                        else {}
+                    ),
                 }
                 for span in ordered
                 if span["label"] == field

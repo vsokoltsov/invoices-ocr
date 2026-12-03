@@ -56,7 +56,7 @@ def test_document_decoder_merges_windows_and_keeps_pages_and_documents_separate(
     assert spans[0]["confidence"] == pytest.approx(0.85)
     assert (spans[0]["start"], spans[0]["end"]) == (0, 2)
     assert spans[0]["bbox"] == [0, 0, 2, 10]
-    result = InvoiceJSONBuilder(schema).build(spans)
+    result = InvoiceJSONBuilder(schema, address_gap_ratio=0).build(spans)
     assert result == {
         "invoice": {
             "seller_name": "Acme Ltd",
@@ -206,7 +206,7 @@ def test_all_fields_keep_candidates_and_score_selection_separately(tmp_path):
                     "confidence": confidence,
                 }
             )
-    DocumentJSONInspector(schema).save(
+    DocumentJSONInspector(schema, address_gap_ratio=0).save(
         pd.DataFrame(words),
         [{"document_id": "a", "reference_json": source}],
         LayoutLMArtifacts(tmp_path),

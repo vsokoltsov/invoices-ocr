@@ -162,6 +162,7 @@ class OCRInvoiceTraining(
                     schema=self.schema,
                     fields=list(self.metrics.fields),
                     max_length=len(self.train_loader.dataset[0]["input_ids"]),
+                    independent_fields=getattr(self.model, "independent_fields", False),
                 ),
             ),
         )

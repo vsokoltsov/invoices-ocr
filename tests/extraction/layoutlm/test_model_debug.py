@@ -110,7 +110,7 @@ def test_captum_runs_on_layoutlm_and_preserves_mode_gradients_and_rng(
         if name != "classifier.weight"
     )
     assert torch.equal(state, torch.random.get_rng_state())
-    assert not model.backbone.embeddings.word_embeddings._forward_hooks
+    assert not model.get_submodule("backbone.embeddings.word_embeddings")._forward_hooks
     result = [
         json.loads(line)
         for line in (tmp_path / "debug/word_debug.jsonl").read_text().splitlines()

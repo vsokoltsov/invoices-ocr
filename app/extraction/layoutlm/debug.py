@@ -95,6 +95,8 @@ class LayoutLMModelDebugger:
 
         Accesses dataset windows directly to keep loader random state unchanged.
         Restores model mode and leaves existing parameter gradients unchanged.
+        Independent models inspect the total head, or the first head when no
+        total field exists. Each report identifies the inspected field.
         """
         dataset = cast(InvoiceDataset, loader.dataset)
         adapter = TensorBatchAdapter(
@@ -107,12 +109,21 @@ class LayoutLMModelDebugger:
             for window_index in range(len(dataset)):
                 sample = dataset[window_index]
                 page = dataset.pages[int(sample["page_index"])]
+                head = None
+                if sample["labels"].ndim == 2:
+                    fields = list(self.schema.field_to_entity)
+                    head = (
+                        fields.index("subtotal.total")
+                        if "subtotal.total" in fields
+                        else 0
+                    )
+                targets = sample["labels"] if head is None else sample["labels"][head]
                 selected = []
                 for position, word_id in enumerate(sample["word_ids"].tolist()):
                     if word_id < 0:
                         continue
                     text = page["words"][word_id]
-                    gold = int(sample["labels"][position])
+                    gold = int(targets[position])
                     gold_name = self.schema.id2label.get(gold)
                     matches = (
                         text in self.words
@@ -129,9 +140,11 @@ class LayoutLMModelDebugger:
                 )
                 with torch.no_grad():
                     logits = self.model(**inputs)[0]
+                    if head is not None:
+                        logits = logits[head]
                     probabilities = logits.softmax(dim=-1)
                 for position, word_id in selected:
-                    gold = int(sample["labels"][position])
+                    gold = int(targets[position])
                     target = (
                         gold if gold > 0 else self.schema.label2id.get("B-TOTAL", 1)
                     )
@@ -141,6 +154,11 @@ class LayoutLMModelDebugger:
                         "window_index": window_index,
                         "word_index": word_id,
                         "token_position": position,
+                        **(
+                            {"field": list(self.schema.field_to_entity)[head]}
+                            if head is not None
+                            else {}
+                        ),
                         "text": page["words"][word_id],
                         "bbox": [
                             coordinate / 1000 for coordinate in page["boxes"][word_id]
@@ -154,6 +172,7 @@ class LayoutLMModelDebugger:
                         "probabilities": {
                             name: float(probabilities[position, index])
                             for index, name in self.schema.id2label.items()
+                            if head is None or index in {0, 2 * head + 1, 2 * head + 2}
                         },
                         "token_loss": float(
                             torch.nn.functional.cross_entropy(
@@ -184,7 +203,9 @@ class LayoutLMModelDebugger:
 
                         report["captum"] = TextAttribution(
                             self.model, self.captum_steps
-                        ).explain(inputs, sample, page, position, target)
+                        ).explain(
+                            inputs, sample, page, position, target, head_index=head
+                        )
                     reports.append(report)
                     if len(reports) >= self.max_samples:
                         break

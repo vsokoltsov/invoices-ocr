@@ -27,7 +27,7 @@ class InvoiceDataset(Dataset):
         Accept the inputs and calcul;ate how much text fits
 
         Args:
-            pages: Contains the text already read by OCR, the word boxes, and the correct labels. 
+            pages: Contains the text already read by OCR, the word boxes, and the correct labels.
                 Each page also has details such as its document ID and PDF path.
             tokenizer: Converts OCR words into numeric IDs. One OCR word can produce several IDs.
             image_processor: Prepares the page image for the model
@@ -43,18 +43,33 @@ class InvoiceDataset(Dataset):
         self.pages = pages
         self.samples = []
         self.max_length = max_length
+        field_order = pages[0].get("field_order") if pages else None
 
         # Reserve space for the start and end tokens.
-        # pair=False asks how many special tokens a single text sequence needs. 
+        # pair=False asks how many special tokens a single text sequence needs.
         # This code later adds one start token and one end token,
         # so a length of 512 leaves room for 510 pieces of OCR text.
         capacity = max_length - tokenizer.num_special_tokens_to_add(pair=False)
 
         # 1. Check and tokenize each page
         for page_index, page in enumerate(tqdm(pages, desc="Tokenize pages")):
+            if page.get("field_order") != field_order:
+                raise ValueError("All pages must use the same field head order")
+            independent = field_order is not None
+            targets = page["labels"] if independent else [page["labels"]]
+            if independent and (not field_order or len(targets) != len(field_order)):
+                raise ValueError("Each field head must have one target sequence")
             # Makes sure the three lists have the same length
-            if not (len(page["words"]) == len(page["boxes"]) == len(page["labels"])):
+            if not (len(page["words"]) == len(page["boxes"])) or any(
+                len(labels) != len(page["words"]) for labels in targets
+            ):
                 raise ValueError("Each word must have one box and one label")
+            if independent:
+                for head, labels in enumerate(targets):
+                    if any(
+                        label not in {0, 2 * head + 1, 2 * head + 2} for label in labels
+                    ):
+                        raise ValueError("Field targets do not match field head order")
             # Rejects pages without OCR words.
             if not page["words"]:
                 raise ValueError("Page has no OCR words")
@@ -64,23 +79,23 @@ class InvoiceDataset(Dataset):
             encoded = tokenizer(
                 page["words"],
                 boxes=page["boxes"],
-                add_special_tokens=False, # leaves the start and end tokens for the window-building code
-                truncation=False, # keeps all the text so the dataset can put later words into another window.
-                return_attention_mask=False, # leaves the mask for the padding step
-                return_token_type_ids=False, # skips a tokenizer output this model wrapper does not use.
+                add_special_tokens=False,  # leaves the start and end tokens for the window-building code
+                truncation=False,  # keeps all the text so the dataset can put later words into another window.
+                return_attention_mask=False,  # leaves the mask for the padding step
+                return_token_type_ids=False,  # skips a tokenizer output this model wrapper does not use.
             )
 
             # 2. Prepare the full page image
             # Gets image for this page and make sure it has red, green and blue channels
             image = converter.load_page_image(page).convert("RGB")
-            
+
             # ["pixel_values"] selects the processed image data
             # [0] takes the single image out of the one-image batch
             pixel_values = image_processor(
                 images=image,
-                return_tensors="pt", #  asks for PyTorch tensors
+                return_tensors="pt",  #  asks for PyTorch tensors
             )["pixel_values"][0]
-            
+
             # 3. Group the token pieces by their original word
 
             # Group pieces by OCR word so each word stays in one window.
@@ -101,7 +116,7 @@ class InvoiceDataset(Dataset):
                     f"Empty or overlong word: "
                     f"{page['document_id']}, page={page['page']}"
                 )
-            
+
             # word index
             start = 0
 
@@ -123,63 +138,84 @@ class InvoiceDataset(Dataset):
                     end += 1
 
                 # 5. Add the window's start token
-                input_ids = [tokenizer.cls_token_id] # stores the start token’s numeric ID
-                boxes = [[0, 0, 0, 0]] # gives it the fixed box [0, 0, 0, 0]
-                labels = [ignore_index] # marks it as ignored for loss and scores.
-                word_ids = [-1] # uses `-1` to say this position does not point to an OCR word for reporting.
+                input_ids = [
+                    tokenizer.cls_token_id
+                ]  # stores the start token’s numeric ID
+                boxes = [[0, 0, 0, 0]]  # gives it the fixed box [0, 0, 0, 0]
+                labels = [[ignore_index] for _ in targets]
+                word_ids = [
+                    -1
+                ]  # uses `-1` to say this position does not point to an OCR word for reporting.
 
                 # 6. Add the words, boxes, and target labels
-                
+
                 # For each OCR word in this window...
                 for word_id in range(start, end):
-                    tokens = pieces[word_id] # list of pieces of the current word
-                    continuation_count = len(tokens) - 1 # counts its pieces after the first one
+                    tokens = pieces[word_id]  # list of pieces of the current word
+                    continuation_count = (
+                        len(tokens) - 1
+                    )  # counts its pieces after the first one
 
                     #  includes every piece in the model input.
                     input_ids.extend(tokens)
                     # Gives every piece the same box because they all came from one OCR word
                     boxes.extend([page["boxes"][word_id]] * len(tokens))
-                    label = page["labels"][word_id] # gets the original target for the word.
 
                     # A continued entity starts a new span at a window boundary.
                     # At a window start, change I- to the matching B- so the span starts here.
-                    # Runs only for the first word of the window if it has an I- label. 
+                    # Runs only for the first word of the window if it has an I- label.
                     # B- means the beginning of a field and I- means a later word in that field
                     # In the label schema, O is 0, B- IDs are odd, and each I- ID is one more than its matching B- ID
                     # Subtracting 1 turns I-SELLER_NAME into B-SELLER_NAME for this sample
                     # The original page record keeps its label.
-                    if word_id == start and label > 0 and label % 2 == 0:
-                        label -= 1
-
                     # Use the first piece of each word for loss, scoring, and source lookup.
-                    labels.extend([label] + [ignore_index] * continuation_count)
+                    for head, sequence in enumerate(targets):
+                        label = sequence[word_id]
+                        if word_id == start and label > 0 and label % 2 == 0:
+                            label -= 1
+                        labels[head].extend(
+                            [label] + [ignore_index] * continuation_count
+                        )
                     # Records the source word index on the first piece
                     word_ids.extend([word_id] + [-1] * continuation_count)
 
                 # 7. Add the end token and calculate padding
                 input_ids.append(tokenizer.sep_token_id)
                 boxes.append([1000, 1000, 1000, 1000])
-                labels.append(ignore_index)
+                for sequence in labels:
+                    sequence.append(ignore_index)
                 word_ids.append(-1)
 
-                attention_mask = [1] * len(input_ids) # Gives all current positions a 1
+                attention_mask = [1] * len(input_ids)  # Gives all current positions a 1
                 padding = max_length - len(input_ids)
 
                 # 8. Assemble and save the sample
                 sample = {
-                    "input_ids": (input_ids + [tokenizer.pad_token_id] * padding), # The tokens LayoutLM reads, with pad tokens added at the end.
-                    "attention_mask": attention_mask + [0] * padding, # 1 for the positions in the window and 0 for padding.
-                    "bbox": boxes + [[0, 0, 0, 0]] * padding, # One box per token position. Padding gets a zero box.
-                    "labels": labels + [ignore_index] * padding, # The targets for training and scoring. Padding gets -100 by default.
-                    "word_ids": word_ids + [-1] * padding, # The original word indexes used in diagnostics. Padding gets -1.
-                    "page_index": page_index, # The position of the original page in self.pages.
+                    "input_ids": (
+                        input_ids + [tokenizer.pad_token_id] * padding
+                    ),  # The tokens LayoutLM reads, with pad tokens added at the end.
+                    "attention_mask": attention_mask
+                    + [0]
+                    * padding,  # 1 for the positions in the window and 0 for padding.
+                    "bbox": boxes
+                    + [[0, 0, 0, 0]]
+                    * padding,  # One box per token position. Padding gets a zero box.
+                    "labels": [
+                        sequence + [ignore_index] * padding for sequence in labels
+                    ],
+                    "word_ids": word_ids
+                    + [-1]
+                    * padding,  # The original word indexes used in diagnostics. Padding gets -1.
+                    "page_index": page_index,  # The position of the original page in self.pages.
                 }
+                if not independent:
+                    sample["labels"] = sample["labels"][0]
                 # Converts each of those values to a PyTorch integer tensor.
                 sample = {
                     key: torch.tensor(value, dtype=torch.long)
                     for key, value in sample.items()
                 }
-                # Adds the already processed image tensor after the integer conversion, 
+                # Adds the already processed image tensor after the integer conversion,
                 # so the image keeps its floating-point values.
                 sample["pixel_values"] = pixel_values
 

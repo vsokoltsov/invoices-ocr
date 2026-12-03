@@ -12,11 +12,15 @@ from transformers import PreTrainedModel
 class TokenFieldScore(nn.Module):
     """Return the target field logit minus the O logit at a fixed token."""
 
-    def __init__(self, model: nn.Module, token: int, label: int):
+    def __init__(
+        self, model: nn.Module, token: int, label: int, head_index: int | None = None
+    ):
+        """Select one field head when the classifier has independent outputs."""
         super().__init__()
         self.model = model
         self.token = token
         self.label = label
+        self.head_index = head_index
 
     def forward(self, input_ids, attention_mask, bbox, pixel_values, position_ids):
         logits = self.model(
@@ -26,6 +30,8 @@ class TokenFieldScore(nn.Module):
             pixel_values=pixel_values,
             position_ids=position_ids,
         )
+        if self.head_index is not None:
+            logits = logits[:, self.head_index]
         return logits[:, self.token, self.label] - logits[:, self.token, 0]
 
 
@@ -46,7 +52,13 @@ class TextAttribution:
     steps: int = 16
 
     def explain(
-        self, inputs: dict, sample: dict, page: dict, token: int, label: int
+        self,
+        inputs: dict,
+        sample: dict,
+        page: dict,
+        token: int,
+        label: int,
+        head_index: int | None = None,
     ) -> dict:
         """Return signed word contributions and numerical convergence checks.
 
@@ -56,6 +68,7 @@ class TextAttribution:
             page: Source OCR words and boxes.
             token: Token position whose prediction is explained.
             label: BIO field label ID compared with background label zero.
+            head_index: Field head to explain; None selects a single-head model.
 
         Returns:
             Attribution records, baseline scores, and Captum convergence delta.
@@ -75,7 +88,7 @@ class TextAttribution:
         # Match LayoutLMv3's padding-aware position IDs for the observed input.
         mask = ids.ne(pad_id).long()
         positions = mask.cumsum(dim=1) * mask + pad_id
-        score = TokenFieldScore(self.model, token, label)
+        score = TokenFieldScore(self.model, token, label, head_index)
         additional = (
             inputs["attention_mask"],
             inputs["bbox"],

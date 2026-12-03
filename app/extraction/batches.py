@@ -37,8 +37,9 @@ def token_loss(
     """Flatten token predictions and compute a finite scalar loss.
 
     Args:
-        logits: Raw scores with shape [batch, tokens, labels].
-        labels: Target IDs with shape [batch, tokens].
+        logits: Raw scores with shape [batch, tokens, labels], or
+            [batch, fields, tokens, labels] for independent field heads.
+        labels: Target IDs matching all logit dimensions except the last.
         criterion: Scalar loss function that handles the configured ignore index.
         phase: Training or evaluation name included in failure messages.
 

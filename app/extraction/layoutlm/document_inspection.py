@@ -19,10 +19,15 @@ class DocumentJSONInspector:
     Attributes:
         schema: Fields decoded and compared in this run.
         join_address_fragments: Reproduce address assembly in older experiments.
+        address_gap_ratio: Maximum address gap in OCR word heights; zero disables it.
+        address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
+            zero disables name association.
     """
 
     schema: InvoiceLabelSchema
     join_address_fragments: bool = False
+    address_gap_ratio: float = 2.0
+    address_name_gap_ratio: float = 2.0
 
     @staticmethod
     def _whitespace(value):
@@ -64,7 +69,14 @@ class DocumentJSONInspector:
             if document_id in references and references[document_id] != source:
                 raise ValueError(f"Conflicting source JSON for document {document_id}")
             references[document_id] = source
-        builder = InvoiceJSONBuilder(self.schema, self.join_address_fragments)
+        independent = "field" in words
+        name_gap = 0.0 if independent else self.address_name_gap_ratio
+        builder = InvoiceJSONBuilder(
+            self.schema,
+            self.join_address_fragments,
+            self.address_gap_ratio,
+            name_gap,
+        )
         evaluator = FieldOccurrenceEvaluator()
         candidates = LayoutLMSpanDecoder(self.schema).decode(words)
         documents, comparisons, occurrence_results = [], [], []
@@ -148,6 +160,13 @@ class DocumentJSONInspector:
                 "selection": "highest mean word confidence; reading order breaks ties",
                 "total_selection": "highest mean word confidence on the last page with a subtotal.total candidate",
                 "join_address_fragments": self.join_address_fragments,
+                "classifier": "independent_bio_v1" if independent else "single_bio_v1",
+                "address_gap_ratio": self.address_gap_ratio,
+                "address_grouping": "same document, page, and address field; aligned gaps in median OCR word heights; maximum block height 12 word heights",
+                "address_name_gap_ratio": name_gap,
+                "address_name_association": "disabled; membership predicted by independent field heads"
+                if independent
+                else "same document, page, and role; name above or to the left; mutually nearest pair with distance advantage greater than 0.5 OCR word heights; maximum block height 12 word heights",
                 "confidence": "mean word probability; not calibrated",
                 "page_base": 0,
                 "bbox": "normalized [left, top, right, bottom], range 0 to 1",

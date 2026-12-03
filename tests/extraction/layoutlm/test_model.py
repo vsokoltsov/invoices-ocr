@@ -7,13 +7,12 @@ def test_real_tiny_backbone_excludes_visual_tokens_and_receives_gradients(
     layout_backbone,
 ):
     backbone = layout_backbone
-    args = {
-        "model_name": "local-tiny",
-        "num_labels": 3,
-        "id2label": {0: "O", 1: "B-NAME", 2: "I-NAME"},
-        "label2id": {"O": 0, "B-NAME": 1, "I-NAME": 2},
-    }
-    model = LayoutLMFieldExtractor(**args)
+    model = LayoutLMFieldExtractor(
+        model_name="local-tiny",
+        num_labels=3,
+        id2label={0: "O", 1: "B-NAME", 2: "I-NAME"},
+        label2id={"O": 0, "B-NAME": 1, "I-NAME": 2},
+    )
     model.eval()
     inputs = {
         "input_ids": torch.tensor([[0, 5, 6, 2]]),

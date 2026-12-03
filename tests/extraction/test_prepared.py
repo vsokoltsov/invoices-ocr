@@ -48,7 +48,9 @@ def test_cli_exports_model_records_and_rejections_then_training_reuses_them(
         step = BertPreprocess(preprocessor, Mock())
     else:
         assert "annotation_without_assigned_words" in report.reason.iloc[0]
-        preprocessor = LayoutLMPreprocessor(InvoiceLabelSchema().field_to_entity)
+        preprocessor = LayoutLMPreprocessor(
+            InvoiceLabelSchema().field_to_entity, independent_fields=True
+        )
         step = LayoutLMPreprocess(preprocessor, Mock())
     exported = pd.read_parquet(output)
     assert len(exported) == 11

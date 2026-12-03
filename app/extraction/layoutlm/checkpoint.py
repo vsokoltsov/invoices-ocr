@@ -28,6 +28,7 @@ class LayoutLMCheckpoint:
     schema: InvoiceLabelSchema
     fields: list[str]
     max_length: int
+    independent_fields: bool = False
 
     def save(self, state: dict[str, torch.Tensor], *, epoch: int, score: float) -> None:
         """Write a selected snapshot using the configured reconstruction metadata.
@@ -48,6 +49,10 @@ class LayoutLMCheckpoint:
                 "field_to_entity": dict(self.schema.field_to_entity),
                 "epoch": int(epoch),
                 "val_entity_f1": float(score),
+                "classifier": "independent_bio_v1"
+                if self.independent_fields
+                else "single_bio_v1",
+                "field_order": list(self.schema.field_to_entity),
             }
         )
 
@@ -82,6 +87,13 @@ class LayoutLMCheckpointLoader:
         schema = InvoiceLabelSchema(checkpoint["field_to_entity"])
         if tuple(checkpoint["labels"]) != schema.labels:
             raise ValueError("Checkpoint labels do not match its field schema")
+        classifier = checkpoint.get("classifier", "single_bio_v1")
+        if classifier not in {"single_bio_v1", "independent_bio_v1"}:
+            raise ValueError(f"Unknown checkpoint classifier: {classifier}")
+        if "field_order" in checkpoint and checkpoint["field_order"] != list(
+            schema.field_to_entity
+        ):
+            raise ValueError("Checkpoint field head order does not match its schema")
         encoder = None
         # Keep existing best.pt files readable while new runs restore offline.
         if "model_config" in checkpoint:
@@ -95,6 +107,7 @@ class LayoutLMCheckpointLoader:
             id2label=schema.id2label,
             label2id=schema.label2id,
             encoder=encoder,
+            independent_fields=classifier == "independent_bio_v1",
         )
         model.load_state_dict(checkpoint["model_state_dict"])
         model.to(self.device).eval()
