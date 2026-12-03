@@ -8,6 +8,7 @@ import pandas as pd
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.occurrence import FieldOccurrenceEvaluator
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
+from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -222,9 +223,12 @@ class DocumentJSONInspector:
             Aggregate and per-field document scores.
         """
         predictions, fields, metrics = self.inspect(words, pages, epoch=epoch)
+        reports = EpochReports(artifacts.output_dir, epoch)
         artifacts.write_json(
-            artifacts.output_dir / "document_predictions.json", predictions
+            artifacts.output_dir / "prediction_contract.json",
+            predictions["prediction_contract"],
         )
-        artifacts.write_csv(artifacts.output_dir / "document_fields.csv", fields)
-        artifacts.write_json(artifacts.output_dir / "document_metrics.json", metrics)
+        reports.jsonl("document_predictions.jsonl", predictions["documents"])
+        reports.csv("document_fields.csv", fields)
+        reports.jsonl("document_metrics.jsonl", [metrics])
         return metrics

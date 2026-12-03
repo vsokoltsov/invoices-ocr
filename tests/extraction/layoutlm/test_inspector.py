@@ -113,17 +113,21 @@ def test_inspector_matches_validation_and_preserves_window_word_coordinates(tmp_
         model, schema, torch.device("cpu"), converter, max_visualizations=1
     )
     artifacts = LayoutLMArtifacts(tmp_path, diagnostics_dir=tmp_path / "diagnostics")
-    epoch = artifacts.diagnostics(1)
+    epoch = artifacts.diagnostics()
     report, errors = inspector.run(loader, epoch, epoch=1)
     assert model.training
     assert torch.equal(random_state, torch.random.get_rng_state())
-    summary = json.loads((epoch.output_dir / "summary.json").read_text())
+    summary = pd.read_csv(epoch.output_dir / "metrics.csv").iloc[0].to_dict()
     for key, value in expected.scalars.items():
         assert summary[key] == pytest.approx(value)
     assert summary["words"] == 4
     assert summary["windows"] == 3
     assert summary["invalid_bio_transitions"] == 1
-    assert summary["entity_errors"] == {"boundary": 2, "extra": 1, "missed": 1}
+    assert json.loads(summary["entity_errors"]) == {
+        "boundary": 2,
+        "extra": 1,
+        "missed": 1,
+    }
     assert report.loc["SELLER_NAME", "support"] == 1
     assert report.loc["INVOICE_NUMBER", "support"] == 1
     words = pd.read_csv(epoch.output_dir / "word_predictions.csv")
@@ -132,9 +136,14 @@ def test_inspector_matches_validation_and_preserves_window_word_coordinates(tmp_
     assert words.window_index.tolist() == [0, 0, 1, 2]
     assert words.page.tolist() == [0, 0, 0, 1]
     assert words.confidence.between(0, 1).all()
-    documents = json.loads((epoch.output_dir / "document_predictions.json").read_text())
-    assert len(documents["documents"]) == 1
-    document = documents["documents"][0]
+    documents = [
+        json.loads(line)
+        for line in (epoch.output_dir / "document_predictions.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    assert len(documents) == 1
+    document = documents[0]
     assert document["predicted_json"] == {
         "invoice": {
             "seller_name": "Acme",
@@ -157,37 +166,48 @@ def test_inspector_matches_validation_and_preserves_window_word_coordinates(tmp_
     assert pd.read_csv(epoch.output_dir / "false_positive.csv").shape[0] == 2
     assert pd.read_csv(epoch.output_dir / "false_negative.csv").shape[0] == 2
     confusion = pd.read_csv(epoch.output_dir / "confusion.csv", index_col=0)
+    confusion = confusion.drop(columns="epoch")
     assert confusion.to_numpy().sum() == 4
     assert confusion.loc["B-INVOICE_NUMBER", "I-INVOICE_NUMBER"] == 1
     fields = pd.read_csv(epoch.output_dir / "per_field.csv", index_col=0)
     assert fields.loc["SELLER_NAME", "support"] == 2
-    overlays = pd.read_csv(epoch.output_dir / "overlays" / "index.csv")
+    visualizations = epoch.output_dir / "visualizations/epoch_001"
+    overlays = pd.read_csv(epoch.output_dir / "overlays.csv")
     assert overlays.document_id.tolist() == ["doc-a"]
     assert overlays.page.tolist() == [0]
-    with Image.open(epoch.output_dir / "overlays" / overlays.image.iloc[0]) as overlay:
+    with Image.open(epoch.output_dir / overlays.image.iloc[0]) as overlay:
         assert overlay.size == (400, 332)
         assert overlay.getpixel((60, 62)) == (0, 128, 0)
         assert overlay.getpixel((260, 62)) == (255, 0, 0)
     assert image.getpixel((60, 30)) == (255, 255, 255)
+    assert not (visualizations / "overlays/index.csv").exists()
 
-    # A later perfect epoch must retain the earlier reports and write empty error CSVs.
+    # An error-free epoch must retain earlier errors in the same report.
     before = (epoch.output_dir / "entity_errors.csv").read_bytes()
     with torch.no_grad():
         for token, label in [(0, 2), (3, 0), (4, 3)]:
             model.embedding.weight[token].zero_()
             model.embedding.weight[token, label] = 5
-    later = artifacts.diagnostics(2)
+    later = artifacts.diagnostics()
     _, errors = inspector.run(loader, later, epoch=2)
     assert errors.empty
-    assert pd.read_csv(later.output_dir / "entity_errors.csv").empty
-    assert not (later.output_dir / "overlays").exists()
-    assert json.loads((later.output_dir / "summary.json").read_text())["entity_f1"] == 1
-    decoded = json.loads((later.output_dir / "document_predictions.json").read_text())
-    assert decoded["documents"][0]["exact_match"]
+    assert pd.read_csv(later.output_dir / "entity_errors.csv").epoch.eq(1).all()
+    assert not (later.output_dir / "visualizations/epoch_002/overlays").exists()
+    summaries = pd.read_csv(later.output_dir / "metrics.csv")
+    assert summaries.epoch.tolist() == [1, 2]
+    assert summaries.iloc[-1].entity_f1 == 1
+    decoded = [
+        json.loads(line)
+        for line in (later.output_dir / "document_predictions.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    assert [row["epoch"] for row in decoded] == [1, 2]
+    assert decoded[-1]["exact_match"]
     assert (
-        json.loads((later.output_dir / "document_metrics.json").read_text())[
-            "exact_document_accuracy"
-        ]
+        json.loads(
+            (later.output_dir / "document_metrics.jsonl").read_text().splitlines()[-1]
+        )["exact_document_accuracy"]
         == 1
     )
     assert (epoch.output_dir / "entity_errors.csv").read_bytes() == before
@@ -211,4 +231,4 @@ def test_inspection_failure_restores_model_mode_and_does_not_save_reports(tmp_pa
             epoch=1,
         )
     assert model.training
-    assert not (tmp_path / "summary.json").exists()
+    assert not (tmp_path / "metrics.csv").exists()

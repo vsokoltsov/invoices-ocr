@@ -17,6 +17,7 @@ from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
+from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.layoutlm.visualization import ErrorPageRenderer
 from app.extraction.metrics import WindowMetrics
 from app.extraction.schema import InvoiceLabelSchema
@@ -209,12 +210,14 @@ class EntityErrorInspector:
         return metrics, predictions, errors
 
     @torch.inference_mode()
-    def run(self, loader: DataLoader, artifacts: LayoutLMArtifacts, *, epoch: int):
+    def run(
+        self, loader: DataLoader, artifacts: LayoutLMArtifacts, *, epoch: int
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Save diagnostics after one complete validation epoch.
 
         Args:
             loader: Validation loader with page_index and source word_ids metadata.
-            artifacts: Output storage for this epoch.
+            artifacts: Shared output storage for evaluated epochs.
             epoch: One-based epoch included in report rows.
 
         Returns:
@@ -248,7 +251,8 @@ class EntityErrorInspector:
         result = ValidationMetricsResult.from_dict(
             {**asdict(result), "document_metrics": document_metrics}
         )
-        artifacts.save_diagnostics(report, error_frame)
+        reports = EpochReports(artifacts.output_dir, epoch)
+        artifacts.save_diagnostics(report, error_frame, epoch=epoch)
         fields = pd.DataFrame(
             {
                 name: asdict(value)
@@ -256,42 +260,43 @@ class EntityErrorInspector:
             }
         ).T
         fields["support"] = fields["support"].astype(int)
-        artifacts.write_csv(
-            artifacts.output_dir / "per_field.csv",
+        reports.csv(
+            "per_field.csv",
             fields.assign(epoch=epoch),
             index_label="field",
         )
-        artifacts.write_csv(artifacts.output_dir / "word_predictions.csv", word_frame)
+        reports.csv("word_predictions.csv", word_frame)
         confusion = pd.DataFrame(
             metrics.words.confusion.numpy(),
             index=pd.Index(self.label_schema.labels),
             columns=pd.Index(self.label_schema.labels),
         )
-        artifacts.write_csv(
-            artifacts.output_dir / "confusion.csv", confusion, index_label="gold_label"
-        )
+        reports.csv("confusion.csv", confusion, index_label="gold_label")
         invalid_count = int(word_frame.invalid_bio.sum())
-        artifacts.write_json(
-            artifacts.output_dir / "summary.json",
-            {
-                "epoch": epoch,
-                "metric_contract": result.metric_contract,
-                **result.scalars,
-                "windows": len(metrics.actual_sequences),
-                "words": len(words),
-                "incorrect_bio_words": int((~word_frame.correct).sum()),
-                "invalid_bio_transitions": invalid_count,
-                "invalid_bio_rate": invalid_count / len(words),
-                "entity_errors": dict(Counter(error_frame.error_type)),
-            },
-        )
+        summary = {
+            "epoch": epoch,
+            "metric_contract": result.metric_contract,
+            **result.scalars,
+            "windows": len(metrics.actual_sequences),
+            "words": len(words),
+            "incorrect_bio_words": int((~word_frame.correct).sum()),
+            "invalid_bio_transitions": invalid_count,
+            "invalid_bio_rate": invalid_count / len(words),
+            "entity_errors": json.dumps(dict(Counter(error_frame.error_type))),
+        }
+        reports.csv("metrics.csv", pd.DataFrame([summary]))
         if self.converter is not None:
-            ErrorPageRenderer(self.converter, self.max_visualizations).save(
+            images = ErrorPageRenderer(self.converter, self.max_visualizations).save(
                 cast(InvoiceDataset, loader.dataset).pages,
                 word_frame,
                 error_frame,
-                artifacts.output_dir,
+                reports.visualizations,
             )
+            images["image"] = [
+                str(reports.visualizations.relative_to(artifacts.output_dir) / name)
+                for name in images["image"]
+            ]
+            reports.csv("overlays.csv", images)
         logger.info(
             "Validation diagnostics saved",
             epoch=epoch,

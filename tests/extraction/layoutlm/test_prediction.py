@@ -133,8 +133,9 @@ def test_document_comparison_uses_source_values_and_keeps_missing_and_extra_fiel
     words["gold_label"] = "O"
     artifacts = LayoutLMArtifacts(tmp_path)
     DocumentJSONInspector(schema).save(words, pages, artifacts, epoch=3)
-    documents = json.loads((tmp_path / "document_predictions.json").read_text())[
-        "documents"
+    documents = [
+        json.loads(line)
+        for line in (tmp_path / "document_predictions.jsonl").read_text().splitlines()
     ]
     assert len(documents) == 2
     assert documents[0]["reference_json"] == source
@@ -148,7 +149,9 @@ def test_document_comparison_uses_source_values_and_keeps_missing_and_extra_fiel
     assert fields.loc[("a", "invoice.invoice_number"), "status"] == "missing"
     assert fields.loc[("a", "subtotal.total"), "status"] == "incorrect"
     assert fields.loc[("b", "subtotal.total"), "status"] == "unexpected"
-    metrics = json.loads((tmp_path / "document_metrics.json").read_text())
+    metrics = json.loads(
+        (tmp_path / "document_metrics.jsonl").read_text().splitlines()[0]
+    )
     assert metrics["exact_document_accuracy"] == 0
     by_field = {row["field"]: row for row in metrics["fields"]}
     assert by_field["invoice.seller_name"]["whitespace_accuracy"] == 1
@@ -171,7 +174,7 @@ def test_document_inspection_exposes_unavailable_source_references(tmp_path, fai
         DocumentJSONInspector(InvoiceLabelSchema()).save(
             pd.DataFrame(), pages, LayoutLMArtifacts(tmp_path), epoch=1
         )
-    assert not (tmp_path / "document_predictions.json").exists()
+    assert not (tmp_path / "document_predictions.jsonl").exists()
 
 
 def test_all_fields_keep_candidates_and_score_selection_separately(tmp_path):
@@ -209,9 +212,9 @@ def test_all_fields_keep_candidates_and_score_selection_separately(tmp_path):
         LayoutLMArtifacts(tmp_path),
         epoch=1,
     )
-    document = json.loads((tmp_path / "document_predictions.json").read_text())[
-        "documents"
-    ][0]
+    document = json.loads(
+        (tmp_path / "document_predictions.jsonl").read_text().splitlines()[0]
+    )
     for index, field in enumerate(schema.field_to_entity):
         group, key = field.split(".")
         assert document["predicted_json"][group][key] == f"wrong {index}"
@@ -227,7 +230,9 @@ def test_all_fields_keep_candidates_and_score_selection_separately(tmp_path):
         assert evaluation["false_positives"] == 2
         assert evaluation["false_negatives"] == 1
         assert evaluation["pairs"][0]["prediction_index"] == 1
-    metrics = json.loads((tmp_path / "document_metrics.json").read_text())
+    metrics = json.loads(
+        (tmp_path / "document_metrics.jsonl").read_text().splitlines()[0]
+    )
     assert metrics["occurrences"]["candidate_recall"] == 1
     assert metrics["occurrences"]["precision"] == pytest.approx(1 / 3)
     assert metrics["occurrences"]["recall"] == 0.5

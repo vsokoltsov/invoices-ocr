@@ -7,6 +7,7 @@ from PIL import Image
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
 from app.datasets.source import DatasetSource
 from app.extraction.artifacts import RunArtifacts
+from app.extraction.layoutlm.reports import EpochReports
 
 
 @dataclass(frozen=True)
@@ -50,35 +51,34 @@ class LayoutLMArtifacts(RunArtifacts):
         if self.diagnostics_dir is not None:
             self.diagnostics_dir.mkdir(parents=True, exist_ok=True)
 
-    def diagnostics(self, epoch: int) -> "LayoutLMArtifacts":
-        """Return storage for one completed validation epoch.
-
-        Args:
-            epoch: One-based epoch used in the directory name.
+    def diagnostics(self) -> "LayoutLMArtifacts":
+        """Return the shared validation inspection directory.
 
         Returns:
-            Storage rooted at diagnostic_dir/epoch_NNN.
+            Storage rooted at diagnostic_dir.
 
         Raises:
             ValueError: Diagnostic output is disabled.
         """
         if self.diagnostics_dir is None:
             raise ValueError("Diagnostic output is not configured")
-        return LayoutLMArtifacts(self.diagnostics_dir / f"epoch_{epoch:03d}")
+        return LayoutLMArtifacts(self.diagnostics_dir)
 
-    def save_diagnostics(self, report: pd.DataFrame, errors: pd.DataFrame) -> None:
+    def save_diagnostics(
+        self, report: pd.DataFrame, errors: pd.DataFrame, *, epoch: int
+    ) -> None:
         """Save strict entity scores and false-positive/false-negative reports.
 
         Args:
             report: Per-entity scores, indexed by entity name.
             errors: Entity errors with a status column.
+            epoch: Epoch added to every output row.
         """
-        self.write_csv(self.output_dir / "per_entity.csv", report, index_label="entity")
-        self.write_csv(self.output_dir / "entity_errors.csv", errors)
+        reports = EpochReports(self.output_dir, epoch)
+        reports.csv("per_entity.csv", report, index_label="entity")
+        reports.csv("entity_errors.csv", errors)
         for status in ("false_positive", "false_negative"):
-            self.write_csv(
-                self.output_dir / f"{status}.csv", errors.loc[errors.status == status]
-            )
+            reports.csv(f"{status}.csv", errors.loc[errors.status == status])
 
     @property
     def checkpoint_location(self) -> Path:

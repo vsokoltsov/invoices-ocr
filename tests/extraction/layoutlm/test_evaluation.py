@@ -143,6 +143,7 @@ def test_normal_evaluation_returns_occurrence_scores_without_inspection(tmp_path
     )
     result = evaluator.evaluate(DataLoader(dataset, batch_size=2), epoch=1)
     assert model.calls == 2
+    assert result.document_metrics is not None
     assert result.document_metrics["occurrences"]["true_positives"] == 2
     assert result.scalars["occurrence_precision"] == pytest.approx(2 / 3)
     assert result.scalars["occurrence_recall"] == 1
@@ -166,6 +167,7 @@ def test_normal_evaluation_returns_occurrence_scores_without_inspection(tmp_path
     # to the stored first value A B.
     dataset.samples[0]["input_ids"][1] = 0
     alternative = evaluator.evaluate(DataLoader(dataset, batch_size=2), epoch=3)
+    assert alternative.document_metrics is not None
     assert alternative.document_metrics["fields"][0]["value_accuracy"] == 1
     assert alternative.scalars["exact_document_accuracy"] == 1
     assert alternative.scalars["occurrence_f1"] == 1

@@ -3,6 +3,8 @@
 import json
 import math
 from functools import partial
+from types import TracebackType
+from typing import Any, Self
 
 import torch
 
@@ -17,7 +19,14 @@ class TrainingHookDebugger:
     table. Records are written as JSON Lines, including when training fails.
     """
 
-    def __init__(self, model, optimizer, artifacts: LayoutLMArtifacts, epoch: int):
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        optimizer: torch.optim.Optimizer,
+        artifacts: LayoutLMArtifacts,
+        epoch: int,
+    ) -> None:
+        """Select tensors to monitor without attaching hooks yet."""
         self.model = model
         self.optimizer = optimizer
         self.artifacts = artifacts
@@ -63,7 +72,8 @@ class TrainingHookDebugger:
             "shape": list(value.shape),
         }
 
-    def record(self, event: str, **values) -> None:
+    def record(self, event: str, **values: Any) -> None:
+        """Flush one event so training failures retain preceding records."""
         if self.stream is None:
             raise RuntimeError("Training debug hooks are not active")
         self.stream.write(
@@ -75,18 +85,25 @@ class TrainingHookDebugger:
         )
         self.stream.flush()
 
-    def forward_start(self, module, args) -> None:
+    def forward_start(self, module: torch.nn.Module, args: tuple) -> None:
+        """Number training forwards within the current epoch."""
         self.step += 1
 
-    def activation(self, name, module, args, output) -> None:
+    def activation(
+        self, name: str, module: torch.nn.Module, args: tuple, output: Any
+    ) -> None:
+        """Record tensor statistics without retaining the forward graph."""
         value = output[0] if isinstance(output, tuple) else output
         if isinstance(value, torch.Tensor):
             self.record("activation", name=name, **self.statistics(value))
 
-    def gradient(self, name, gradient) -> None:
+    def gradient(self, name: str, gradient: torch.Tensor) -> None:
+        """Observe gradients before clipping without changing their values."""
         self.record("gradient_before_clipping", name=name, **self.statistics(gradient))
 
-    def before_step(self, optimizer, args, kwargs) -> None:
+    def before_step(
+        self, optimizer: torch.optim.Optimizer, args: tuple, kwargs: dict
+    ) -> None:
         """Check optimizer gradients after clipping and snapshot selected weights."""
         self.record(
             "optimizer",
@@ -111,7 +128,10 @@ class TrainingHookDebugger:
             ):
                 self.snapshots[name] = parameter.detach().clone()
 
-    def after_step(self, optimizer, args, kwargs) -> None:
+    def after_step(
+        self, optimizer: torch.optim.Optimizer, args: tuple, kwargs: dict
+    ) -> None:
+        """Measure optimizer updates and release the weight snapshots."""
         for name, before in self.snapshots.items():
             self.record(
                 "weight_update",
@@ -120,33 +140,40 @@ class TrainingHookDebugger:
             )
         self.snapshots.clear()
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
+        """Attach temporary hooks and append to the shared event stream."""
         self.artifacts.output_dir.mkdir(parents=True, exist_ok=True)
         optimizer_ids = {
             id(parameter)
             for group in self.optimizer.param_groups
             for parameter in group["params"]
         }
-        self.artifacts.write_json(
-            self.artifacts.output_dir / "parameter_audit.json",
-            {
-                "epoch": self.epoch,
-                "monitored_parameters": self.monitored,
-                "parameters": [
-                    {
-                        "name": name,
-                        "requires_grad": parameter.requires_grad,
-                        "in_optimizer": id(parameter) in optimizer_ids,
-                        "shape": list(parameter.shape),
-                    }
-                    for name, parameter in self.parameters.items()
-                ],
-            },
-        )
+        audit = {
+            "epoch": self.epoch,
+            "monitored_parameters": self.monitored,
+            "parameters": [
+                {
+                    "name": name,
+                    "requires_grad": parameter.requires_grad,
+                    "in_optimizer": id(parameter) in optimizer_ids,
+                    "shape": list(parameter.shape),
+                }
+                for name, parameter in self.parameters.items()
+            ],
+        }
+        audit_path = self.artifacts.output_dir / "parameter_audit.json"
+        if not audit_path.exists():
+            self.artifacts.write_json(audit_path, audit)
+        initial = self.artifacts.read_json(audit_path)
         self.stream = (self.artifacts.output_dir / "training_hooks.jsonl").open(
-            "w", encoding="utf-8"
+            "a", encoding="utf-8"
         )
         try:
+            if (
+                initial["parameters"] != audit["parameters"]
+                or initial["monitored_parameters"] != audit["monitored_parameters"]
+            ):
+                self.record("parameter_audit_change", **audit)
             self.handles.append(
                 self.model.register_forward_pre_hook(self.forward_start)
             )
@@ -178,5 +205,11 @@ class TrainingHookDebugger:
         if self.stream is not None:
             self.stream.close()
 
-    def __exit__(self, error_type, error, traceback):
+    def __exit__(
+        self,
+        error_type: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close the event stream and propagate training errors."""
         self.close()

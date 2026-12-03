@@ -5,6 +5,8 @@ from html import escape
 from pathlib import Path
 from typing import cast
 
+import pandas as pd
+import structlog
 import torch
 from torch.utils.data import DataLoader
 
@@ -12,7 +14,10 @@ from app.extraction.batches import TensorBatchAdapter
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.debug_hooks import TrainingHookDebugger
+from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.schema import InvoiceLabelSchema
+
+logger = structlog.get_logger()
 
 
 @dataclass
@@ -38,6 +43,7 @@ class LayoutLMModelDebugger:
     captum_steps: int = 0
 
     def __post_init__(self) -> None:
+        """Reject debug limits that cannot produce valid reports."""
         if self.max_samples < 1:
             raise ValueError("max_samples must be positive")
         if self.captum_steps < 0 or self.captum_steps == 1:
@@ -74,12 +80,15 @@ class LayoutLMModelDebugger:
             sections.append("</section>")
         return "\n".join([*sections, "</html>"])
 
-    def artifacts(self, epoch: int) -> LayoutLMArtifacts:
-        return LayoutLMArtifacts(Path(self.output_dir) / f"epoch_{epoch:03d}")
+    def artifacts(self) -> LayoutLMArtifacts:
+        """Return shared storage for structured debug records."""
+        return LayoutLMArtifacts(Path(self.output_dir))
 
-    def hooks(self, optimizer, epoch: int) -> TrainingHookDebugger:
+    def hooks(
+        self, optimizer: torch.optim.Optimizer, epoch: int
+    ) -> TrainingHookDebugger:
         """Return an epoch context that removes hooks even when training fails."""
-        return TrainingHookDebugger(self.model, optimizer, self.artifacts(epoch), epoch)
+        return TrainingHookDebugger(self.model, optimizer, self.artifacts(), epoch)
 
     def inspect(self, loader: DataLoader, epoch: int) -> None:
         """Save word masks, losses, probabilities, and optional text attribution.
@@ -183,21 +192,32 @@ class LayoutLMModelDebugger:
                     break
         finally:
             self.model.train(was_training)
-        self.artifacts(epoch).write_json(
-            self.artifacts(epoch).output_dir / "word_debug.json",
+        artifacts = self.artifacts()
+        output = EpochReports(artifacts.output_dir, epoch)
+        artifacts.write_json(
+            artifacts.output_dir / "debug_config.json",
             {
-                "epoch": epoch,
                 "requested_words": list(self.words),
                 "max_samples": self.max_samples,
                 "captum_steps": self.captum_steps,
-                "records": reports,
                 "note": "Text attribution is conditional on the fixed image and layout. It is not proof of causation.",
             },
         )
+        output.jsonl("word_debug.jsonl", reports)
+        output.csv(
+            "debug_epochs.csv",
+            pd.DataFrame(
+                [{"records": len(reports), "captum_steps": self.captum_steps}]
+            ),
+        )
         if self.captum_steps:
-            path = self.artifacts(epoch).output_dir / "word_attributions.html"
+            path = output.visualizations / "word_attributions.html"
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(self.render_attributions(reports), encoding="utf-8")
-        print(
-            f"[model-debug] Epoch {epoch}: {len(reports)} word records; Captum steps {self.captum_steps}; {self.artifacts(epoch).output_dir}",
-            flush=True,
+        logger.info(
+            "Model debug records saved",
+            epoch=epoch,
+            words=len(reports),
+            captum_steps=self.captum_steps,
+            output_dir=str(artifacts.output_dir),
         )

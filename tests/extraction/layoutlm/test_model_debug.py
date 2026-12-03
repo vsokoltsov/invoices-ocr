@@ -59,6 +59,18 @@ def test_training_hooks_record_updates_and_are_removed_after_failure(tmp_path, f
     assert any(row["event"] == "weight_update" and row["norm"] > 0 for row in events)
     audit = json.loads((tmp_path / "parameter_audit.json").read_text())
     assert all(row["in_optimizer"] for row in audit["parameters"])
+    audit_before = (tmp_path / "parameter_audit.json").read_bytes()
+    events_before = (tmp_path / "training_hooks.jsonl").read_bytes()
+    with TrainingHookDebugger(model, optimizer, LayoutLMArtifacts(tmp_path), epoch=2):
+        model.classifier(torch.ones(1, 2)).sum().backward()
+        optimizer.step()
+    combined = [
+        json.loads(line)
+        for line in (tmp_path / "training_hooks.jsonl").read_text().splitlines()
+    ]
+    assert {row["epoch"] for row in combined} == {1, 2}
+    assert (tmp_path / "training_hooks.jsonl").read_bytes().startswith(events_before)
+    assert (tmp_path / "parameter_audit.json").read_bytes() == audit_before
 
 
 def test_captum_runs_on_layoutlm_and_preserves_mode_gradients_and_rng(
@@ -99,9 +111,13 @@ def test_captum_runs_on_layoutlm_and_preserves_mode_gradients_and_rng(
     )
     assert torch.equal(state, torch.random.get_rng_state())
     assert not model.backbone.embeddings.word_embeddings._forward_hooks
-    result = json.loads((tmp_path / "debug/epoch_001/word_debug.json").read_text())
-    assert [row["text"] for row in result["records"]] == ["A", "Other"]
-    for row in result["records"]:
+    result = [
+        json.loads(line)
+        for line in (tmp_path / "debug/word_debug.jsonl").read_text().splitlines()
+    ]
+    assert [row["text"] for row in result] == ["A", "Other"]
+    assert all(row["epoch"] == 1 for row in result)
+    for row in result:
         assert row["supervised"] and row["attention_mask"] == 1
         assert set(row["probabilities"]) == set(schema.labels)
         assert row["token_loss"] >= 0
@@ -121,8 +137,14 @@ def test_captum_runs_on_layoutlm_and_preserves_mode_gradients_and_rng(
         assert any(abs(word["attribution"]) > 0 for word in attribution["words"])
     debugger.captum_steps = 0
     debugger.inspect(DataLoader(dataset), epoch=2)
-    without_captum = json.loads(
-        (tmp_path / "debug/epoch_002/word_debug.json").read_text()
-    )
-    assert all("captum" not in row for row in without_captum["records"])
-    assert not (tmp_path / "debug/epoch_002/word_attributions.html").exists()
+    combined = [
+        json.loads(line)
+        for line in (tmp_path / "debug/word_debug.jsonl").read_text().splitlines()
+    ]
+    assert [row["epoch"] for row in combined] == [1, 1, 2, 2]
+    assert all("captum" not in row for row in combined if row["epoch"] == 2)
+    assert (tmp_path / "debug/visualizations/epoch_001/word_attributions.html").exists()
+    assert not (
+        tmp_path / "debug/visualizations/epoch_002/word_attributions.html"
+    ).exists()
+    assert not (tmp_path / "debug/epoch_001").exists()

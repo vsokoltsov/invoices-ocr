@@ -188,11 +188,14 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
     assert config["document_ids"] == pipeline_params.document_ids
     assert inspector_factory.call_count == (1 if diagnostics else 0)
     if debug:
-        debug_dir = tmp_path / "model_debug/epoch_001"
+        debug_dir = tmp_path / "model_debug"
         assert (debug_dir / "training_hooks.jsonl").is_file()
         assert (debug_dir / "parameter_audit.json").is_file()
-        assert (debug_dir / "word_attributions.html").is_file()
-        records = json.loads((debug_dir / "word_debug.json").read_text())["records"]
+        assert (debug_dir / "visualizations/epoch_001/word_attributions.html").is_file()
+        records = [
+            json.loads(line)
+            for line in (debug_dir / "word_debug.jsonl").read_text().splitlines()
+        ]
         assert len(records) == 1 and "captum" in records[0]
         if backend == "clearml":
             stages.Task.current_task().upload_artifact.assert_called_once_with(
@@ -201,8 +204,8 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
                 wait_on_upload=True,
             )
     if diagnostics:
-        directory = Path(pipeline_params.diagnostic_dir) / "epoch_001"
-        summary = json.loads((directory / "summary.json").read_text())
+        directory = Path(pipeline_params.diagnostic_dir)
+        summary = pd.read_csv(directory / "metrics.csv").iloc[0].to_dict()
         for key in history.columns:
             if key.startswith("validation_"):
                 assert summary[key.removeprefix("validation_")] == pytest.approx(
@@ -210,8 +213,11 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
                 )
         assert (directory / "word_predictions.csv").is_file()
         assert (directory / "per_entity.csv").is_file()
-        documents = json.loads((directory / "document_predictions.json").read_text())[
-            "documents"
+        documents = [
+            json.loads(line)
+            for line in (directory / "document_predictions.jsonl")
+            .read_text()
+            .splitlines()
         ]
         assert len(documents) == 1
         assert documents[0]["reference_json"] == json.loads(document_row.json_data)
@@ -219,9 +225,12 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
         test_output = Path(pipeline_params.diagnostic_dir) / "test"
         assert test_output.exists() is not overfit
         if not overfit:
-            test_documents = json.loads(
-                (test_output / "document_predictions.json").read_text()
-            )["documents"]
+            test_documents = [
+                json.loads(line)
+                for line in (test_output / "document_predictions.jsonl")
+                .read_text()
+                .splitlines()
+            ]
             assert len(test_documents) == 1
             assert test_documents[0]["document_id"] != documents[0]["document_id"]
     else:

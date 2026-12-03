@@ -40,7 +40,9 @@ class ErrorPageRenderer:
             draw.text((x0, max(32, y0 - 12)), word[column], fill=color)
         return panel
 
-    def save(self, pages, words: pd.DataFrame, errors: pd.DataFrame, output: Path):
+    def save(
+        self, pages: list[dict], words: pd.DataFrame, errors: pd.DataFrame, output: Path
+    ) -> pd.DataFrame:
         """Draw the pages with the most incorrect BIO word labels.
 
         Args:
@@ -49,13 +51,18 @@ class ErrorPageRenderer:
             errors: Strict entity error report used to select failed pages.
             output: Epoch diagnostic directory.
 
+        Returns:
+            Image manifest with paths relative to output. The caller appends the
+            manifest to its shared epoch report.
+
         Notes:
-            Page numbers in overlays/index.csv are zero-based. Only words with
+            Page numbers in the image manifest are zero-based. Only words with
             incorrect BIO labels are drawn. Gold labels are on the left and
             predicted labels are on the right. Source images remain unchanged.
         """
+        columns = pd.Index(["document_id", "page", "image"])
         if self.max_pages <= 0 or errors.empty:
-            return
+            return pd.DataFrame(columns=columns)
         failed = set(zip(errors.document_id, errors.page, strict=True))
         wrong = words.loc[~words.correct]
         counts = (
@@ -82,7 +89,13 @@ class ErrorPageRenderer:
             combined.paste(predicted, (gold.width, 0))
             filename = f"page_{page_index:04d}.png"
             combined.save(directory / filename)
-            manifest.append({"document_id": key[0], "page": key[1], "image": filename})
+            manifest.append(
+                {
+                    "document_id": key[0],
+                    "page": key[1],
+                    "image": str(Path("overlays") / filename),
+                }
+            )
             if len(manifest) >= self.max_pages:
                 break
-        pd.DataFrame(manifest).to_csv(directory / "index.csv", index=False)
+        return pd.DataFrame(manifest, columns=columns)

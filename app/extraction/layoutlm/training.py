@@ -51,7 +51,7 @@ class DiagnosticsWriter(TrainingCallback):
             history: Saved training history; unused by this callback.
         """
         self.inspector.run(
-            self.loader, artifacts=self.artifacts.diagnostics(epoch), epoch=epoch
+            self.loader, artifacts=self.artifacts.diagnostics(), epoch=epoch
         )
 
 

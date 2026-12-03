@@ -257,7 +257,7 @@ def test_optional_inspection_runs_after_history_is_saved_for_each_epoch(
 
     def inspect(loader, artifacts, *, epoch):
         assert loader is trainer.val_loader
-        assert artifacts.output_dir == tmp_path / "diagnostics" / f"epoch_{epoch:03d}"
+        assert artifacts.output_dir == tmp_path / "diagnostics"
         assert len(pd.read_csv(trainer.artifacts.history_path)) == epoch
         assert trainer.artifacts.checkpoint_path.is_file()
 
