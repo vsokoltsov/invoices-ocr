@@ -491,3 +491,200 @@ Exact entity F1 requires the correct field type and both ends of the word span w
 * Exact entity F1 peaked at **84.09%** on validation and reached **83.19%** on the held-out test
 * Invoice date and invoice number both scored about 94.5% exact F1
 * Account number scored 63.16% on just nine reference spans.
+
+### 02.12.2026
+
+#### Purpose and setup
+
+The model returned `196,123.56` from page 1 of invoice `4e9a68446f1a4e249ca380e9`, but the reference total was `484,913.84` on page 2. The next test checked whether the model could learn the correct total from this invoice alone.
+
+The run used `microsoft/layoutlmv3-base`, one shared BIO classifier, 100 epochs, batch size 2, learning rate `1e-5`, weight decay 0, warmup ratio 0, and 512 text positions per window. Both pages formed one batch, so each epoch gave one optimizer update. The learning rate decreased over the 100-update schedule.
+
+Training and evaluation used the **same document**. This was a test of the training process, not a held-out test. Each page still had its own text window and image. The pages did not exchange information through model attention.
+
+Source files: `data/interim/overfit-total-20261202-204630/config.json`, `history.csv`, and `analysis/target_word_history.csv`.
+
+#### Training curves and results
+
+![Loss decreases and entity F1 reaches 96.97%, but the correct total still has a low B-TOTAL probability after 100 epochs. Both training and evaluation use the same invoice.](../assets/layoutlm-20261202-overfit.svg)
+
+| Metric | Epoch 1 | Epoch 76 | Epoch 100 |
+| --- | ---: | ---: | ---: |
+| Training loss | 3.1699 | 0.1001 | 0.0832 |
+| Same-document evaluation loss | 2.8948 | 0.0764 | 0.0618 |
+| Strict entity F1 | 0.00% | 96.97% | 96.97% |
+| Document occurrence F1 | 0.00% | 34.48% | 34.48% |
+
+At epoch 100, 313 of 314 evaluated words had the correct BIO label. The remaining error was the required total: `484,913.84` had reference label `B-TOTAL`, but the model predicted `O`. Its probability for `B-TOTAL` was **4.18%**, while its probability for `O` was **81.42%**. The other amount, `196,123.56`, was correctly labeled `O` with probability **99.18%**.
+
+The reference total was present in the OCR, inside the expected annotation, and supervised as `B-TOTAL`. Hook reports showed no monitored nonfinite values, missing gradients, or zero weight updates. This reduced the evidence for a broken supervision mask or a failed optimizer update. It did not establish that the model had reached its capacity.
+
+#### Problems and next test
+
+High aggregate F1 hid one important field failure. With only 100 optimizer updates and a decreasing learning rate, the model still missed the total. The next test used a longer 500-update schedule at the same peak learning rate. It also kept per-word probabilities and token loss so that a high overall F1 could not hide the target error.
+
+### 03.12.2026
+
+#### 1. Repeat the one-document test for 500 epochs
+
+This run used the same invoice and the same main settings as Wednesday. It started a new 500-epoch run; it did not continue the 100-epoch checkpoint. The longer decay schedule kept the learning rate higher during the early updates.
+
+Source files: `data/interim/overfit_500/config.json`, `history.csv`, and `analysis/target_word_history.csv`.
+
+![The 500-epoch test first reaches perfect entity F1 at epoch 95. The correct total probability then increases to 99.04%, while document occurrence F1 remains 40%.](../assets/layoutlm-20261203-overfit.svg)
+
+| Metric | First perfect entity result: epoch 95 | Epoch 500 |
+| --- | ---: | ---: |
+| Training loss | 0.0230 | 0.0026 |
+| Same-document evaluation loss | 0.0138 | 0.0011 |
+| Strict entity F1 | 100.00% | 100.00% |
+| Document occurrence F1 | 40.00% | 40.00% |
+| Probability of `B-TOTAL` for `484,913.84` | 28.74% | 99.04% |
+
+The correct total was labeled `B-TOTAL` from epoch 95 through epoch 500. The other amount remained `O` at the final epoch, with probability 99.96%. The saved best checkpoint was epoch 95 because later epochs tied its perfect entity F1. Thus, the final epoch's confidence must not be assigned to that saved checkpoint.
+
+This test showed that the existing backbone and classifier could learn this total. It did **not** show that the model could select totals across unseen multi-page invoices. It also showed a separate reconstruction problem: even perfect BIO predictions gave only 40% occurrence F1 and no fully correct document JSON.
+
+Captum used 16 integration steps. At epoch 500, the correct total's convergence error was about 18% of the explained score difference. The attribution ranking therefore needs a convergence check with more steps before use as evidence.
+
+#### 2. Train on the full dataset with one shared BIO head
+
+The full run used 10 epochs, batch size 16, learning rate `1e-5`, weight decay 0.01, warmup ratio 0.1, and 512 text positions. The accepted split contained **4,218 training, 526 validation, and 528 test documents**. Epoch 10 had the best validation entity F1.
+
+| Metric | Validation, epoch 10 | Held-out test, epoch 10 |
+| --- | ---: | ---: |
+| Loss | 0.0564 | 0.0512 |
+| Strict entity precision | 85.58% | 84.09% |
+| Strict entity recall | 85.09% | 84.96% |
+| Strict entity F1 | 85.33% | 84.52% |
+| Field-word micro F1 | 91.42% | 91.73% |
+| Field-word macro F1 | 79.22% | 79.85% |
+| Document occurrence F1 | 45.65% | 46.06% |
+| Complete candidate recall | 57.76% | 58.58% |
+| All document fields correct after whitespace normalization | 1.33% | 1.14% |
+
+Source files: `data/interim/full/config.json`, `split_manifest.csv`, `history.csv`, and `test_metrics.json`.
+
+The test entity F1 was 1.33 percentage points above the 24 November result. However, the low complete-document score showed that correct spans did not always produce correct final values. One shared BIO sequence also forced overlapping names and addresses to compete for the same words.
+
+#### 3. Change the labels, classifier, and document reconstruction
+
+The next run kept the LayoutLMv3 backbone and changed the output representation and reconstruction:
+
+| Change | Purpose |
+| --- | --- |
+| One independent O/B/I head for each field | Let one word belong to both a name and an address. Each field has its own softmax. |
+| One annotation owner per word **per field** | Preserve overlapping membership between fields during preparation. Same-field occurrences still use one owner per word. |
+| Separate occurrences with text, confidence, page, box, and source words | Keep addresses from different locations and pages separate. |
+| Group nearby address fragments on the same page | Build a complete address candidate without joining every address in the document. |
+| Accept any complete annotated reference value | Avoid rejecting a valid occurrence because another reference occurrence was stored first. |
+| Select a total on its last candidate page | Prefer the highest-confidence total on the last page that has a total prediction. This remains a rule, not learned cross-page reasoning. |
+| Save word, entity, occurrence, and JSON diagnostics | Distinguish model errors from reconstruction and reference-text differences. |
+
+Independent heads predict name membership directly, so geometric name-to-address insertion is disabled for this mode. Address-fragment grouping remains active. Multiple accepted references change document-value evaluation; they do not directly improve BIO entity F1.
+
+The initial multi-head run used 10 epochs, batch size 16, learning rate `1e-5`, 512 text positions, weight decay 0.01, warmup ratio 0.1, and seed 42. Preparation accepted **5,399 documents**: 4,319 training, 540 validation, and 540 test. It rejected 281 documents. The accepted cohort and split differed from the single-head run, so the results do not isolate the effect of the classifier change.
+
+Source files: `data/interim/layoutlm_multihead/history.csv`, `split_manifest.csv`, and `diagnostics/test/document_metrics.jsonl`. The matching epoch-10 test metric summary is stored in `data/interim/layoutlm_last/test_metrics.json`.
+
+#### 4. Training curves and later continuation
+
+The multi-head run was later continued for 10 more epochs from saved weights. The continuation used a **fresh optimizer and learning-rate schedule**; it was not an exact resume of optimizer state. The same document split was retained. Continued training and configurable early stopping were added to the pipeline. Early stopping counts epochs without a strictly higher validation entity F1, and the trainer restores the best weights at completion.
+
+![Separate loss plots for the single-head and multi-head runs, validation entity F1 through epoch 20, and multi-head document scores. The best validation entity F1 is 85.83% at epoch 19.](../assets/layoutlm-20261203-training.svg)
+
+The continuation history is in `data/interim/layoutlm_last/history.csv`. The epoch-19 results below are follow-up results for this experiment, rather than a separate held-out test from Thursday.
+
+| Metric | Multi-head validation, epoch 10 | Multi-head validation, epoch 19 | Multi-head test, epoch 10 |
+| --- | ---: | ---: | ---: |
+| Training loss | 0.0053 | 0.0029 | — |
+| Validation or test loss | 0.0083 | 0.0088 | 0.0063 |
+| Strict entity precision | 80.62% | 85.02% | 83.05% |
+| Strict entity recall | 85.03% | 86.65% | 87.40% |
+| Strict entity F1 | 82.77% | **85.83%** | **85.17%** |
+| Field-word micro F1 | 91.33% | 91.89% | 93.26% |
+| Field-word macro F1 | 75.64% | 85.22% | 76.88% |
+| Document occurrence F1 | 57.59% | 59.64% | 60.48% |
+| Complete candidate recall | 66.15% | 67.07% | 68.43% |
+| All document fields correct after whitespace normalization | 9.07% | 9.63% | 10.37% |
+
+On the same validation split, continued training increased entity F1 by **3.06 percentage points**, from 82.77% to 85.83%. Whole-document matching increased only from 49 to 52 of 540 documents. Validation loss reached its lowest value at epoch 13, then rose while entity F1 still improved. Monitor both measures; do not treat lower loss and higher F1 as the same result.
+
+**The available test metrics and test diagnostics still belong to epoch 10. They do not measure epoch 19.** Fresh diagnostics and a test evaluation of the selected checkpoint are needed before reporting its test performance.
+
+The multi-head loss averages independent field decisions, including an `O` decision for every field. Its loss scale and BIO accuracy are not directly comparable with the earlier single-head values. Strict entity scores also use separate field-window sequences. These label changes and different document cohorts prevent a controlled before-and-after claim.
+
+#### Held-out test results by field
+
+![Test entity F1 for the November baseline, Thursday's single-head run, and Thursday's multi-head epoch-10 checkpoint. Names improve in the multi-head results, while totals, tax, and invoice numbers remain weaker. The cohorts differ.](../assets/layoutlm-20261203-test-entities.svg)
+
+| Entity | 24 November | 3 December, single head | 3 December, multi-head | Multi-head support |
+| --- | ---: | ---: | ---: | ---: |
+| Client address | 84.24% | 87.81% | 87.99% | 978 |
+| Client name | 78.92% | 80.69% | 88.28% | 632 |
+| Seller address | 82.23% | 85.77% | 85.01% | 1,033 |
+| Seller name | 74.89% | 74.82% | 82.00% | 742 |
+| Invoice number | 94.53% | 93.34% | 89.70% | 579 |
+| Invoice date | 94.55% | 93.83% | 93.12% | 580 |
+| Total | 76.91% | 79.50% | 72.35% | 578 |
+| Tax | 74.23% | 66.23% | 56.91% | 61 |
+| Account number | 63.16% | 0.00% | 0.00% | 7 |
+| Overall micro F1 | 83.19% | 84.52% | 85.17% | 5,190 |
+
+The multi-head test result has higher recall overall, and names are stronger. It does not improve every field. Account number has only seven reference spans in this test split, and tax has 61. Report support with their scores.
+
+#### Remaining address problems and later reconstruction tests
+
+Later offline tests replayed the saved epoch-10 predictions without retraining. A client gap of **6** median OCR word heights and a seller gap of **2** increased complete address matches from **393/895 (43.91%) to 410/895 (45.81%)**. On the validation split, these thresholds gave 355/898 matches, compared with 345/898 at gap 2 for both fields. The block-height limit stayed at 12 word heights. The field-specific thresholds were then set as code defaults.
+
+These are complete address values, not invoice counts or BIO spans. Matching collapses whitespace but keeps case, punctuation, and spaces inside words significant. The test replay is a diagnostic result; repeated tests of thresholds on this split are not independent held-out evidence.
+
+![The 485 remaining address mismatches are divided into six exclusive groups. Most involve annotation OCR versus reference differences or text formatting.](../assets/layoutlm-20261203-address-review.svg)
+
+| Main mismatch group | Client | Seller | Total |
+| --- | ---: | ---: | ---: |
+| Annotation OCR differs from the reference | 133 | 135 | 268 |
+| Selected text differs only in case, spacing, or punctuation under the diagnostic check | 73 | 66 | 139 |
+| Model extraction fails, but gold labels recover a full value | 28 | 34 | 62 |
+| A correct candidate exists but was not selected | 2 | 10 | 12 |
+| Gold assembly fails, but annotation OCR matches | 0 | 3 | 3 |
+| Prediction is missing, but gold labels recover a full value | 0 | 1 | 1 |
+| Total mismatches | 236 | 249 | 485 |
+
+The groups are exclusive. Selection errors are checked first, followed by formatting differences, model errors recoverable with gold labels, gold assembly errors, and remaining annotation-OCR differences. Formatting equivalence is only a diagnostic hint. It does not establish that the addresses have the same meaning.
+
+For the annotation-OCR check, words inside the original reference box are reconstructed and compared with accepted reference values. A difference can come from OCR text, reading order, box coverage, or the reference itself. The 268 cases are not all proven OCR-engine errors. Gold replay is also not a fixed model-performance limit.
+
+Detailed evidence is stored in `data/interim/layoutlm_multihead/analysis/address_mismatch_groups/mismatches_by_reason.json`. Each case includes document ID, accepted reference values, selected value, model candidates, gold candidates, and annotation OCR.
+
+#### Remaining total problems
+
+The epoch-10 test had 508 documents with a reference total. The selected total matched in **364 cases (71.65%)**. A correct complete candidate existed in 385 cases. The failures were split as follows:
+
+| Failure group | Documents | Next check |
+| --- | ---: | --- |
+| Correct candidate exists but selection is wrong | 21 | Inspect competing amounts, candidate confidence, and page selection. Eleven cases involve the last-candidate-page rule; ten involve confidence ranking. |
+| Gold labels recover the total, but model candidates do not | 76 | Inspect the target word labels, supervision masks, window context, and all O/B/I probabilities. In 36 of these cases there is no total candidate. |
+| Annotation OCR differs from the reference | 47 | Check the original image, OCR amount, annotation coverage, and numeric format. |
+
+The report is `data/interim/layoutlm_multihead/analysis/field_diagnostics/review.json`. Removing the last-page rule is not a general fix: replaying that change fixed some test cases but caused a validation regression. A missing candidate cannot be fixed by selection alone.
+
+#### Next steps
+
+1. Export fresh epoch-19 predictions and diagnostics. Use validation data to choose reconstruction settings, then evaluate the selected checkpoint once on the held-out test split.
+2. Investigate the 36 missing gold-recoverable totals first. Check the exact target words and competing amounts, then test a representative subset with the existing hooks. Save all O/B/I probabilities because the normal word report stores only the winning probability.
+3. Review the other total extraction and selection errors separately. Test changes to labels, optimization, or candidate selection one at a time on a fixed split.
+4. Review a sample of the 268 address OCR/reference differences. Separate text-recognition errors, word-order errors, box-coverage errors, and reference differences before choosing a fix. Keep strict matching and any relaxed comparison as separate reported metrics.
+5. Improve address occurrence boundaries and selection for the recoverable cases. Preserve separate locations and pages, and check regressions when increasing grouping gaps. More training alone cannot repair missing OCR text or a wrong reference.
+
+Use the following address groups to plan the checks. These are the **485 remaining mismatched address fields** in the later replay of epoch-10 test predictions, with client gap 6 and seller gap 2. Each field appears in one group only. Repeat the checks with fresh predictions before changing training settings.
+
+| Address mismatch reason | Client | Seller | Total | Next check |
+| --- | ---: | ---: | ---: | --- |
+| Annotation OCR differs from the reference | 133 | 135 | 268 | Compare the image, original annotation box, OCR words, and reference. Separate recognition, reading-order, box-coverage, and reference differences. |
+| Selected text differs only in case, spacing, or punctuation under the diagnostic check | 73 | 66 | 139 | Inspect the text differences. Keep strict scores and any normalized scores separate; check that normalization does not hide a wrong address. |
+| Model extraction fails, but gold labels recover a full value | 28 | 34 | 62 | Compare predicted and gold word labels, missing words, span boundaries, and window context. |
+| A correct candidate exists but was not selected | 2 | 10 | 12 | Compare candidate confidence and occurrence locations. Test selection changes on validation data. |
+| Gold assembly fails, but annotation OCR matches | 0 | 3 | 3 | Trace source words through BIO decoding and address grouping. Check for joined separate occurrences or fragments left apart. |
+| Prediction is missing, but gold labels recover a full value | 0 | 1 | 1 | Check the address head's O/B/I probabilities, supervision mask, and input window. |
+| Total | 236 | 249 | 485 | Track fixes and regressions by group on a fixed document set. |
