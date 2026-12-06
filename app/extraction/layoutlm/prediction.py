@@ -115,14 +115,15 @@ class InvoiceJSONBuilder:
     Attributes:
         schema: Invoice field paths included in the output, including absent fields.
         join_address_fragments: Join addresses only to reproduce older experiments.
-        address_gap_ratio: Maximum address gap in OCR word heights; zero disables it.
+        address_gap_ratio: Shared gap override in OCR word heights. None uses
+            client six and seller two. Zero disables grouping.
         address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
             zero disables name association.
     """
 
     schema: InvoiceLabelSchema
     join_address_fragments: bool = False
-    address_gap_ratio: float = 2.0
+    address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
 
     def __post_init__(self) -> None:

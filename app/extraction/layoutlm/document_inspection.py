@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from app.extraction.layoutlm.address import AddressReconstructor
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.occurrence import FieldOccurrenceEvaluator
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
@@ -19,14 +20,15 @@ class DocumentJSONInspector:
     Attributes:
         schema: Fields decoded and compared in this run.
         join_address_fragments: Reproduce address assembly in older experiments.
-        address_gap_ratio: Maximum address gap in OCR word heights; zero disables it.
+        address_gap_ratio: Shared gap override in OCR word heights. None uses
+            client six and seller two. Zero disables grouping.
         address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
             zero disables name association.
     """
 
     schema: InvoiceLabelSchema
     join_address_fragments: bool = False
-    address_gap_ratio: float = 2.0
+    address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
 
     @staticmethod
@@ -162,6 +164,9 @@ class DocumentJSONInspector:
                 "join_address_fragments": self.join_address_fragments,
                 "classifier": "independent_bio_v1" if independent else "single_bio_v1",
                 "address_gap_ratio": self.address_gap_ratio,
+                "address_gap_ratios": AddressReconstructor(
+                    self.address_gap_ratio
+                ).gap_ratios,
                 "address_grouping": "same document, page, and address field; aligned gaps in median OCR word heights; maximum block height 12 word heights",
                 "address_name_gap_ratio": name_gap,
                 "address_name_association": "disabled; membership predicted by independent field heads"

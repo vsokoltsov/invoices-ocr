@@ -12,6 +12,37 @@ from app.extraction.layoutlm.prediction import InvoiceJSONBuilder
 from app.extraction.schema import InvoiceLabelSchema
 
 
+@pytest.mark.parametrize("gap, counts", [(None, [1, 2]), (2, [2, 2]), (0, [2, 2])])
+def test_default_gaps_depend_on_address_role_and_allow_shared_override(gap, counts):
+    schema = InvoiceLabelSchema(
+        {
+            "invoice.client_address": "CLIENT_ADDRESS",
+            "invoice.seller_address": "SELLER_ADDRESS",
+        }
+    )
+    spans = [
+        {
+            "page": 0,
+            "label": field,
+            "text": text,
+            "bbox": box,
+            "start": index,
+            "end": index + 1,
+            "confidence": 0.9,
+        }
+        for field in schema.field_to_entity
+        for index, (text, box) in enumerate(
+            [("10 Main St", [100, 100, 200, 110]), ("Richmond", [100, 160, 200, 170])]
+        )
+    ]
+    builder = InvoiceJSONBuilder(schema, address_gap_ratio=gap)
+    matches = builder.matches(spans)
+    assert [len(matches[field]) for field in schema.field_to_entity] == counts
+    assert builder.build(spans)["invoice"]["client_address"] == (
+        "10 Main St\nRichmond" if gap is None else "10 Main St"
+    )
+
+
 @pytest.mark.parametrize("gap, expected", [(0, 3), (0.5, 3), (1, 2), (1.5, 2)])
 def test_grouping_uses_word_height_and_keeps_distant_occurrences(gap, expected):
     spans = [

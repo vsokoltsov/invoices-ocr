@@ -8,6 +8,7 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
 from app.datasets.split import DatasetsSplit
+from app.extraction.layoutlm.address import AddressReconstructor
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
@@ -190,7 +191,8 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 "classifier": "independent_bio_v1"
                 if self.independent_fields
                 else "single_bio_v1",
-                "address_gap_ratio": 2.0,
+                "address_gap_ratio": None,
+                "address_gap_ratios": AddressReconstructor().gap_ratios,
                 "address_name_gap_ratio": 0.0 if self.independent_fields else 2.0,
                 "initial_epoch": self.initial_checkpoint["epoch"]
                 if self.initial_checkpoint

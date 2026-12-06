@@ -10,19 +10,31 @@ class AddressReconstructor:
     """Group aligned address fragments on one document page.
 
     Attributes:
-        gap_ratio: Maximum gap in median OCR word heights. Zero disables grouping.
+        gap_ratio: Shared gap override in median OCR word heights. None uses
+            6 for client addresses and 2 for seller addresses. 0 disables
+            grouping for both fields.
         max_height_ratio: Maximum block height in median OCR word heights.
     """
 
-    gap_ratio: float = 2.0
+    gap_ratio: float | None = None
     max_height_ratio: float = 12.0
 
     def __post_init__(self) -> None:
         """Reject nonfinite or negative distance limits."""
-        if not math.isfinite(self.gap_ratio) or self.gap_ratio < 0:
+        if self.gap_ratio is not None and (
+            not math.isfinite(self.gap_ratio) or self.gap_ratio < 0
+        ):
             raise ValueError("gap_ratio must be finite and at least zero")
         if not math.isfinite(self.max_height_ratio) or self.max_height_ratio <= 0:
             raise ValueError("max_height_ratio must be finite and greater than zero")
+
+    @property
+    def gap_ratios(self) -> dict[str, float]:
+        """Return the active gap limit for each address field."""
+        return {
+            "invoice.client_address": 6.0 if self.gap_ratio is None else self.gap_ratio,
+            "invoice.seller_address": 2.0 if self.gap_ratio is None else self.gap_ratio,
+        }
 
     @staticmethod
     def _box(fragments: list[dict]) -> list[float]:
@@ -46,7 +58,9 @@ class AddressReconstructor:
         heights = [box[3] - box[1] for box in boxes if box[3] > box[1]]
         return median(heights) if heights else 0.0
 
-    def _distance(self, left: dict, right: dict, height: float) -> float:
+    def _distance(
+        self, left: dict, right: dict, height: float, gap_ratio: float
+    ) -> float:
         """Accept nearby fragments on the same line or in aligned lines."""
         a, b = left["bbox"], right["bbox"]
         dx = max(0, a[0] - b[2], b[0] - a[2])
@@ -59,7 +73,7 @@ class AddressReconstructor:
         if not (same_line or aligned):
             return math.inf
         distance = math.hypot(dx, dy) / height
-        return distance if distance <= self.gap_ratio else math.inf
+        return distance if distance <= gap_ratio else math.inf
 
     @staticmethod
     def _assemble(fragments: list[dict]) -> dict:
@@ -130,6 +144,7 @@ class AddressReconstructor:
             key = (span.get("document_id"), span["page"], span["label"])
             partitions.setdefault(key, []).append(span)
         for fragments in partitions.values():
+            gap_ratio = self.gap_ratios[fragments[0]["label"]]
             groups: list[list[dict]] = []
             for span in sorted(
                 fragments, key=lambda s: (s["bbox"][1], s["bbox"][0], s["start"])
@@ -141,7 +156,8 @@ class AddressReconstructor:
                     if height <= 0 or box[3] - box[1] > self.max_height_ratio * height:
                         continue
                     distance = min(
-                        self._distance(member, span, height) for member in group
+                        self._distance(member, span, height, gap_ratio)
+                        for member in group
                     )
                     if math.isfinite(distance):
                         choices.append((distance, index))
