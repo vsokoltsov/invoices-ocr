@@ -1,7 +1,10 @@
-"""Summarize training curves, comparability checks, and decomposed field errors."""
+"""Summarize training curves, generate diagnostic plots, and write run reports."""
+
+from __future__ import annotations
 
 import argparse
 import csv
+import datetime as dt
 import json
 import re
 from dataclasses import dataclass
@@ -9,7 +12,11 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+import matplotlib
 from rapidfuzz.distance import Levenshtein
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -80,8 +87,169 @@ class TextEquivalence:
         return max(scores, default=0.0)
 
 
+class RunPlotter:
+    """Generate PNG charts from training history, entity metrics, and field errors."""
+
+    def __init__(self, output_dir: Path) -> None:
+        """Store the destination directory for generated plot files."""
+        self.output_dir = output_dir
+
+    def plot_learning_curves(
+        self,
+        history_rows: list[dict[str, str]],
+        history_summary: dict[str, Any],
+    ) -> Path | None:
+        """Plot train/validation loss and validation F1 curves across epochs."""
+        if not history_rows:
+            return None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        epochs = [int(row["epoch"]) for row in history_rows]
+        train_loss = [float(row["train_loss"]) for row in history_rows]
+        val_loss = [float(row["validation_loss"]) for row in history_rows]
+        val_f1 = [float(row["validation_entity_f1"]) for row in history_rows]
+
+        fig, (ax_loss, ax_score) = plt.subplots(1, 2, figsize=(12, 4.5))
+        ax_loss.plot(epochs, train_loss, marker="o", label="Train loss")
+        ax_loss.plot(epochs, val_loss, marker="s", label="Validation loss")
+        ax_loss.axvline(
+            history_summary["min_val_loss_epoch"],
+            linestyle="--",
+            alpha=0.6,
+            label=f"Min val loss (ep {history_summary['min_val_loss_epoch']})",
+        )
+        ax_loss.set_title("Loss Curves")
+        ax_loss.set_xlabel("Epoch")
+        ax_loss.set_ylabel("Loss")
+        ax_loss.grid(True, alpha=0.3)
+        ax_loss.legend()
+
+        ax_score.plot(epochs, val_f1, marker="o", label="Val entity F1")
+        for col, label in (
+            ("spatial_occurrence_f1", "Spatial occ F1"),
+            ("normalized_document_accuracy", "Norm doc acc"),
+        ):
+            if all(row.get(col) not in (None, "") for row in history_rows):
+                ax_score.plot(
+                    epochs,
+                    [float(row[col]) for row in history_rows],
+                    marker="^",
+                    linestyle="-.",
+                    label=label,
+                )
+        ax_score.axvline(
+            history_summary["best_val_f1_epoch"],
+            linestyle="--",
+            alpha=0.6,
+            label=f"Best val F1 (ep {history_summary['best_val_f1_epoch']})",
+        )
+        ax_score.set_title("Validation Metrics")
+        ax_score.set_xlabel("Epoch")
+        ax_score.set_ylabel("Score")
+        ax_score.set_ylim(0.0, 1.05)
+        ax_score.grid(True, alpha=0.3)
+        ax_score.legend()
+
+        fig.tight_layout()
+        path = self.output_dir / "learning_curves.png"
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        return path
+
+    def plot_entity_scores(self, entity_report: dict[str, Any]) -> Path | None:
+        """Plot per-entity strict BIO F1 scores with support annotations."""
+        if not entity_report:
+            return None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        items = sorted(
+            entity_report.items(),
+            key=lambda pair: float(pair[1].get("f1-score", 0.0)),
+        )
+        labels = [
+            f"{name} (n={int(metrics.get('support', 0))})" for name, metrics in items
+        ]
+        f1_scores = [float(metrics.get("f1-score", 0.0)) for _, metrics in items]
+
+        fig, ax = plt.subplots(figsize=(9, max(3.5, 0.45 * len(labels) + 1.2)))
+        bars = ax.barh(labels, f1_scores)
+        ax.set_xlim(0.0, 1.08)
+        ax.set_xlabel("Strict Entity F1")
+        ax.set_title("Per-Entity Strict BIO F1 (Held-Out Test)")
+        ax.grid(True, axis="x", alpha=0.3)
+        for bar, score in zip(bars, f1_scores, strict=True):
+            ax.text(
+                min(score + 0.015, 1.01),
+                bar.get_y() + bar.get_height() / 2.0,
+                f"{score:.1%}",
+                va="center",
+                fontsize=9,
+            )
+        fig.tight_layout()
+        path = self.output_dir / "entity_f1.png"
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        return path
+
+    def plot_field_decomposition(
+        self, summaries: list[FieldDiagnosticSummary]
+    ) -> Path | None:
+        """Plot stacked percentage bars for the three-layer field error breakdown."""
+        active = [item for item in summaries if item.expected > 0]
+        if not active:
+            return None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        labels = [f"{item.field} (n={item.expected})" for item in active]
+        buckets = [
+            (
+                "WS Match",
+                [item.whitespace_correct / item.expected for item in active],
+                "#2e7d32",
+            ),
+            (
+                "Format/Num Eq",
+                [item.numeric_or_format_equivalent / item.expected for item in active],
+                "#66bb6a",
+            ),
+            (
+                "ANLS >= 0.90",
+                [item.high_anls_ocr_noise / item.expected for item in active],
+                "#aed581",
+            ),
+            (
+                "Selection Err",
+                [item.selection_error / item.expected for item in active],
+                "#ffb300",
+            ),
+            (
+                "Missing",
+                [item.missing_prediction / item.expected for item in active],
+                "#ef5350",
+            ),
+            (
+                "Model/Boundary Err",
+                [item.model_or_boundary_error / item.expected for item in active],
+                "#b71c1c",
+            ),
+        ]
+
+        fig, ax = plt.subplots(figsize=(10.5, max(3.8, 0.5 * len(labels) + 1.5)))
+        left = [0.0] * len(active)
+        for name, values, color in buckets:
+            ax.barh(labels, values, left=left, label=name, color=color)
+            left = [prev + val for prev, val in zip(left, values, strict=True)]
+        ax.set_xlim(0.0, 1.0)
+        ax.set_xlabel("Fraction of Expected Document Fields")
+        ax.set_title("Document-Field Error Decomposition")
+        ax.grid(True, axis="x", alpha=0.3)
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=3)
+        fig.tight_layout()
+        path = self.output_dir / "field_error_decomposition.png"
+        fig.savefig(path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        return path
+
+
 class RunAnalyzer:
-    """Inspect an OCR experiment directory and print a structured diagnostic report."""
+    """Inspect an OCR experiment directory, generate plots, and write reports."""
 
     def __init__(self, run_dir: Path, baseline_dir: Path | None = None) -> None:
         self.run_dir = run_dir.expanduser().resolve()
@@ -111,6 +279,34 @@ class RunAnalyzer:
         with path.open(encoding="utf-8", newline="") as handle:
             return list(csv.DictReader(handle))
 
+    @staticmethod
+    def _slug(value: str) -> str:
+        cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", value.strip()).strip("-._")
+        return cleaned.lower() or "model"
+
+    def infer_model_name(self, override: str | None = None) -> str:
+        """Determine a filesystem-safe model name from config or directory name."""
+        if override:
+            return self._slug(override)
+        config = self._read_json(self.run_dir / "config.json") or {}
+        raw_name = config.get("model_name") or config.get("MODEL_NAME")
+        if isinstance(raw_name, str) and raw_name.strip():
+            return self._slug(raw_name.split("/")[-1])
+        return self._slug(self.run_dir.name)
+
+    def infer_run_date(self, override: str | None = None) -> str:
+        """Determine the YYYY-MM-DD run date from override, artifacts, or today."""
+        if override:
+            return override
+        for filename in ("test_metrics.json", "history.csv", "config.json"):
+            candidate = self.run_dir / filename
+            if candidate.is_file():
+                timestamp = dt.datetime.fromtimestamp(
+                    candidate.stat().st_mtime, tz=dt.timezone.utc
+                )
+                return timestamp.strftime("%Y-%m-%d")
+        return dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%d")
+
     def split_counts(self, directory: Path) -> dict[str, set[str]]:
         """Read document IDs per split when split_manifest.csv is available."""
         groups: dict[str, set[str]] = {}
@@ -121,9 +317,13 @@ class RunAnalyzer:
                 groups.setdefault(split, set()).add(doc_id)
         return groups
 
+    def read_history_rows(self) -> list[dict[str, str]]:
+        """Read raw per-epoch training history rows."""
+        return self._read_csv_rows(self.run_dir / "history.csv")
+
     def summarize_history(self) -> dict[str, Any] | None:
         """Find best validation F1 and lowest validation loss epochs."""
-        rows = self._read_csv_rows(self.run_dir / "history.csv")
+        rows = self.read_history_rows()
         if not rows:
             return None
         best_f1_row = max(
@@ -147,6 +347,8 @@ class RunAnalyzer:
         candidates = [
             self.run_dir / "diagnostics" / "test" / filename,
             self.run_dir / "diagnostics" / filename,
+            self.run_dir.parent / "diagnostics" / "test" / filename,
+            self.run_dir.parent / "diagnostics" / filename,
             self.run_dir / filename,
         ]
         for candidate in candidates:
@@ -247,9 +449,61 @@ class RunAnalyzer:
             )
         return summaries
 
-    def format_report(self) -> str:
-        """Build a concise human-readable markdown report for terminal inspection."""
-        lines = [f"# Run Summary: `{self.run_dir.name}`", ""]
+    def generate_plots(self, plot_dir: Path) -> dict[str, Path]:
+        """Generate all available diagnostic charts into plot_dir."""
+        plotter = RunPlotter(plot_dir)
+        generated: dict[str, Path] = {}
+        history_rows = self.read_history_rows()
+        history_summary = self.summarize_history()
+        if history_rows and history_summary is not None:
+            path = plotter.plot_learning_curves(history_rows, history_summary)
+            if path is not None:
+                generated["learning_curves"] = path
+
+        test_metrics = self._read_json(self.run_dir / "test_metrics.json")
+        if test_metrics is not None:
+            path = plotter.plot_entity_scores(test_metrics.get("entity_report", {}))
+            if path is not None:
+                generated["entity_f1"] = path
+
+        decomposed = self.decompose_fields()
+        if decomposed:
+            path = plotter.plot_field_decomposition(decomposed)
+            if path is not None:
+                generated["field_error_decomposition"] = path
+
+        return generated
+
+    def format_report(
+        self,
+        *,
+        heading_level: int = 1,
+        title: str | None = None,
+        plot_links: dict[str, str] | None = None,
+    ) -> str:
+        """Build a detailed markdown analysis section for one training run."""
+        h1 = "#" * heading_level
+        h2 = "#" * (heading_level + 1)
+        plot_links = plot_links or {}
+        lines = [f"{h1} {title or f'Run Summary: `{self.run_dir.name}`'}", ""]
+
+        config = self._read_json(self.run_dir / "config.json")
+        if config is not None:
+            key_fields = [
+                "model_name",
+                "classifier_mode",
+                "num_epoch",
+                "batch_size",
+                "learning_rate",
+                "classifier_lr_multiplier",
+                "background_weight",
+                "window_stride",
+                "use_official_split",
+                "random_seed",
+            ]
+            rendered = [f"`{key}={config[key]}`" for key in key_fields if key in config]
+            if rendered:
+                lines.append(f"- **Configuration**: {', '.join(rendered)}")
 
         splits = self.split_counts(self.run_dir)
         if splits:
@@ -268,7 +522,8 @@ class RunAnalyzer:
             lines.append(
                 f"- **History**: epochs {history['first_epoch']}..{history['last_epoch']} "
                 f"| best val entity F1 = `{history['best_val_entity_f1']:.4f}` (epoch {history['best_val_f1_epoch']}) "
-                f"| min val loss = `{history['min_val_loss']:.4f}` (epoch {history['min_val_loss_epoch']})"
+                f"| min val loss = `{history['min_val_loss']:.4f}` (epoch {history['min_val_loss_epoch']}) "
+                f"| final train/val loss = `{history['final_train_loss']:.4f}` / `{history['final_val_loss']:.4f}`"
             )
 
         test_metrics = self._read_json(self.run_dir / "test_metrics.json")
@@ -287,14 +542,38 @@ class RunAnalyzer:
                     f"whereas best validation F1 was at epoch `{history['best_val_f1_epoch']}`."
                 )
 
+        if "learning_curves" in plot_links:
+            lines.extend(
+                [
+                    "",
+                    f"{h2} Training & Validation Curves",
+                    "",
+                    f"![Learning Curves]({plot_links['learning_curves']})",
+                    "",
+                ]
+            )
+
         if test_metrics is not None:
             lines.extend(
                 [
                     f"- **Test metric contract**: `{test_metrics.get('metric_contract')}`",
                     f"- **Test strict entity**: P=`{test_metrics['entity_precision']:.2%}` "
                     f"R=`{test_metrics['entity_recall']:.2%}` F1=`{test_metrics['entity_f1']:.2%}`",
+                ]
+            )
+            if self.baseline_dir is not None:
+                base_test = self._read_json(self.baseline_dir / "test_metrics.json")
+                if base_test is not None and "entity_f1" in base_test:
+                    delta = test_metrics["entity_f1"] - base_test["entity_f1"]
+                    lines.append(
+                        f"- **Delta vs `{self.baseline_dir.name}`**: "
+                        f"strict entity F1 `{delta:+.2%}` "
+                        f"(`{base_test['entity_f1']:.2%}` -> `{test_metrics['entity_f1']:.2%}`)"
+                    )
+            lines.extend(
+                [
                     "",
-                    "## Per-Entity Strict BIO Scores (`test_metrics.json`)",
+                    f"{h2} Per-Entity Strict BIO Scores (`test_metrics.json`)",
                     "",
                     "| Entity | Precision | Recall | F1 | Support |",
                     "| --- | ---: | ---: | ---: | ---: |",
@@ -306,18 +585,38 @@ class RunAnalyzer:
                     f"{row['f1-score']:.2%} | {int(row['support'])} |"
                 )
             lines.append("")
+            if "entity_f1" in plot_links:
+                lines.extend(
+                    [f"![Per-Entity Strict BIO F1]({plot_links['entity_f1']})", ""]
+                )
 
         if doc_metrics is not None:
             occ = doc_metrics["occurrences"]
+            doc_summary = (
+                f"- **Documents**: `{doc_metrics['documents']}` | "
+                f"Exact JSON: `{doc_metrics['exact_document_accuracy']:.2%}` | "
+                f"Whitespace JSON: `{doc_metrics['whitespace_document_accuracy']:.2%}`"
+            )
+            if "normalized_document_accuracy" in doc_metrics:
+                doc_summary += (
+                    f" | Normalized JSON: "
+                    f"`{doc_metrics['normalized_document_accuracy']:.2%}`"
+                )
+            occ_summary = (
+                f"- **Occurrences**: P=`{occ['precision']:.2%}` R=`{occ['recall']:.2%}` "
+                f"F1=`{occ['f1']:.2%}` | Candidate recall=`{occ['candidate_recall']:.2%}`"
+            )
+            if "spatial_f1" in occ:
+                occ_summary += (
+                    f" | Spatial F1=`{occ['spatial_f1']:.2%}` "
+                    f"(P=`{occ['spatial_precision']:.2%}`, R=`{occ['spatial_recall']:.2%}`)"
+                )
             lines.extend(
                 [
-                    f"## Document & Occurrence Summary (epoch `{doc_metrics.get('epoch')}`)",
+                    f"{h2} Document & Occurrence Summary (epoch `{doc_metrics.get('epoch')}`)",
                     "",
-                    f"- **Documents**: `{doc_metrics['documents']}` | "
-                    f"Exact JSON: `{doc_metrics['exact_document_accuracy']:.2%}` | "
-                    f"Whitespace JSON: `{doc_metrics['whitespace_document_accuracy']:.2%}`",
-                    f"- **Occurrences**: P=`{occ['precision']:.2%}` R=`{occ['recall']:.2%}` "
-                    f"F1=`{occ['f1']:.2%}` | Candidate recall=`{occ['candidate_recall']:.2%}`",
+                    doc_summary,
+                    occ_summary,
                     "",
                 ]
             )
@@ -326,10 +625,10 @@ class RunAnalyzer:
         if decomposed:
             lines.extend(
                 [
-                    "## Decomposed Document-Field Outcomes (`document_fields.csv`)",
+                    f"{h2} Decomposed Document-Field Outcomes (`document_fields.csv`)",
                     "",
-                    "| Field | Expected | WS Match | +Format/Num Eq | +ANLS>=0.90 | Selection Err | Missing | Model/Boundary Err | Mean ANLS |",
-                    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                    "| Field | Expected | WS Match | +Format/Num Eq | +ANLS>=0.90 | Selection Err | Missing | Model/Boundary Err | Unexpected | Mean ANLS |",
+                    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
                 ]
             )
             for item in decomposed:
@@ -342,21 +641,98 @@ class RunAnalyzer:
                     f"| `{item.field}` | {item.expected} | {item.whitespace_correct} ({ws_pct}) | "
                     f"{item.numeric_or_format_equivalent} | {item.high_anls_ocr_noise} | "
                     f"{item.selection_error} | {item.missing_prediction} | "
-                    f"{item.model_or_boundary_error} | {item.anls_mean:.3f} |"
+                    f"{item.model_or_boundary_error} | {item.unexpected_when_absent} | "
+                    f"{item.anls_mean:.3f} |"
+                )
+            lines.append("")
+            if "field_error_decomposition" in plot_links:
+                lines.extend(
+                    [
+                        f"![Field Error Decomposition]({plot_links['field_error_decomposition']})",
+                        "",
+                    ]
                 )
 
-        return "\n".join(lines)
+        return "\n".join(lines).rstrip() + "\n"
+
+    def write_report(
+        self,
+        reports_dir: Path,
+        *,
+        model_name: str | None = None,
+        run_date: str | None = None,
+        run_label: str | None = None,
+    ) -> tuple[Path, dict[str, Path]]:
+        """Write or append a run analysis section and plots under docs/reports/."""
+        reports_dir = reports_dir.expanduser().resolve()
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        resolved_model = self.infer_model_name(model_name)
+        resolved_date = self.infer_run_date(run_date)
+        report_path = reports_dir / f"{resolved_model}_{resolved_date}.md"
+
+        existing = (
+            report_path.read_text(encoding="utf-8") if report_path.is_file() else ""
+        )
+        run_index = len(re.findall(r"(?m)^## Run \d+:", existing)) + 1
+        label = run_label or self.run_dir.name
+        plot_subdir = (
+            reports_dir
+            / "assets"
+            / f"{resolved_model}_{resolved_date}"
+            / f"run_{run_index}_{self._slug(label)}"
+        )
+        plots = self.generate_plots(plot_subdir)
+        relative_links = {
+            key: path.relative_to(reports_dir).as_posix() for key, path in plots.items()
+        }
+        section = self.format_report(
+            heading_level=2,
+            title=f"Run {run_index}: `{label}`",
+            plot_links=relative_links,
+        )
+
+        if existing.strip():
+            updated = existing.rstrip() + "\n\n---\n\n" + section
+        else:
+            header = f"# {resolved_model} — Training Analysis ({resolved_date})\n\n"
+            updated = header + section
+        report_path.write_text(updated, encoding="utf-8")
+        return report_path, plots
 
 
 def parse_args() -> argparse.Namespace:
-    """Parse CLI arguments for experiment inspection."""
+    """Parse CLI arguments for experiment inspection and report generation."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="Experiment artifact directory.")
     parser.add_argument(
         "--baseline-dir",
         type=Path,
         default=None,
-        help="Optional baseline experiment directory for split comparison.",
+        help="Optional baseline experiment directory for split and metric comparison.",
+    )
+    parser.add_argument(
+        "--reports-dir",
+        type=Path,
+        default=None,
+        help="Write or append the markdown report and PNG plots under this directory (e.g. docs/reports).",
+    )
+    parser.add_argument(
+        "--model-name",
+        type=str,
+        default=None,
+        help="Override model name used in <model_name>_<run_date>.md.",
+    )
+    parser.add_argument(
+        "--run-date",
+        type=str,
+        default=None,
+        help="Override run date (YYYY-MM-DD) used in <model_name>_<run_date>.md.",
+    )
+    parser.add_argument(
+        "--run-label",
+        type=str,
+        default=None,
+        help="Optional label for this run section when multiple runs share one date.",
     )
     return parser.parse_args()
 
@@ -365,7 +741,18 @@ def main() -> None:
     """Entry point for CLI execution."""
     args = parse_args()
     analyzer = RunAnalyzer(args.run_dir, args.baseline_dir)
-    print(analyzer.format_report())
+    if args.reports_dir is not None:
+        report_path, plots = analyzer.write_report(
+            args.reports_dir,
+            model_name=args.model_name,
+            run_date=args.run_date,
+            run_label=args.run_label,
+        )
+        print(f"Report written: {report_path}")
+        for name, path in sorted(plots.items()):
+            print(f"Plot ({name}): {path}")
+    else:
+        print(analyzer.format_report())
 
 
 if __name__ == "__main__":
