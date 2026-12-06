@@ -3,7 +3,7 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.aggregates.layoutlm.params import LayoutLMDevice
+from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMScheduler
 from app.aggregates.pipeline import BertRunMode, PipelineExecution
 from app.datasets.docile.enums import DocileSplit
 from app.extraction.layoutlm.head_layout import ClassifierMode
@@ -168,7 +168,7 @@ class LayoutLMConfig(BaseSettings):
         description="Existing best.pt weights for continued fine-tuning; empty starts from the pretrained backbone. Optimizer and schedule start fresh.",
     )
     EARLY_STOPPING_PATIENCE: int = Field(
-        default=0,
+        default=3,
         ge=0,
         description="Stop after this many epochs without a higher validation entity F1; zero disables early stopping.",
     )
@@ -191,16 +191,16 @@ class LayoutLMConfig(BaseSettings):
         description="Maximum tokenized window length, including special tokens.",
     )
     LEARNING_RATE: float = Field(
-        default=3e-5, gt=0, description="Peak AdamW learning rate."
+        default=2e-5, gt=0, description="Peak AdamW learning rate."
     )
     WEIGHT_DECAY: float = Field(
-        default=0.01, ge=0, description="AdamW weight decay for decay parameter groups."
+        default=0.02, ge=0, description="AdamW weight decay for decay parameter groups."
     )
     WARMUP_RATIO: float = Field(
         default=0.1,
         ge=0,
         lt=1,
-        description="Fraction of optimizer steps used for linear warmup before linear decay.",
+        description="Fraction of optimizer steps used for linear warmup before decay.",
     )
     MIN_WORD_COVERAGE: float = Field(
         default=0.5,
@@ -225,12 +225,23 @@ class LayoutLMConfig(BaseSettings):
         default=ClassifierMode.GROUPED, description="Scope of each BIO classifier head."
     )
     CLASSIFIER_LR_MULTIPLIER: float = Field(
-        default=5.0,
+        default=2.5,
         gt=0,
         description="Classifier learning rate relative to the backbone rate.",
     )
     BACKGROUND_WEIGHT: float = Field(
-        default=0.35, gt=0, le=1, description="Loss weight for the background label."
+        default=0.60, gt=0, le=1, description="Loss weight for the background label."
+    )
+    CLASSIFIER_DROPOUT: float = Field(
+        default=0.20, ge=0, lt=1, description="Classifier dropout probability."
+    )
+    BBOX_JITTER: int = Field(
+        default=8,
+        ge=0,
+        description="Maximum training box offset on the 0 to 1000 grid.",
+    )
+    LR_SCHEDULER: LayoutLMScheduler = Field(
+        default=LayoutLMScheduler.COSINE, description="Learning rate decay schedule."
     )
     WINDOW_STRIDE: int = Field(
         default=128,

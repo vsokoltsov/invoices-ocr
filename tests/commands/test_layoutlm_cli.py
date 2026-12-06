@@ -3,7 +3,11 @@ from unittest.mock import Mock
 import pytest
 from pydantic import ValidationError
 
-from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMTrainingParams
+from app.aggregates.layoutlm.params import (
+    LayoutLMDevice,
+    LayoutLMScheduler,
+    LayoutLMTrainingParams,
+)
 from app.config import LayoutLMConfig, Settings
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.pipelines.layoutlm import pipeline as layoutlm_pipeline
@@ -69,6 +73,12 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             "3",
             "--background-weight",
             "0.5",
+            "--classifier-dropout",
+            "0.1",
+            "--bbox-jitter",
+            "4",
+            "--lr-scheduler",
+            "linear",
             "--window-stride",
             "24",
             "--no-use-official-split",
@@ -97,6 +107,9 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             classifier_mode=ClassifierMode.INDEPENDENT,
             classifier_lr_multiplier=3,
             background_weight=0.5,
+            classifier_dropout=0.1,
+            bbox_jitter=4,
+            lr_scheduler=LayoutLMScheduler.LINEAR,
             window_stride=24,
             use_official_split=False,
         )
@@ -153,6 +166,9 @@ def test_layoutlm_help_does_not_run_pipeline(settings, monkeypatch, capsys):
         ("--early-stopping-patience", "-1"),
         ("--classifier-lr-multiplier", "0"),
         ("--background-weight", "1.1"),
+        ("--classifier-dropout", "-0.1"),
+        ("--classifier-dropout", "1"),
+        ("--bbox-jitter", "-1"),
         ("--window-stride", "-1"),
     ],
 )
@@ -167,11 +183,10 @@ def test_invalid_training_values_fail_before_pipeline(
     factory.assert_not_called()
 
 
-def test_device_choices_are_checked_by_parser(settings):
+@pytest.mark.parametrize("option", ["--device", "--lr-scheduler"])
+def test_choice_options_are_checked_by_parser(settings, option):
     with pytest.raises(SystemExit):
-        cli.build_parser(settings).parse_args(
-            ["train", "layoutlm", "--device", "invalid"]
-        )
+        cli.build_parser(settings).parse_args(["train", "layoutlm", option, "invalid"])
 
 
 @pytest.mark.parametrize("command", ["train", "pipeline"])
@@ -227,8 +242,12 @@ def test_grouped_classifier_defaults_apply_to_training_and_preprocess(settings):
     parser = cli.build_parser(settings)
     params = cli.layoutlm_params(parser.parse_args(["train", "layoutlm"]))
     assert params.classifier_mode == ClassifierMode.GROUPED
-    assert params.classifier_lr_multiplier == 5.0
-    assert params.background_weight == 0.35
+    assert params.classifier_lr_multiplier == 2.5
+    assert params.background_weight == 0.60
+    assert params.classifier_dropout == 0.20
+    assert params.bbox_jitter == 8
+    assert params.lr_scheduler == "cosine"
+    assert params.early_stopping_patience == 3
     assert params.window_stride == 128
     assert params.use_official_split is True
     args = parser.parse_args(["preprocess", "layoutlm"])

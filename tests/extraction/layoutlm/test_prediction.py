@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 from decimal import Decimal
 
 import pandas as pd
@@ -13,7 +14,7 @@ from app.extraction.layoutlm.occurrence import (
     FieldValueNormalizer,
 )
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
-from app.extraction.layoutlm.total import TotalCandidateMerger
+from app.extraction.layoutlm.total import TotalCandidateMerger, TotalSelector
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -686,3 +687,355 @@ def test_total_selection_prefers_complete_values_and_eligible_pages(
     ]
     builder = InvoiceJSONBuilder(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
     assert builder.build(entities)["subtotal"]["total"] == expected
+
+
+@pytest.mark.parametrize(
+    ("remit_text", "context_words"),
+    [
+        ("P.O. Box 4088\nBoston, MA 02211", None),
+        ("P.O,Box, 1325\nBoston, MA 02211", None),
+        ("P.O. Box 1325\nSt. Louis, MO 63101", None),
+        ("P.O. Box 1325\nHartford, CT 06101", None),
+        ("Post Office Box 4088\nBoston, MA 02211", None),
+        ("P.0. BOX 2955\nWinston-Salem, NC 27102", None),
+        ("Remit To\n100 Lockbox Ave\nBoston, MA 02211", None),
+        ("Send Payment To\n100 Lockbox Ave\nBoston, MA 02211", None),
+        ("Pay To\n100 Lockbox Ave\nBoston, MA 02211", None),
+        ("Lockbox 998\n100 Bank Ave\nBoston, MA 02211", None),
+        (
+            "100 Bank Ave\nBoston, MA 02211",
+            [
+                {"page": 0, "text": "Please", "bbox": [100, 375, 135, 385]},
+                {"page": 0, "text": "Please", "bbox": [100, 375, 135, 385]},
+                {"page": 0, "text": "Remit", "bbox": [140, 375, 175, 385]},
+                {"page": 0, "text": "Remit", "bbox": [140, 375, 175, 385]},
+                {"page": 0, "text": "To:", "bbox": [180, 375, 200, 385]},
+                {"page": 0, "text": "To:", "bbox": [180, 375, 200, 385]},
+            ],
+        ),
+        (
+            "100 Bank Ave\nBoston, MA 02211",
+            [
+                {"page": 0, "text": "Please", "bbox": [100, 375, 135, 385]},
+                {"page": 0, "text": "Remit", "bbox": [140, 376, 175, 386]},
+                {"page": 0, "text": "To:", "bbox": [180, 374, 200, 384]},
+            ],
+        ),
+        (
+            "100 Bank Ave\nBoston, MA 02211",
+            [
+                {"page": 0, "text": "Send", "bbox": [100, 375, 130, 385]},
+                {"page": 0, "text": "Payment", "bbox": [135, 375, 185, 385]},
+                {"page": 0, "text": "To:", "bbox": [190, 375, 210, 385]},
+            ],
+        ),
+    ],
+)
+def test_seller_address_prefers_street_over_remittance_and_po_box(
+    remit_text: str, context_words: list[dict] | None
+) -> None:
+    schema = InvoiceLabelSchema(
+        {
+            "invoice.seller_name": "SELLER_NAME",
+            "invoice.seller_address": "SELLER_ADDRESS",
+        }
+    )
+    street = "40 West 23rd Street\nNew York, NY 10010"
+    entities = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": 0,
+            "end": 2,
+            "label": "invoice.seller_name",
+            "text": "Acme Corp",
+            "bbox": [100, 80, 220, 90],
+            "confidence": 0.99,
+        },
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": 2,
+            "end": 4,
+            "label": "invoice.seller_address",
+            "text": street,
+            "bbox": [100, 100, 260, 125],
+            "confidence": 0.95,
+        },
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": 10,
+            "end": 12,
+            "label": "invoice.seller_name",
+            "text": "Acme Corp",
+            "bbox": [100, 380, 220, 390],
+            "confidence": 0.99,
+        },
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": 12,
+            "end": 14,
+            "label": "invoice.seller_address",
+            "text": remit_text,
+            "bbox": [100, 400, 260, 425],
+            "confidence": 0.99,
+        },
+    ]
+    builder = InvoiceJSONBuilder(schema, address_gap_ratio=0, address_name_gap_ratio=0)
+    assert builder.build(entities, context_words)["invoice"]["seller_address"] == street
+
+
+@pytest.mark.parametrize(
+    ("field", "first_text", "first_conf", "second_text", "second_conf", "expected"),
+    [
+        (
+            "invoice.seller_address",
+            "10322 Auburn Road\nP.O. Box 530\nRockford, IL 61103",
+            0.99,
+            "500 Oak St\nChicago, IL 60601",
+            0.95,
+            "10322 Auburn Road\nP.O. Box 530\nRockford, IL 61103",
+        ),
+        (
+            "invoice.seller_address",
+            "P.O. Box 83198\nChicago, IL 60691",
+            0.99,
+            "P.O. Br 83198\nChicago, IL 60691",
+            0.96,
+            "P.O. Box 83198\nChicago, IL 60691",
+        ),
+        (
+            "invoice.client_address",
+            "P.O. Box 123\nBoston, MA 02211",
+            0.99,
+            "10 Main St\nNew York, NY 10001",
+            0.95,
+            "P.O. Box 123\nBoston, MA 02211",
+        ),
+        (
+            "invoice.seller_address",
+            "100 Main St.\nSt. Louis, MO 63101",
+            0.99,
+            "500 Oak Ave\nChicago, IL 60601",
+            0.95,
+            "100 Main St.\nSt. Louis, MO 63101",
+        ),
+        (
+            "invoice.seller_address",
+            "100 Oak Ct.\nHartford, CT 06101",
+            0.99,
+            "500 Oak Ave\nChicago, IL 60601",
+            0.95,
+            "100 Oak Ct.\nHartford, CT 06101",
+        ),
+    ],
+)
+def test_address_remittance_penalty_preserves_mixed_po_only_and_client_addresses(
+    field: str,
+    first_text: str,
+    first_conf: float,
+    second_text: str,
+    second_conf: float,
+    expected: str,
+) -> None:
+    entity = field.split(".", 1)[1].upper()
+    schema = InvoiceLabelSchema({field: entity})
+    entities = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": index,
+            "end": index + 1,
+            "label": field,
+            "text": text,
+            "bbox": [100, 100 + index * 100, 260, 125 + index * 100],
+            "confidence": confidence,
+        }
+        for index, (text, confidence) in enumerate(
+            [(first_text, first_conf), (second_text, second_conf)]
+        )
+    ]
+    builder = InvoiceJSONBuilder(schema, address_gap_ratio=0)
+    assert builder.build(entities)["invoice"][field.split(".", 1)[1]] == expected
+
+
+@pytest.mark.parametrize(
+    ("candidates", "expected"),
+    [
+        ([("9/21/20-9/26/20", 0.99), ("9/17/20", 0.85)], "9/17/20"),
+        ([("921/20-9/26/20", 0.99), ("9/17/20", 0.85)], "9/17/20"),
+        ([("10/29/18-", 0.99), ("10/26/18", 0.85)], "10/26/18"),
+        ([("09/01/2020 to 09/30/2020", 0.99), ("10/01/2020", 0.85)], "10/01/2020"),
+        ([("09/01/2020 thru 09/30/2020", 0.99), ("10/01/2020", 0.85)], "10/01/2020"),
+        ([("2020-09-01 - 2020-09-30", 0.99), ("2020-10-01", 0.85)], "2020-10-01"),
+        ([("Sep 1, 2020 - Sep 30, 2020", 0.99), ("Oct 1, 2020", 0.85)], "Oct 1, 2020"),
+        ([("11-27-2000", 0.99), ("11/20/2000", 0.90)], "11-27-2000"),
+        ([("19-Mar-98", 0.99), ("20-Mar-98", 0.90)], "19-Mar-98"),
+        ([("9/21/20-9/26/20", 0.99), ("9/28/20-10/02/20", 0.85)], "9/21/20-9/26/20"),
+    ],
+)
+def test_invoice_date_prefers_single_dates_over_billing_ranges(
+    candidates: list[tuple[str, float]], expected: str
+) -> None:
+    schema = InvoiceLabelSchema({"invoice.invoice_date": "INVOICE_DATE"})
+    entities = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": index,
+            "end": index + 1,
+            "label": "invoice.invoice_date",
+            "text": text,
+            "bbox": [100, 100 + index * 30, 200, 115 + index * 30],
+            "confidence": confidence,
+        }
+        for index, (text, confidence) in enumerate(candidates)
+    ]
+    builder = InvoiceJSONBuilder(schema)
+    assert builder.build(entities)["invoice"]["invoice_date"] == expected
+
+
+def test_date_score_penalizes_only_range_candidates() -> None:
+    single = {"text": "11-27-2000", "confidence": 0.95}
+    billing_range = {"text": "9/21/20-9/26/20", "confidence": 0.95}
+    assert InvoiceJSONBuilder._date_score(single) == pytest.approx(0.95)
+    assert InvoiceJSONBuilder._date_score(billing_range) == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize(
+    ("threshold", "expected_name", "expected_total"),
+    [
+        (0.0, "Low Name", "10.00"),
+        (0.45, None, None),
+        (0.40, "Low Name", None),
+    ],
+)
+def test_min_selection_confidence_filters_low_confidence_fields_and_keeps_matches(
+    threshold: float, expected_name: str | None, expected_total: str | None
+) -> None:
+    schema = InvoiceLabelSchema(
+        {"invoice.seller_name": "SELLER_NAME", "subtotal.total": "TOTAL"}
+    )
+    entities = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": 0,
+            "end": 1,
+            "label": "invoice.seller_name",
+            "text": "Low Name",
+            "bbox": [100, 100, 200, 110],
+            "confidence": 0.42,
+        },
+        {
+            "document_id": "doc",
+            "page": 0,
+            "start": 1,
+            "end": 2,
+            "label": "subtotal.total",
+            "text": "10.00",
+            "bbox": [100, 200, 160, 210],
+            "confidence": 0.39,
+        },
+    ]
+    builder = InvoiceJSONBuilder(schema, min_selection_confidence=threshold)
+    assert builder.build(entities) == {
+        "invoice": {"seller_name": expected_name},
+        "subtotal": {"total": expected_total},
+    }
+    matches = builder.matches(entities)
+    assert len(matches["invoice.seller_name"]) == 1
+    assert len(matches["subtotal.total"]) == 1
+
+
+def test_total_selector_confidence_floor_keeps_clusters_with_high_confidence_prefix() -> (
+    None
+):
+    candidates = [
+        {
+            "label": "subtotal.total",
+            "text": "$372.",
+            "page": 0,
+            "start": 0,
+            "end": 1,
+            "bbox": [100, 100, 140, 110],
+            "confidence": 0.99,
+        },
+        {
+            "label": "subtotal.total",
+            "text": "$372.84",
+            "page": 1,
+            "start": 0,
+            "end": 1,
+            "bbox": [100, 100, 150, 110],
+            "confidence": 0.35,
+        },
+    ]
+    assert TotalSelector(min_selection_confidence=0.45).select(candidates) == "$372.84"
+    assert TotalSelector(min_selection_confidence=0.45).select([candidates[1]]) is None
+
+
+@pytest.mark.parametrize("threshold", [-0.1, 1.1, math.nan, math.inf])
+def test_min_selection_confidence_rejects_invalid_thresholds(threshold: float) -> None:
+    with pytest.raises(ValueError, match="min_selection_confidence"):
+        TotalSelector(threshold)
+    with pytest.raises(ValueError, match="min_selection_confidence"):
+        InvoiceJSONBuilder(InvoiceLabelSchema({}), min_selection_confidence=threshold)
+    with pytest.raises(ValueError, match="min_selection_confidence"):
+        DocumentJSONInspector(
+            InvoiceLabelSchema({}), min_selection_confidence=threshold
+        )
+
+
+def test_prediction_contract_v3_documents_selection_rules_and_confidence_floor() -> (
+    None
+):
+    schema = InvoiceLabelSchema(
+        {
+            "invoice.seller_address": "SELLER_ADDRESS",
+            "invoice.invoice_date": "INVOICE_DATE",
+            "subtotal.total": "TOTAL",
+        }
+    )
+    words = pd.DataFrame(
+        [
+            ("doc", 0, 0, "400.00", "B-TOTAL", 0.40, [100, 100, 150, 110]),
+        ],
+        columns=pd.Index(
+            [
+                "document_id",
+                "page",
+                "word_index",
+                "text",
+                "predicted_label",
+                "confidence",
+                "bbox",
+            ]
+        ),
+    )
+    pages = [{"document_id": "doc", "page": 0, "reference_json": {}}]
+    payload, fields, metrics = DocumentJSONInspector(schema).inspect(
+        words, pages, epoch=1
+    )
+    contract = payload["prediction_contract"]
+    assert contract["version"] == 3
+    assert contract["min_selection_confidence"] == pytest.approx(0.45)
+    assert "remit" in contract["seller_address_selection"].lower()
+    assert "single date" in contract["invoice_date_selection"].lower()
+    assert "min_selection_confidence" in contract["total_selection"]
+    assert payload["documents"][0]["predicted_json"]["subtotal"]["total"] is None
+    assert fields.loc[fields.field.eq("subtotal.total"), "status"].iloc[0] == "absent"
+    assert metrics["exact_document_accuracy"] == 1.0
+
+    unfiltered, unfiltered_fields, _ = DocumentJSONInspector(
+        schema, min_selection_confidence=0.0
+    ).inspect(words, pages, epoch=1)
+    assert unfiltered["documents"][0]["predicted_json"]["subtotal"]["total"] == "400.00"
+    assert (
+        unfiltered_fields.loc[
+            unfiltered_fields.field.eq("subtotal.total"), "status"
+        ].iloc[0]
+        == "unexpected"
+    )

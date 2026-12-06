@@ -1,5 +1,6 @@
 """Merge and select predicted invoice totals."""
 
+import math
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -138,8 +139,26 @@ class _Candidate:
         return cls(span, amount, well_formed, prefix, rank)
 
 
+@dataclass(frozen=True)
 class TotalSelector:
-    """Select a complete amount from candidates for one document."""
+    """Select a complete amount from candidates for one document.
+
+    Attributes:
+        min_selection_confidence: Minimum maximum-candidate confidence required
+            for a cluster to be selected. Zero disables confidence filtering.
+    """
+
+    min_selection_confidence: float = 0.0
+
+    def __post_init__(self) -> None:
+        """Reject nonfinite or out-of-range selection thresholds."""
+        if (
+            not math.isfinite(self.min_selection_confidence)
+            or not 0 <= self.min_selection_confidence <= 1
+        ):
+            raise ValueError(
+                "min_selection_confidence must be finite and between zero and one"
+            )
 
     @staticmethod
     def _clusters(candidates: list[_Candidate]) -> list[list[_Candidate]]:
@@ -191,6 +210,15 @@ class TotalSelector:
         clusters = self._clusters(
             [_Candidate.parse(span, rank) for rank, span in enumerate(ordered)]
         )
+        if self.min_selection_confidence > 0:
+            clusters = [
+                cluster
+                for cluster in clusters
+                if max(member.span["confidence"] for member in cluster)
+                >= self.min_selection_confidence
+            ]
+            if not clusters:
+                return None
         threshold = max(0.55, max(span["confidence"] for span in amounts) - 0.20)
         eligible = []
         for cluster in clusters:

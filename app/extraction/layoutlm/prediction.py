@@ -203,6 +203,9 @@ class InvoiceJSONBuilder:
             client six and seller three. Zero disables grouping.
         address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
             zero disables name association.
+        grouped: Hide auxiliary amount fields used by grouped classifier heads.
+        min_selection_confidence: Minimum candidate confidence required for
+            field selection. Zero disables confidence filtering.
     """
 
     schema: InvoiceLabelSchema
@@ -210,11 +213,64 @@ class InvoiceJSONBuilder:
     address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
     grouped: bool = False
+    min_selection_confidence: float = 0.0
+
+    _REMITTANCE_CUE = re.compile(
+        r"\b(?:remit\s+to|send\s+payment|pay\s+to|lockbox)\b", re.IGNORECASE
+    )
+    _PO_BOX = re.compile(
+        r"\b(?:p[.,]?\s*[o0][.,]?\s*box|pobox|post\s+office\s+box)\b", re.IGNORECASE
+    )
+    _PO_BOX_CLAUSE = re.compile(
+        r"\b(?:p[.,]?\s*[o0i][.,]?\s*(?:box|br)|pobox|post\s+office\s+box)[.,]?[ \t]*[a-z0-9-]*",
+        re.IGNORECASE,
+    )
+    _CITY_PREFIX_ST = re.compile(
+        r"(?:(?:(?<=^)|(?<=[\n,]))[ \t]*st\.?[ \t]+|\bst\.[ \t]+)(?=[a-z]{2,})",
+        re.IGNORECASE,
+    )
+    _STATE_CODE_CT = re.compile(
+        r"(?i:,\s*ct\.?\b|\bct\.?\s+\d{5}(?:-\d{4})?\b)|(?<=[a-z])[ \t]+CT\b(?=[ \t]*(?:$|[\n,]))"
+    )
+    _STREET_SUFFIX = re.compile(
+        r"\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|"
+        r"ct|court|pl|place|pkwy|parkway|hwy|highway|cir|circle|ter|terrace|"
+        r"trl|trail|sq|square|broadway|pike|turnpike|tpke|aly|alley|fwy|freeway|"
+        r"rte|route|plaza|mall)\b",
+        re.IGNORECASE,
+    )
+    _NON_STREET_PREFIX = re.compile(
+        r"\b(?:suite|ste|apt|unit|floor|fl|bldg|rm|room|dept)\s*[#:]?\s*[a-z0-9-]+",
+        re.IGNORECASE,
+    )
+    _PHONE_PATTERN = re.compile(r"\b(?:\d{3}[-.\s])?\d{3}[-.\s]\d{4}\b")
+    _ZIP_PATTERN = re.compile(r"\b\d{5}(?:-\d{4})?\b")
+    _STREET_NUMBER_LINE = re.compile(
+        r"^\s*\d+[a-z]?\s+(?!box\b)[a-z]{2,}\b", re.IGNORECASE
+    )
+    _MONTH = (
+        r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+        r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    )
+    _DATE_PART = (
+        rf"(?:\d{{1,4}}[/.]\d{{1,2}}(?:[/.]\d{{1,4}})?|"
+        rf"\d{{1,4}}-\d{{1,2}}-\d{{1,4}}|"
+        rf"\d{{1,2}}-{_MONTH}-\d{{2,4}}|"
+        rf"{_MONTH}\.?\s+\d{{1,2}}(?:,?\s+\d{{2,4}})?|"
+        rf"\d{{1,2}}\s+{_MONTH}\.?(?:,?\s+\d{{2,4}})?)"
+    )
+    _DATE_RANGE = re.compile(
+        rf"(?:{_DATE_PART}\s*(?:[-–—]|\bto\b|\bthru\b|\bthrough\b)\s*{_DATE_PART}|"
+        rf"{_MONTH}\.?\s+\d{{1,2}}\s*(?:[-–—]|\bto\b|\bthru\b|\bthrough\b)\s*\d{{1,2}}(?:,?\s+\d{{2,4}})?|"
+        rf"\d\s*[-–—]\s*$)",
+        re.IGNORECASE,
+    )
 
     def __post_init__(self) -> None:
-        """Check the address gap before building any document output."""
+        """Check the address gaps and selection floor before building output."""
         AddressReconstructor(self.address_gap_ratio)
         AddressNameAssociator(self.address_name_gap_ratio)
+        TotalSelector(self.min_selection_confidence)
 
     def _candidates(
         self, entities: list[dict], context_words: list[dict] | None = None
@@ -239,9 +295,66 @@ class InvoiceJSONBuilder:
         """Hide auxiliary fields only for grouped training heads."""
         return public_schema(self.schema, grouped=self.grouped).field_to_entity
 
-    @staticmethod
-    def _address_score(address: dict, names: list[dict]) -> float:
-        """Give a small selection bonus to addresses aligned with their role name."""
+    @classmethod
+    def _has_street_line(cls, text: str) -> bool:
+        """Return whether the address contains a physical street line."""
+        cleaned = cls._PO_BOX_CLAUSE.sub(" ", text)
+        cleaned = cls._NON_STREET_PREFIX.sub(" ", cleaned)
+        cleaned = cls._STATE_CODE_CT.sub(" ", cleaned)
+        cleaned = cls._CITY_PREFIX_ST.sub(" ", cleaned)
+        cleaned = cls._PHONE_PATTERN.sub(" ", cleaned)
+        cleaned = cls._ZIP_PATTERN.sub(" ", cleaned)
+        if cls._STREET_SUFFIX.search(cleaned):
+            return True
+        return any(
+            cls._STREET_NUMBER_LINE.search(segment)
+            for segment in re.split(r"[\n,]", cleaned)
+        )
+
+    @classmethod
+    def _is_remittance_address(
+        cls, address: dict, context_words: list[dict] | None = None
+    ) -> bool:
+        """Identify lockbox, remittance, or P.O. Box-only seller addresses."""
+        text = address["text"]
+        if cls._REMITTANCE_CUE.search(text):
+            return True
+        if cls._PO_BOX.search(text) and not cls._has_street_line(text):
+            return True
+        if not context_words:
+            return False
+        box = address["bbox"]
+        height = AddressReconstructor._height([address]) or max(1.0, box[3] - box[1])
+        nearby: dict[tuple, dict] = {}
+        for word in context_words:
+            if word.get("page", address["page"]) != address["page"]:
+                continue
+            other = word["bbox"]
+            if (
+                other[3] > box[1] + 0.5 * height
+                or box[1] - other[3] > 3.5 * height
+                or min(box[2], other[2]) < max(box[0], other[0]) - 4 * height
+            ):
+                continue
+            key = (tuple(other), str(word.get("text", "")))
+            nearby.setdefault(key, word)
+        lines = AddressReconstructor.group_lines(nearby.values())
+        upper_text = "\n".join(
+            " ".join(str(word.get("text", "")) for word in line) for line in lines
+        )
+        return bool(cls._REMITTANCE_CUE.search(upper_text))
+
+    @classmethod
+    def _address_score(
+        cls,
+        address: dict,
+        names: list[dict],
+        context_words: list[dict] | None = None,
+        *,
+        penalize_remittance: bool = True,
+    ) -> float:
+        """Score an address by name alignment and seller remittance preference."""
+        score = address["confidence"]
         associator = AddressNameAssociator(gap_ratio=2.5)
         box = address["bbox"]
         for name in names:
@@ -256,8 +369,25 @@ class InvoiceJSONBuilder:
                 box[3], other[3]
             ) > max(box[1], other[1])
             if intersects or math.isfinite(associator._distance(name, address)):
-                return address["confidence"] + 0.05
-        return address["confidence"]
+                score += 0.05
+                break
+        if (
+            penalize_remittance
+            and address.get("label") == "invoice.seller_address"
+            and cls._is_remittance_address(address, context_words)
+        ):
+            score -= 0.10
+        return score
+
+    @classmethod
+    def _is_date_range(cls, text: str) -> bool:
+        """Identify billing-period date ranges and open-ended trailing hyphens."""
+        return bool(cls._DATE_RANGE.search(text.strip()))
+
+    @classmethod
+    def _date_score(cls, span: dict) -> float:
+        """Penalize date-range strings relative to standalone invoice dates."""
+        return span["confidence"] - (0.20 if cls._is_date_range(span["text"]) else 0.0)
 
     def build(
         self, entities: list[dict], context_words: list[dict] | None = None
@@ -266,12 +396,16 @@ class InvoiceJSONBuilder:
 
         Args:
             entities: Spans for one document, with canonical field-path labels.
-            context_words: OCR words used to stop address joins at contact lines.
+            context_words: OCR words used to stop address joins at contact lines
+                and detect remittance headers above seller addresses.
 
         Returns:
-            Nested invoice JSON. Fields without candidates contain None. Tied
-            candidates use the first occurrence in page reading order. Totals
-            use amount clusters. Addresses can use nearby names of the same role.
+            Nested invoice JSON. Fields without candidates above
+            min_selection_confidence contain None. Tied candidates use the first
+            occurrence in page reading order. Totals use amount clusters.
+            Addresses can use nearby names of the same role and prefer street
+            addresses over seller remittance blocks. Invoice dates prefer single
+            dates over billing ranges.
         """
         result = {}
         ordered = self._candidates(entities, context_words)
@@ -280,24 +414,52 @@ class InvoiceJSONBuilder:
             candidates = [span for span in ordered if span["label"] == field]
             value = None
             if field == "subtotal.total":
-                value = TotalSelector().select(candidates)
-            elif (
-                candidates
-                and self.join_address_fragments
-                and field.endswith("_address")
-            ):
-                value = "\n".join(dict.fromkeys(span["text"] for span in candidates))
-            elif len(candidates) > 1 and field in {
-                "invoice.client_address",
-                "invoice.seller_address",
-            }:
-                role = field.replace("_address", "_name")
-                names = [span for span in ordered if span["label"] == role]
-                value = max(
-                    candidates, key=lambda span: self._address_score(span, names)
-                )["text"]
-            elif candidates:
-                value = max(candidates, key=lambda span: span["confidence"])["text"]
+                value = TotalSelector(self.min_selection_confidence).select(candidates)
+            else:
+                if self.min_selection_confidence > 0:
+                    candidates = [
+                        span
+                        for span in candidates
+                        if span["confidence"] >= self.min_selection_confidence
+                    ]
+                if (
+                    candidates
+                    and self.join_address_fragments
+                    and field.endswith("_address")
+                ):
+                    value = "\n".join(
+                        dict.fromkeys(span["text"] for span in candidates)
+                    )
+                elif len(candidates) > 1 and field in {
+                    "invoice.client_address",
+                    "invoice.seller_address",
+                }:
+                    role = field.replace("_address", "_name")
+                    names = [span for span in ordered if span["label"] == role]
+                    penalize_remittance = field == "invoice.seller_address" and any(
+                        self._has_street_line(span["text"])
+                        and not self._is_remittance_address(span, context_words)
+                        for span in candidates
+                    )
+                    value = max(
+                        candidates,
+                        key=lambda span: self._address_score(
+                            span,
+                            names,
+                            context_words,
+                            penalize_remittance=penalize_remittance,
+                        ),
+                    )["text"]
+                elif (
+                    len(candidates) > 1
+                    and field == "invoice.invoice_date"
+                    and any(
+                        not self._is_date_range(span["text"]) for span in candidates
+                    )
+                ):
+                    value = max(candidates, key=self._date_score)["text"]
+                elif candidates:
+                    value = max(candidates, key=lambda span: span["confidence"])["text"]
             result.setdefault(group, {})[key] = value
         return result
 

@@ -4,8 +4,12 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
-from transformers import get_linear_schedule_with_warmup
+from transformers import (
+    get_cosine_schedule_with_warmup,
+    get_linear_schedule_with_warmup,
+)
 
+from app.aggregates.layoutlm.params import LayoutLMScheduler
 from app.extraction.enums import IGNORE_INDEX
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
@@ -34,6 +38,14 @@ class LayoutLMTraining:
         artifacts: Storage for history and best.pt.
         inspector: Optional investigator for validation error reports.
         debugger: Optional training hooks and word attribution.
+        start_epoch: Initial completed epoch for continued training.
+        evaluate_initial: Evaluate the initial weights before epoch start_epoch + 1.
+        early_stopping_patience: Epochs without higher validation entity F1
+            before stopping. Zero disables early stopping.
+        classifier_lr_multiplier: Multiplier applied to classifier parameter
+            learning rates relative to backbone parameters.
+        background_weight: Cross-entropy loss weight for the background O label.
+        lr_scheduler: Learning rate decay schedule after linear warmup.
     """
 
     model: LayoutLMFieldExtractor
@@ -48,12 +60,14 @@ class LayoutLMTraining:
     debugger: LayoutLMModelDebugger | None = None
     start_epoch: int = 0
     evaluate_initial: bool = False
-    early_stopping_patience: int = 0
-    classifier_lr_multiplier: float = 5.0
-    background_weight: float = 0.35
+    early_stopping_patience: int = 3
+    classifier_lr_multiplier: float = 2.5
+    background_weight: float = 0.60
+    lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
 
     def __post_init__(self) -> None:
         """Validate classifier learning rate and background loss weight."""
+        self.lr_scheduler = LayoutLMScheduler(self.lr_scheduler)
         if not self.classifier_lr_multiplier > 0:
             raise ValueError("classifier_lr_multiplier must be positive")
         if not 0 < self.background_weight <= 1:
@@ -62,7 +76,7 @@ class LayoutLMTraining:
             )
 
     def train(self, dataloaders: dict[str, DataLoader]) -> TrainingResult:
-        """Train LayoutLM with AdamW and linear warmup/decay.
+        """Train LayoutLM with AdamW and warmup followed by decay.
 
         Separates parameters by dimensionality to exclude biases and normalization
         weights from decay. The trainer saves improved weights through its callback.
@@ -95,7 +109,12 @@ class LayoutLMTraining:
         )
         total_steps = self.epochs * len(dataloaders["train"])
         warmup_steps = int(self.warmup_ratio * total_steps)
-        scheduler = get_linear_schedule_with_warmup(
+        schedule = (
+            get_cosine_schedule_with_warmup
+            if self.lr_scheduler == LayoutLMScheduler.COSINE
+            else get_linear_schedule_with_warmup
+        )
+        scheduler = schedule(
             optimizer,
             num_warmup_steps=warmup_steps,
             num_training_steps=total_steps,

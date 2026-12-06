@@ -221,13 +221,18 @@ class LayoutLMTrainingPipeline(ModelPipeline):
     def model(self):
         """Initialize training weights only when the training task needs them."""
         if self.initial_loader is not None:
-            return self.initial_loader.load(self.initial_checkpoint)[0]
+            model = self.initial_loader.load(self.initial_checkpoint)[0]
+            model.dropout.p = self.params.classifier_dropout
+            model.bbox_jitter = self.params.bbox_jitter
+            return model
         return LayoutLMFieldExtractor(
             model_name=self.params.model_name,
             num_labels=self.schema.num_labels,
             id2label=self.schema.id2label,
             label2id=self.schema.label2id,
             classifier_mode=self.classifier_mode,
+            classifier_dropout=self.params.classifier_dropout,
+            bbox_jitter=self.params.bbox_jitter,
         ).to(self.device)
 
     @cached_property
@@ -289,6 +294,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             early_stopping_patience=self.params.early_stopping_patience,
             classifier_lr_multiplier=self.params.classifier_lr_multiplier,
             background_weight=self.params.background_weight,
+            lr_scheduler=self.params.lr_scheduler,
             inspector=inspector,
             debugger=LayoutLMModelDebugger(
                 self.model,

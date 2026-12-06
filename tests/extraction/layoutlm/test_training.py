@@ -12,11 +12,15 @@ from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.data import DataLoader, Dataset
 from transformers import LayoutLMv3Config
 
+from app.aggregates.layoutlm.params import LayoutLMScheduler
 from app.extraction.batches import token_loss
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.metrics import EpochMetrics
+from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.training import OCRInvoiceTraining
 from app.extraction.schema import InvoiceLabelSchema
+from app.pipelines.layoutlm import training as training_module
+from app.pipelines.layoutlm.training import LayoutLMTraining
 
 
 class TinyPageDataset(Dataset):
@@ -426,3 +430,101 @@ def test_token_loss_sums_head_means_without_diluting_gradients():
     torch.testing.assert_close(first_grad[0], full_grad[0])
     assert torch.count_nonzero(full_grad[1]) > 0
     assert torch.count_nonzero(full_grad[2]) == 0
+
+
+@pytest.mark.parametrize(
+    "lr_scheduler", [LayoutLMScheduler.COSINE, LayoutLMScheduler.LINEAR]
+)
+@pytest.mark.parametrize("background_weight", [0.6, 1.0])
+def test_layoutlm_training_configures_scheduler_and_loss_weights(
+    tmp_path,
+    monkeypatch,
+    layout_backbone,
+    lr_scheduler,
+    background_weight,
+):
+    schema = InvoiceLabelSchema({"invoice.seller_name": "SELLER_NAME"})
+    model = LayoutLMFieldExtractor(
+        model_name="local-tiny",
+        num_labels=schema.num_labels,
+        id2label=schema.id2label,
+        label2id=schema.label2id,
+    )
+    artifacts = LayoutLMArtifacts(
+        tmp_path / "reports", checkpoint_path=tmp_path / "weights" / "best.pt"
+    )
+    dataset = TinyPageDataset()
+    loader = DataLoader(dataset, batch_size=1)
+    captured = []
+    real_trainer = training_module.OCRInvoiceTraining
+
+    def capture_trainer(*args, **kwargs):
+        instance = real_trainer(*args, **kwargs)
+        captured.append(instance)
+        return instance
+
+    monkeypatch.setattr(training_module, "OCRInvoiceTraining", capture_trainer)
+    monkeypatch.setattr(training_module.TrainingRun, "run", lambda self: "run-result")
+
+    result = LayoutLMTraining(
+        model=model,
+        schema=schema,
+        device=torch.device("cpu"),
+        epochs=2,
+        learning_rate=1e-4,
+        weight_decay=0.02,
+        warmup_ratio=0.25,
+        artifacts=artifacts,
+        classifier_lr_multiplier=2.5,
+        background_weight=background_weight,
+        lr_scheduler=lr_scheduler,
+    ).train({"train": loader, "val": loader})
+
+    assert result == "run-result"
+    trainer = captured[0]
+    assert trainer.early_stopping_patience == 3
+    if background_weight == 1.0:
+        assert trainer.criterion.weight is None
+    else:
+        torch.testing.assert_close(
+            trainer.criterion.weight, torch.tensor([background_weight, 1.0, 1.0])
+        )
+    expected_midpoint = 0.75 if lr_scheduler == LayoutLMScheduler.COSINE else 2 / 3
+    assert trainer.scheduler.lr_lambdas[0](2) == pytest.approx(expected_midpoint)
+    lrs = {group["initial_lr"] for group in trainer.optimizer.param_groups}
+    assert lrs == {1e-4, 2.5e-4}
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"classifier_lr_multiplier": 0.0}, "classifier_lr_multiplier"),
+        ({"background_weight": 0.0}, "background_weight"),
+        ({"background_weight": 1.1}, "background_weight"),
+    ],
+)
+def test_layoutlm_training_rejects_invalid_optimization_weights(
+    tmp_path, layout_backbone, kwargs, match
+):
+    schema = InvoiceLabelSchema({"invoice.seller_name": "SELLER_NAME"})
+    model = LayoutLMFieldExtractor(
+        model_name="local-tiny",
+        num_labels=schema.num_labels,
+        id2label=schema.id2label,
+        label2id=schema.label2id,
+    )
+    artifacts = LayoutLMArtifacts(
+        tmp_path / "reports", checkpoint_path=tmp_path / "weights" / "best.pt"
+    )
+    with pytest.raises(ValueError, match=match):
+        LayoutLMTraining(
+            model=model,
+            schema=schema,
+            device=torch.device("cpu"),
+            epochs=1,
+            learning_rate=1e-4,
+            weight_decay=0.02,
+            warmup_ratio=0.1,
+            artifacts=artifacts,
+            **kwargs,
+        )

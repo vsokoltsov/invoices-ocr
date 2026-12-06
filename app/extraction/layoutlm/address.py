@@ -2,6 +2,7 @@
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from statistics import median
 
@@ -153,6 +154,17 @@ class AddressReconstructor:
         )
 
     @staticmethod
+    def group_lines(words: Iterable[dict]) -> list[list[dict]]:
+        """Group words into visual lines and sort each line left to right."""
+        lines: list[list[dict]] = []
+        for word in sorted(words, key=lambda w: (w["bbox"][1], w["bbox"][0])):
+            if lines and AddressReconstructor._same_line(lines[-1][0], word):
+                lines[-1].append(word)
+            else:
+                lines.append([word])
+        return [sorted(line, key=lambda w: w["bbox"][0]) for line in lines]
+
+    @staticmethod
     def _assemble(fragments: list[dict]) -> dict:
         """Build text in geometric reading order and retain unique source words."""
         if len(fragments) == 1:
@@ -165,23 +177,9 @@ class AddressReconstructor:
                 )
                 key = (identity, tuple(word["bbox"]))
                 words.setdefault(key, word)
-        lines: list[list[dict]] = []
-        for word in sorted(words.values(), key=lambda w: (w["bbox"][1], w["bbox"][0])):
-            box = word["bbox"]
-            if lines:
-                previous = lines[-1][0]["bbox"]
-                overlap = min(box[3], previous[3]) - max(box[1], previous[1])
-                if overlap >= 0.5 * min(box[3] - box[1], previous[3] - previous[1]):
-                    lines[-1].append(word)
-                    continue
-            lines.append([word])
-        text = "\n".join(
-            " ".join(w["text"] for w in sorted(line, key=lambda w: w["bbox"][0]))
-            for line in lines
-        )
-        ordered_words = [
-            word for line in lines for word in sorted(line, key=lambda w: w["bbox"][0])
-        ]
+        lines = AddressReconstructor.group_lines(words.values())
+        text = "\n".join(" ".join(w["text"] for w in line) for line in lines)
+        ordered_words = [word for line in lines for word in line]
         weights = [
             max(1, word.get("end", 1) - word.get("start", 0)) for word in ordered_words
         ]

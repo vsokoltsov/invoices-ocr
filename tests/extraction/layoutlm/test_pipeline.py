@@ -374,6 +374,8 @@ def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
         initial_checkpoint=str(source.checkpoint_path),
         num_epoch=5,
         early_stopping_patience=1,
+        classifier_dropout=0.35,
+        bbox_jitter=12,
     )
     pipeline = LayoutLMTrainingPipeline(params)
     fetch = Mock(
@@ -388,6 +390,8 @@ def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
 
     monkeypatch.setattr(OCRInvoiceTraining, "eval_one_epoch", fixed_score)
     assert pipeline.model.independent_fields is independent
+    assert pipeline.model.dropout.p == 0.35
+    assert pipeline.model.bbox_jitter == 12
     for key, value in initial.state_dict().items():
         torch.testing.assert_close(pipeline.model.state_dict()[key], value)
     assert pipeline.schema.field_to_entity == schema.field_to_entity

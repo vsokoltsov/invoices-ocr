@@ -5,10 +5,19 @@ from app.extraction.layoutlm.head_layout import ClassifierMode
 
 
 class LayoutLMDevice(StrEnum):
+    """Select the training device."""
+
     AUTO = "auto"
     CPU = "cpu"
     CUDA = "cuda"
     MPS = "mps"
+
+
+class LayoutLMScheduler(StrEnum):
+    """Select the learning rate decay schedule."""
+
+    COSINE = "cosine"
+    LINEAR = "linear"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,10 +47,13 @@ class LayoutLMTrainingParams:
     debug_max_samples: int = 4
     captum_steps: int = 0
     initial_checkpoint: str = ""
-    early_stopping_patience: int = 0
+    early_stopping_patience: int = 3
     classifier_mode: ClassifierMode = ClassifierMode.GROUPED
-    classifier_lr_multiplier: float = 5.0
-    background_weight: float = 0.35
+    classifier_lr_multiplier: float = 2.5
+    background_weight: float = 0.60
+    classifier_dropout: float = 0.20
+    bbox_jitter: int = 8
+    lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
     window_stride: int = 128
     use_official_split: bool = True
 
@@ -72,6 +84,13 @@ class LayoutLMTrainingParams:
             )
         if self.window_stride < 0:
             raise ValueError("window_stride must be at least zero")
+        if not 0 <= self.classifier_dropout < 1:
+            raise ValueError(
+                "classifier_dropout must be at least zero and less than one"
+            )
+        if self.bbox_jitter < 0:
+            raise ValueError("bbox_jitter must be at least zero")
+        object.__setattr__(self, "lr_scheduler", LayoutLMScheduler(self.lr_scheduler))
         object.__setattr__(self, "document_ids", selected)
         object.__setattr__(
             self, "classifier_mode", ClassifierMode(self.classifier_mode)

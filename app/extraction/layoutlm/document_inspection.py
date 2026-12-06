@@ -15,6 +15,7 @@ from app.extraction.layoutlm.occurrence import (
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
 from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.layoutlm.supervision import public_schema
+from app.extraction.layoutlm.total import TotalSelector
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -29,12 +30,19 @@ class DocumentJSONInspector:
             client six and seller three. Zero disables grouping.
         address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
             zero disables name association.
+        min_selection_confidence: Minimum candidate confidence required for
+            document field selection. Zero disables confidence filtering.
     """
 
     schema: InvoiceLabelSchema
     join_address_fragments: bool = False
     address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
+    min_selection_confidence: float = 0.45
+
+    def __post_init__(self) -> None:
+        """Validate the configured selection confidence threshold."""
+        TotalSelector(self.min_selection_confidence)
 
     @staticmethod
     def _whitespace(value):
@@ -103,6 +111,7 @@ class DocumentJSONInspector:
             self.address_gap_ratio,
             name_gap,
             grouped=grouped,
+            min_selection_confidence=self.min_selection_confidence,
         )
         evaluator = FieldOccurrenceEvaluator()
         candidates = [
@@ -229,16 +238,36 @@ class DocumentJSONInspector:
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 2,
+                "version": 3,
                 "reading_order": "xy-cut-v2",
-                "selection": "highest mean word confidence; reading order breaks ties",
+                "min_selection_confidence": self.min_selection_confidence,
+                "selection": (
+                    "Require candidate confidence at least min_selection_confidence; "
+                    "highest mean word confidence wins with reading order breaking "
+                    "ties; aligned role names add 0.05; seller remittance/P.O. Box-only "
+                    "candidates lose 0.10 when a street candidate exists; date ranges "
+                    "lose 0.20 when a single-date candidate exists."
+                ),
+                "seller_address_selection": (
+                    "When multiple invoice.seller_address candidates exist and at "
+                    "least one has a street line without remittance cues, subtract "
+                    "0.10 from candidates whose text or immediate upper OCR context "
+                    "contains remit to, send payment, pay to, or lockbox, or whose "
+                    "text is P.O. Box-only without a street line."
+                ),
+                "invoice_date_selection": (
+                    "When multiple invoice.invoice_date candidates exist and at least "
+                    "one is a single date, subtract 0.20 from candidates matching a "
+                    "date range or a trailing hyphen."
+                ),
                 "total_selection": (
                     "Join nearby currency and amount spans on the same line. Skip "
                     "candidates without digits. Group equal amounts and attach truncated "
-                    "amounts by prefix. Score Gross and Grand Total cues as positive, "
-                    "and Net, Subtotal, Remittance, Balance Due, and Aged cues as "
-                    "negative. Treat plain Amount as neutral. Keep candidates with "
-                    "confidence at least "
+                    "amounts by prefix. Reject clusters whose maximum candidate "
+                    "confidence is below min_selection_confidence. Score Gross and "
+                    "Grand Total cues as positive, and Net, Subtotal, Remittance, "
+                    "Balance Due, and Aged cues as negative. Treat plain Amount as "
+                    "neutral. Keep candidates with confidence at least "
                     "max(0.55, best amount confidence minus 0.20), or candidates that "
                     "repeat across pages. Rank clusters by mean confidence, repeat "
                     "support, nearby OCR total wording, page, and lower-page position. "
