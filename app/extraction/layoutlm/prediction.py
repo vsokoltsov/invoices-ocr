@@ -2,11 +2,13 @@
 
 import json
 import math
+import re
 from dataclasses import dataclass
 
 import pandas as pd
 
 from app.extraction.layoutlm.address import AddressNameAssociator, AddressReconstructor
+from app.extraction.layoutlm.supervision import public_schema
 from app.extraction.layoutlm.total import TotalCandidateMerger, TotalSelector
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -20,6 +22,11 @@ class LayoutLMSpanDecoder:
     """
 
     schema: InvoiceLabelSchema
+
+    _TOTAL_CONTEXT = re.compile(
+        r"\b(gross|grand|total|net|subtotal|remittance|balance|due|aged|amount)\b",
+        re.IGNORECASE,
+    )
 
     def decode(self, words: pd.DataFrame) -> list[dict]:
         """Return spans in document, page, and OCR reading order.
@@ -36,16 +43,47 @@ class LayoutLMSpanDecoder:
         Returns:
             Field spans with page word offsets, boxes, text, and confidence.
         """
+        if words.empty:
+            return []
         head_column = "head" if "head" in words else "field"
+        inference_columns = [
+            "document_id",
+            "page",
+            "word_index",
+            "text",
+            "bbox",
+            "predicted_label",
+            "confidence",
+        ]
+        if head_column in words:
+            inference_columns.append(head_column)
+        words = words.loc[:, inference_columns]
+        cue_words = {}
+        if not words.empty:
+            cue_columns = [
+                "document_id",
+                "page",
+                "word_index",
+                "text",
+                "bbox",
+                "confidence",
+            ]
+            cues = words.loc[:, cue_columns]
+            cues = cues.sort_values("confidence", ascending=False, kind="stable")
+            cues = cues.drop_duplicates(["document_id", "page", "word_index"])
+            for record in cues.to_dict("records"):
+                if self._TOTAL_CONTEXT.search(str(record["text"])):
+                    key = (record["document_id"], record["page"])
+                    cue_words.setdefault(key, []).append(record)
         if head_column in words:
             return [
                 span
                 for _, group in words.groupby(head_column, sort=False)
-                for span in self._decode(group)
+                for span in self._decode(group, cue_words)
             ]
-        return self._decode(words)
+        return self._decode(words, cue_words)
 
-    def _decode(self, words: pd.DataFrame) -> list[dict]:
+    def _decode(self, words: pd.DataFrame, cue_words: dict) -> list[dict]:
         """Decode one head without removing predictions from another head."""
         if words.empty:
             return []
@@ -108,7 +146,50 @@ class LayoutLMSpanDecoder:
             span["text"] = " ".join(span.pop("words"))
             scores = span.pop("scores")
             span["confidence"] = sum(scores) / len(scores)
+            if span["label"] == "subtotal.total":
+                self._add_total_context(span, cue_words)
         return spans
+
+    @classmethod
+    def _add_total_context(cls, span: dict, cue_words: dict) -> None:
+        """Score nearby OCR cues, with net and balance clues lowering the score."""
+        box = span["bbox"]
+        height = max(1, box[3] - box[1])
+        source_indexes = {word["word_index"] for word in span["source_words"]}
+        nearby = []
+        page_words = cue_words.get((span["document_id"], span["page"]), ())
+        for word in page_words:
+            if word["word_index"] in source_indexes:
+                continue
+            other = (
+                json.loads(word["bbox"])
+                if isinstance(word["bbox"], str)
+                else word["bbox"]
+            )
+            overlap = min(box[3], other[3]) - max(box[1], other[1])
+            horizontal_gap = max(0, box[0] - other[2], other[0] - box[2])
+            vertical_gap = max(0, box[1] - other[3], other[1] - box[3])
+            left = other[2] <= box[0] and overlap >= -height * 0.5
+            above = other[3] <= box[1] and horizontal_gap <= height * 2
+            if left and horizontal_gap <= height * 4:
+                nearby.append((horizontal_gap / height, word))
+            elif above and vertical_gap <= height * 3:
+                nearby.append((1 + vertical_gap / height, word))
+        nearest = sorted(nearby, key=lambda item: (item[0], item[1]["word_index"]))[:4]
+        texts = [str(word["text"]) for _, word in nearest]
+        words_text = " ".join(texts).lower()
+        if re.search(r"\b(net|subtotal|remittance|aged)\b", words_text) or (
+            "balance" in words_text and "due" in words_text
+        ):
+            score = -1.0
+        elif re.search(r"\b(gross|grand)\b", words_text) or re.search(
+            r"\btotal\b", words_text
+        ):
+            score = 1.0
+        else:
+            score = 0.0
+        span["total_context"] = texts
+        span["context_score"] = score / (1 + nearest[0][0]) if nearest else 0.0
 
 
 @dataclass
@@ -128,6 +209,7 @@ class InvoiceJSONBuilder:
     join_address_fragments: bool = False
     address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
+    grouped: bool = False
 
     def __post_init__(self) -> None:
         """Check the address gap before building any document output."""
@@ -148,6 +230,10 @@ class InvoiceJSONBuilder:
         )
         merged = TotalCandidateMerger().merge(associated)
         return sorted(merged, key=lambda span: (span["page"], span["start"]))
+
+    def _public_fields(self) -> dict[str, str]:
+        """Hide auxiliary fields only for grouped training heads."""
+        return public_schema(self.schema, grouped=self.grouped).field_to_entity
 
     @staticmethod
     def _address_score(address: dict, names: list[dict]) -> float:
@@ -181,7 +267,7 @@ class InvoiceJSONBuilder:
         """
         result = {}
         ordered = self._candidates(entities)
-        for field in self.schema.field_to_entity:
+        for field in self._public_fields():
             group, key = field.split(".", 1)
             candidates = [span for span in ordered if span["label"] == field]
             value = None
@@ -246,5 +332,5 @@ class InvoiceJSONBuilder:
                 for span in ordered
                 if span["label"] == field
             ]
-            for field in self.schema.field_to_entity
+            for field in self._public_fields()
         }

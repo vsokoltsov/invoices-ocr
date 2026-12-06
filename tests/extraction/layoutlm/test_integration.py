@@ -9,12 +9,17 @@ from torch.utils.data import DataLoader
 from transformers import AutoModel
 
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
-from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
+from app.extraction.layoutlm.checkpoint import (
+    LayoutLMCheckpoint,
+    LayoutLMCheckpointLoader,
+)
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.metrics import EpochMetrics
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
+from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.layoutlm.training import OCRInvoiceTraining
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -84,3 +89,33 @@ def test_pdf_annotations_to_training_and_reload(
     }
     with torch.inference_mode():
         torch.testing.assert_close(model(**inputs), restored(**inputs))
+
+
+def test_grouped_checkpoint_restores_auxiliary_schema(tmp_path, layout_backbone):
+    schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+    model = LayoutLMFieldExtractor(
+        "local-tiny",
+        schema.num_labels,
+        schema.id2label,
+        schema.label2id,
+        encoder=layout_backbone,
+        classifier_mode=ClassifierMode.GROUPED,
+    )
+    artifacts = LayoutLMArtifacts(tmp_path / "grouped")
+    artifacts.prepare()
+    LayoutLMCheckpoint(
+        artifacts,
+        layout_backbone.config,
+        schema,
+        list(schema.field_to_entity),
+        8,
+        classifier_mode=ClassifierMode.GROUPED,
+    ).save(model.state_dict(), epoch=1, score=0.5)
+
+    restored, restored_schema, checkpoint = LayoutLMCheckpointLoader(
+        artifacts, torch.device("cpu")
+    ).load()
+
+    assert restored_schema.labels == schema.labels
+    assert checkpoint["head_groups"][-1] == ["TOTAL", "AMOUNT_NET", "AMOUNT_DUE"]
+    assert restored.layout.groups == model.layout.groups

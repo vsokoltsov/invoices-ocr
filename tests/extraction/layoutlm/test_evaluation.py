@@ -14,10 +14,49 @@ from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
 from app.extraction.layoutlm.publisher import ClearMLPublisher
+from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.metrics import WindowMetrics
 from app.extraction.results import TrainingResult
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.layoutlm.evaluate import EvaluateTraining
+
+
+def test_auxiliary_predictions_map_to_o_in_public_word_and_entity_metrics():
+    schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+    evaluator = LayoutLMEvaluation(
+        model=torch.nn.Identity(),
+        metrics=WindowMetrics(schema.id2label),
+        schema=schema,
+        device=torch.device("cpu"),
+        criterion=torch.nn.CrossEntropyLoss(),
+    )
+    evaluator._pages = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "head_groups": [["TOTAL", "AMOUNT_NET", "AMOUNT_DUE"]],
+            "words": ["20.00", "75.00"],
+            "boxes": [[0, 0, 100, 100], [100, 0, 200, 100]],
+        }
+    ]
+    labels = torch.tensor(
+        [[[schema.label2id["B-AMOUNT_NET"], schema.label2id["B-TOTAL"]]]]
+    )
+    logits = torch.full((1, 1, 2, schema.num_labels), -5.0)
+    logits[0, 0, 0, schema.label2id["B-AMOUNT_NET"]] = 5.0
+    logits[0, 0, 1, schema.label2id["B-TOTAL"]] = 5.0
+    evaluator.update(
+        {"page_index": torch.tensor([0]), "word_ids": torch.tensor([[0, 1]])},
+        logits,
+        labels,
+        torch.tensor(1.0),
+    )
+
+    result = evaluator.metrics.compute()
+
+    assert result.word_metrics.bio_word_accuracy == 1.0
+    assert result.entity_f1 == 1.0
+    assert evaluator._words[0]["predicted_label"] == "O"
 
 
 def test_test_step_loads_saved_weights_without_live_trainer(

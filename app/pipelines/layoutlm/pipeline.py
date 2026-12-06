@@ -18,6 +18,7 @@ from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
 from app.extraction.layoutlm.publisher import ClearMLPublisher
+from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.components import ModelPipeline
 from app.pipelines.device import DeviceSelector
@@ -151,10 +152,13 @@ class LayoutLMTrainingPipeline(ModelPipeline):
     @cached_property
     def schema(self):
         """Return the configured invoice BIO label mapping."""
+        if self.initial_checkpoint is not None:
+            return LayoutLMCheckpointLoader.schema(self.initial_checkpoint)
+        schema = InvoiceLabelSchema()
         return (
-            InvoiceLabelSchema()
-            if self.initial_checkpoint is None
-            else LayoutLMCheckpointLoader.schema(self.initial_checkpoint)
+            grouped_training_schema(schema)
+            if self.classifier_mode == ClassifierMode.GROUPED
+            else schema
         )
 
     @cached_property

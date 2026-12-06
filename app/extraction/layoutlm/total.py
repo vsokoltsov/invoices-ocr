@@ -43,11 +43,12 @@ class TotalCandidateMerger:
     @staticmethod
     def _combine(left: dict, right: dict) -> dict:
         """Combine a pair in geometric reading order."""
+        amount = right if TotalCandidateMerger.is_currency(left["text"]) else left
         if left["bbox"][0] > right["bbox"][0]:
             left, right = right, left
         a, b = left["bbox"], right["bbox"]
         span = {
-            **left,
+            **amount,
             "text": f"{left['text']} {right['text']}",
             "bbox": [
                 min(a[0], b[0]),
@@ -66,6 +67,14 @@ class TotalCandidateMerger:
                     key = (word.get("word_index", word["text"]), tuple(word["bbox"]))
                     words.setdefault(key, word)
             span["source_words"] = list(words.values())
+        contextual = max(
+            (member for member in (left, right) if "context_score" in member),
+            key=lambda member: abs(member["context_score"]),
+            default=None,
+        )
+        if contextual is not None:
+            span["context_score"] = contextual["context_score"]
+            span["total_context"] = contextual.get("total_context", [])
         return span
 
     def merge(self, entities: list[dict]) -> list[dict]:
@@ -171,25 +180,18 @@ class TotalSelector:
         return list(clusters.values())
 
     def select(self, candidates: list[dict]) -> str | None:
-        """Use the latest eligible page and prefer complete text within its winner."""
+        """Rank amount clusters by confidence, agreement, context, and location."""
         amounts = [
             span for span in candidates if TotalCandidateMerger.has_digits(span["text"])
         ]
         if not amounts:
-            others = [
-                span
-                for span in candidates
-                if not TotalCandidateMerger.is_currency(span["text"])
-            ]
-            winner = max(others, key=lambda span: span["confidence"], default=None)
-            return winner["text"] if winner is not None else None
+            return None
 
         ordered = sorted(amounts, key=lambda span: (span["page"], span["start"]))
         clusters = self._clusters(
             [_Candidate.parse(span, rank) for rank, span in enumerate(ordered)]
         )
         threshold = max(0.55, max(span["confidence"] for span in amounts) - 0.20)
-        page_ranks = []
         eligible = []
         for cluster in clusters:
             pages: dict[int, list[dict]] = {}
@@ -197,12 +199,10 @@ class TotalSelector:
                 pages.setdefault(member.span["page"], []).append(member.span)
             for page, spans in pages.items():
                 confidence = max(span["confidence"] for span in spans)
-                first_start = min(span["start"] for span in spans)
-                choice = ((page, confidence, -first_start), cluster)
-                page_ranks.append(choice)
                 if confidence >= threshold or len(pages) >= 2:
-                    eligible.append(choice)
-        _, cluster = max(eligible or page_ranks, key=lambda choice: choice[0])
+                    eligible.append(cluster)
+                    break
+        cluster = max(eligible or clusters, key=self._cluster_score)
         winner = max(
             cluster,
             key=lambda member: (
@@ -212,3 +212,26 @@ class TotalSelector:
             ),
         )
         return winner.span["text"]
+
+    @staticmethod
+    def _cluster_score(cluster: list[_Candidate]) -> tuple[float, int, int, float]:
+        """Give agreement, nearby total wording, and lower-page position soft weight."""
+        members = [candidate.span for candidate in cluster]
+        confidence = sum(span["confidence"] for span in members) / len(members)
+        consensus = min(0.12, 0.04 * (len(members) - 1))
+        context = sum(span.get("context_score", 0.0) for span in members) / len(members)
+        last_page = max(span["page"] for span in members)
+        page_count = max(1, last_page + 1)
+        lower_position = max(
+            min(1.0, max(0.0, span["bbox"][1] / 1000)) for span in members
+        )
+        return (
+            confidence
+            + consensus
+            + 0.12 * context
+            + 0.03 * (last_page / page_count)
+            + 0.02 * lower_position,
+            len({span["page"] for span in members}),
+            last_page,
+            -float(min(span["start"] for span in members)),
+        )

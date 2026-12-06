@@ -14,6 +14,7 @@ from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpoint
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.publisher import ClearMLPublisher
+from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS
 from app.extraction.layoutlm.training import OCRInvoiceTraining
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.layoutlm import pipeline as pipeline_module
@@ -414,3 +415,18 @@ def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
         ).prepare_run()
     with pytest.raises(ValueError, match="max-length-tokens"):
         _ = LayoutLMTrainingPipeline(replace(params, max_length_tokens=16)).schema
+
+
+def test_fresh_grouped_schema_adds_only_auxiliary_amount_classes(pipeline_params):
+    pipeline = LayoutLMTrainingPipeline(pipeline_params)
+
+    assert {
+        field: pipeline.schema.field_to_entity[field]
+        for field in AUXILIARY_AMOUNT_FIELDS
+    } == AUXILIARY_AMOUNT_FIELDS
+    assert (
+        pipeline.schema.label2id["B-AMOUNT_NET"] != pipeline.schema.label2id["B-TOTAL"]
+    )
+    assert (
+        pipeline.schema.label2id["B-AMOUNT_DUE"] != pipeline.schema.label2id["B-TOTAL"]
+    )

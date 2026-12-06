@@ -12,12 +12,14 @@ from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpoint
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.metrics import (
     EpochMetrics,
     EpochMetricsResult,
     ValidationMetricsResult,
 )
+from app.extraction.layoutlm.supervision import public_label_lookup
 from app.extraction.metrics import WindowMetrics
 from app.extraction.protocols import ValidationResult
 from app.extraction.schema import InvoiceLabelSchema
@@ -117,7 +119,12 @@ class OCRInvoiceTraining(
             ValueError: Epochs are invalid or metric labels differ from the schema.
         """
         super().__post_init__()
-        if tuple(self.metrics.labels) != self.schema.labels:
+        grouped = (
+            getattr(self.model, "classifier_mode", ClassifierMode.SINGLE)
+            == ClassifierMode.GROUPED
+        )
+        public, _ = public_label_lookup(self.schema, grouped=grouped)
+        if tuple(self.metrics.labels) != public.labels:
             raise ValueError("Metric labels must match the training schema")
 
     @property

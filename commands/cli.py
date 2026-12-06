@@ -24,9 +24,11 @@ from app.datasets.docile.preprocess import DocileSource
 from app.extraction.bert.debug import BertPytorchDebugPipeline
 from app.extraction.bert.item_preprocess import ItemPreprocessor
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
 )
+from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.prepared import ModelPreparation
 from app.extraction.preprocess import InvoicePreprocess
 from app.extraction.schema import InvoiceLabelSchema
@@ -218,8 +220,11 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
             ItemPreprocessor() if args.LINE_ITEMS_ONLY else BertPreprocessor()
         )
     else:
+        schema = InvoiceLabelSchema()
+        if args.CLASSIFIER_MODE == ClassifierMode.GROUPED:
+            schema = grouped_training_schema(schema)
         preprocessor = LayoutLMPreprocessor(
-            fields=InvoiceLabelSchema().field_to_entity,
+            fields=schema.field_to_entity,
             min_coverage=args.MIN_WORD_COVERAGE,
             classifier_mode=args.CLASSIFIER_MODE,
         )

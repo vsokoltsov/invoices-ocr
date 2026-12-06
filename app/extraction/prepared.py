@@ -12,6 +12,8 @@ from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
 )
+from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS
+from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.preprocess import DecodeDocuments, PreprocessStatistics
 
 
@@ -45,7 +47,12 @@ class ModelPreparation(PreprocessStatistics):
         version = {
             ClassifierMode.SINGLE: 1,
             ClassifierMode.INDEPENDENT: 2,
-            ClassifierMode.GROUPED: 3,
+            ClassifierMode.GROUPED: 4
+            if all(
+                self.preprocessor.field_to_entity.get(field) == entity
+                for field, entity in AUXILIARY_AMOUNT_FIELDS.items()
+            )
+            else 3,
         }[layout.mode]
         return {
             "version": version,
@@ -76,6 +83,30 @@ class ModelPreparation(PreprocessStatistics):
             else ["document_id", "reason"]
         )
         return pd.DataFrame(failures, columns=pd.Index(columns))
+
+    @staticmethod
+    def _matches_public_schema_cache(stored: dict, expected: dict) -> bool:
+        """Check whether a cache differs only by added auxiliary labels."""
+        if any(
+            expected["fields"].get(field) != entity
+            for field, entity in AUXILIARY_AMOUNT_FIELDS.items()
+        ):
+            return False
+        public_fields = {
+            field: entity
+            for field, entity in expected["fields"].items()
+            if field not in AUXILIARY_AMOUNT_FIELDS
+        }
+        public_schema = InvoiceLabelSchema(public_fields)
+        if (
+            stored.get("fields") != public_fields
+            or stored.get("labels") != public_schema.label2id
+        ):
+            return False
+        ignored = {"classifier", "version", "head_groups", "fields", "labels"}
+        return {key: value for key, value in stored.items() if key not in ignored} == {
+            key: value for key, value in expected.items() if key not in ignored
+        }
 
     def __call__(self, frame: pd.DataFrame) -> pd.DataFrame:
         """Prepare documents, report rejections, and return accepted documents.
@@ -153,12 +184,18 @@ class ModelPreparation(PreprocessStatistics):
                 }
                 mode = ClassifierMode.from_classifier_id(stored_config["classifier"])
                 architecture_keys = {"classifier", "version", "head_groups"}
-                source_settings = {
+                if self._matches_public_schema_cache(stored_config, expected):
+                    print(
+                        f"[preprocess] Rebuilding {self.preprocessor.classifier_mode} "
+                        "labels from annotations.",
+                        flush=True,
+                    )
+                    return None
+                elif mode != self.preprocessor.classifier_mode and {
                     key: value
                     for key, value in stored_config.items()
                     if key not in architecture_keys
-                }
-                if mode != self.preprocessor.classifier_mode and source_settings == {
+                } == {
                     key: value
                     for key, value in expected.items()
                     if key not in architecture_keys

@@ -20,6 +20,7 @@ from app.extraction.layoutlm.field_window import FieldWindow
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.layoutlm.reports import EpochReports
+from app.extraction.layoutlm.supervision import map_public_labels, public_label_lookup
 from app.extraction.layoutlm.visualization import ErrorPageRenderer
 from app.extraction.metrics import WindowMetrics
 from app.extraction.schema import InvoiceLabelSchema
@@ -161,10 +162,16 @@ class EntityErrorInspector:
 
     def _collect(self, loader: DataLoader) -> tuple[WindowMetrics, list, list]:
         """Run the existing validation windows with the same supervision mask."""
-        metrics = WindowMetrics(self.label_schema.id2label)
+        dataset = cast(InvoiceDataset, loader.dataset)
+        grouped = (
+            ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {})
+            == ClassifierMode.GROUPED
+        )
+        metrics_schema, lookup = public_label_lookup(self.label_schema, grouped=grouped)
+        lookup = lookup.to(self.device)
+        metrics = WindowMetrics(metrics_schema.id2label)
         criterion = torch.nn.CrossEntropyLoss(ignore_index=metrics.ignore_index)
         predictions, errors = [], []
-        dataset = cast(InvoiceDataset, loader.dataset)
         layout = FieldHeadLayout.from_schema(
             self.label_schema,
             ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {}),
@@ -178,7 +185,9 @@ class EntityErrorInspector:
             logits = self.model(**self.batch_adapter(batch, self.device))
             loss = token_loss(logits, labels, criterion, "Inspection")
             guesses = logits.argmax(dim=-1)
-            metrics.update(logits, labels, loss, predictions=guesses)
+            mapped_guesses = map_public_labels(guesses, lookup, metrics.ignore_index)
+            mapped_labels = map_public_labels(labels, lookup, metrics.ignore_index)
+            metrics.update(logits, mapped_labels, loss, predictions=mapped_guesses)
             for window in FieldWindow.from_batch(logits, labels):
                 index = window.batch_index
                 valid = window.targets != metrics.ignore_index
@@ -186,13 +195,18 @@ class EntityErrorInspector:
                     continue
                 page = dataset.pages[int(batch["page_index"][index])]
                 word_ids = batch["word_ids"][index][valid].tolist()
+                target_labels = mapped_labels[index]
+                predicted_labels = mapped_guesses[index]
+                if window.head_index is not None:
+                    target_labels = target_labels[window.head_index]
+                    predicted_labels = predicted_labels[window.head_index]
                 actual = [
-                    self.label_schema.id2label[value]
-                    for value in window.targets[valid].tolist()
+                    metrics_schema.id2label.get(value, "O")
+                    for value in target_labels[valid].tolist()
                 ]
                 predicted = [
-                    self.label_schema.id2label[value]
-                    for value in window.predictions[valid].tolist()
+                    metrics_schema.id2label.get(value, "O")
+                    for value in predicted_labels[valid].tolist()
                 ]
                 confidence = window.confidence[valid].tolist()
                 metadata = {
@@ -253,9 +267,15 @@ class EntityErrorInspector:
             .assign(epoch=epoch)
         )
         word_frame = pd.DataFrame(words).assign(epoch=epoch)
-        document_metrics = DocumentJSONInspector(self.label_schema).save(
+        dataset = cast(InvoiceDataset, loader.dataset)
+        grouped = (
+            ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {})
+            == ClassifierMode.GROUPED
+        )
+        metrics_schema, _ = public_label_lookup(self.label_schema, grouped=grouped)
+        document_metrics = DocumentJSONInspector(metrics_schema).save(
             word_frame,
-            cast(InvoiceDataset, loader.dataset).pages,
+            dataset.pages,
             artifacts,
             epoch=epoch,
         )
@@ -279,8 +299,8 @@ class EntityErrorInspector:
         reports.csv("word_predictions.csv", word_frame)
         confusion = pd.DataFrame(
             metrics.words.confusion.numpy(),
-            index=pd.Index(self.label_schema.labels),
-            columns=pd.Index(self.label_schema.labels),
+            index=pd.Index(metrics_schema.labels),
+            columns=pd.Index(metrics_schema.labels),
         )
         reports.csv("confusion.csv", confusion, index_label="gold_label")
         invalid_count = int(word_frame.invalid_bio.sum())

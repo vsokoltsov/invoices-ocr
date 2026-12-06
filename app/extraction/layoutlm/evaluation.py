@@ -14,6 +14,7 @@ from app.extraction.layoutlm.field_window import FieldWindow
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
+from app.extraction.layoutlm.supervision import map_public_labels, public_label_lookup
 from app.extraction.metrics import WindowMetrics
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -33,6 +34,11 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
     inspection_artifacts: LayoutLMArtifacts | None = None
     _words: list[dict] = field(default_factory=list, init=False, repr=False)
     _pages: list[dict] = field(default_factory=list, init=False, repr=False)
+    _grouped: bool = field(default=False, init=False, repr=False)
+    _label_lookup: torch.Tensor | None = field(default=None, init=False, repr=False)
+    _metric_schema: InvoiceLabelSchema | None = field(
+        default=None, init=False, repr=False
+    )
 
     batch_adapter = TensorBatchAdapter(
         ("input_ids", "attention_mask", "bbox", "pixel_values")
@@ -43,6 +49,13 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         return self.metrics.ignore_index
 
     def reset(self) -> None:
+        public_schema, lookup = public_label_lookup(self.schema, grouped=self._grouped)
+        self._metric_schema = public_schema
+        self._label_lookup = lookup.to(self.device)
+        if self.metrics.id2label != public_schema.id2label:
+            self.metrics = WindowMetrics(
+                public_schema.id2label, self.metrics.ignore_index
+            )
         self.metrics.reset()
         self._words.clear()
 
@@ -53,7 +66,33 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         labels: torch.Tensor,
         loss: torch.Tensor,
     ) -> None:
-        self.metrics.update(logits, labels, loss)
+        if self._pages:
+            self._grouped = (
+                ClassifierMode.from_page(self._pages[0]) == ClassifierMode.GROUPED
+            )
+        if self._label_lookup is None:
+            metric_schema, lookup = public_label_lookup(
+                self.schema, grouped=self._grouped
+            )
+            self._metric_schema = metric_schema
+            self._label_lookup = lookup.to(labels.device)
+        metric_schema = self._metric_schema
+        assert metric_schema is not None
+        assert self._label_lookup is not None
+        if self.metrics.id2label != metric_schema.id2label:
+            self.metrics = WindowMetrics(
+                metric_schema.id2label, self.metrics.ignore_index
+            )
+        predictions = logits.argmax(dim=-1)
+        mapped_predictions = map_public_labels(
+            predictions, self._label_lookup, self.ignore_index
+        )
+        mapped_targets = map_public_labels(
+            labels, self._label_lookup, self.ignore_index
+        )
+        self.metrics.update(
+            logits, mapped_targets, loss, predictions=mapped_predictions
+        )
         layout = FieldHeadLayout.from_schema(
             self.schema, ClassifierMode.from_page(self._pages[0] if self._pages else {})
         )
@@ -70,7 +109,9 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
                     "word_index": word_id,
                     "text": page["words"][word_id],
                     "bbox": page["boxes"][word_id],
-                    "predicted_label": self.schema.id2label[guess],
+                    "predicted_label": metric_schema.id2label.get(
+                        int(self._label_lookup[guess]), "O"
+                    ),
                     "confidence": score,
                     **layout.report_columns(window.head_index),
                 }
@@ -79,7 +120,11 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
 
     def compute(self, loader: DataLoader) -> ValidationMetricsResult:
         result = ValidationMetricsResult.from_dict(asdict(self.metrics.compute()))
-        _, _, documents = DocumentJSONInspector(self.schema).inspect(
+        metric_schema = (
+            self._metric_schema
+            or public_label_lookup(self.schema, grouped=self._grouped)[0]
+        )
+        _, _, documents = DocumentJSONInspector(metric_schema).inspect(
             pd.DataFrame(self._words), self._pages, epoch=0
         )
         documents.pop("epoch")
@@ -97,6 +142,10 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             optional and uses a separate inference pass.
         """
         self._pages = cast(InvoiceDataset, loader.dataset).pages
+        self._grouped = (
+            ClassifierMode.from_page(self._pages[0] if self._pages else {})
+            == ClassifierMode.GROUPED
+        )
         result = super().evaluate(loader, epoch)
         if self.inspection_artifacts is not None:
             EntityErrorInspector(self.model, self.schema, self.device).run(

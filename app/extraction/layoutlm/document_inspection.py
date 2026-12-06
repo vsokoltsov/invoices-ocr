@@ -14,6 +14,7 @@ from app.extraction.layoutlm.occurrence import (
 )
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
 from app.extraction.layoutlm.reports import EpochReports
+from app.extraction.layoutlm.supervision import public_schema
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -40,10 +41,10 @@ class DocumentJSONInspector:
         """Collapse whitespace only; keep case, punctuation, and numeric format."""
         return " ".join(value.split()) if isinstance(value, str) else value
 
-    def _reference_values(self, source: dict) -> dict:
+    def _reference_values(self, source: dict, schema: InvoiceLabelSchema) -> dict:
         """Read the canonical reference value for each configured field."""
         result = {}
-        for field in self.schema.field_to_entity:
+        for field in schema.field_to_entity:
             group, key = field.split(".", 1)
             annotation = source.get(group, {}).get(key)
             value = (
@@ -93,15 +94,22 @@ class DocumentJSONInspector:
         elif "field" in words:
             classifier = ClassifierMode.INDEPENDENT
         multi_head = classifier != ClassifierMode.SINGLE
+        grouped = classifier == ClassifierMode.GROUPED
         name_gap = 0.0 if multi_head else self.address_name_gap_ratio
+        output_schema = public_schema(self.schema, grouped=grouped)
         builder = InvoiceJSONBuilder(
-            self.schema,
+            output_schema,
             self.join_address_fragments,
             self.address_gap_ratio,
             name_gap,
+            grouped=grouped,
         )
         evaluator = FieldOccurrenceEvaluator()
-        candidates = LayoutLMSpanDecoder(self.schema).decode(words)
+        candidates = [
+            span
+            for span in LayoutLMSpanDecoder(self.schema).decode(words)
+            if span["label"] in output_schema.field_to_entity
+        ]
         documents, comparisons, occurrence_results = [], [], []
         for document_id, source in references.items():
             entities = [
@@ -109,9 +117,9 @@ class DocumentJSONInspector:
             ]
             predicted = builder.build(entities)
             matches = builder.matches(entities)
-            reference = self._reference_values(source)
+            reference = self._reference_values(source, output_schema)
             fields, evaluations = [], {}
-            for field in self.schema.field_to_entity:
+            for field in output_schema.field_to_entity:
                 group, key = field.split(".", 1)
                 expected, actual = reference[group][key], predicted[group][key]
                 evaluation = evaluator.evaluate(
@@ -193,12 +201,17 @@ class DocumentJSONInspector:
             "prediction_contract": {
                 "selection": "highest mean word confidence; reading order breaks ties",
                 "total_selection": (
-                    "Join nearby currency and amount spans on the same line. Group "
-                    "equal amounts and attach truncated amounts by prefix. Use the last "
-                    "page with an amount that repeats across pages or has confidence "
-                    "of at least max(0.55, best amount confidence minus 0.20). Use the "
-                    "last amount page if none meet these rules. Rank by page confidence "
-                    "and reading order. Prefer standard two-decimal text in the winner."
+                    "Join nearby currency and amount spans on the same line. Skip "
+                    "candidates without digits. Group equal amounts and attach truncated "
+                    "amounts by prefix. Score Gross and Grand Total cues as positive, "
+                    "and Net, Subtotal, Remittance, Balance Due, and Aged cues as "
+                    "negative. Treat plain Amount as neutral. Keep candidates with "
+                    "confidence at least "
+                    "max(0.55, best amount confidence minus 0.20), or candidates that "
+                    "repeat across pages. Rank clusters by mean confidence, repeat "
+                    "support, nearby OCR total wording, page, and lower-page position. "
+                    "Keep the selected OCR surface form and prefer complete amounts "
+                    "within its cluster."
                 ),
                 "join_address_fragments": self.join_address_fragments,
                 "classifier": classifier.classifier_id,

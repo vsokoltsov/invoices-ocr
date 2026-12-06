@@ -11,8 +11,40 @@ from torch.utils.data import DataLoader, Dataset
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
 from app.extraction.layoutlm.inspector import EntityErrorInspector
+from app.extraction.layoutlm.supervision import (
+    grouped_training_schema,
+    public_label_lookup,
+)
 from app.extraction.metrics import WindowMetrics
 from app.extraction.schema import InvoiceLabelSchema
+
+
+def test_public_label_mapping_hides_auxiliary_labels_only_for_grouped_heads():
+    schema = InvoiceLabelSchema(
+        {
+            "subtotal.total": "TOTAL",
+            "invoice.amount_due": "AMOUNT_DUE",
+        }
+    )
+    single_schema, single_lookup = public_label_lookup(schema)
+    grouped_schema, grouped_lookup = public_label_lookup(schema, grouped=True)
+
+    assert single_schema.labels == schema.labels
+    assert single_lookup.tolist() == list(range(schema.num_labels))
+    assert "B-AMOUNT_DUE" in grouped_schema.labels
+    assert (
+        grouped_lookup[schema.label2id["B-AMOUNT_DUE"]].item()
+        == schema.label2id["B-AMOUNT_DUE"]
+    )
+
+    training_schema = grouped_training_schema(
+        InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    )
+    public_training_schema, training_lookup = public_label_lookup(
+        training_schema, grouped=True
+    )
+    assert "B-AMOUNT_DUE" not in public_training_schema.labels
+    assert training_lookup[training_schema.label2id["B-AMOUNT_DUE"]].item() == 0
 
 
 class DiagnosticDataset(Dataset):

@@ -152,7 +152,7 @@ def test_entity_continuations_start_with_b_at_window_boundaries(
     ("max_length", "stride", "windows", "active_counts"),
     [
         (12, 4, [[0, 1, 2, 3]], [11]),
-        (8, 3, [[0, 1], [2, 3]], [7, 8]),
+        (8, 3, [[0, 1], [2], [3]], [7, 7, 6]),
         (8, 2, [[0, 1], [2, 3]], [7, 6]),
         (4, 10, [[0], [1], [2], [3]], [4, 4, 4, 4]),
     ],

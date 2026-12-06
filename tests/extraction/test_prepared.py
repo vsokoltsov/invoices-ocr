@@ -7,9 +7,11 @@ import pytest
 from app.config import Settings
 from app.datasets.docile.loader import DocileDatasetLoader
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
 )
+from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.prepared import ModelPreparation
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.bert.preprocess import BertPreprocess
@@ -48,13 +50,18 @@ def test_cli_exports_model_records_and_rejections_then_training_reuses_them(
         step = BertPreprocess(preprocessor, Mock())
     else:
         assert "annotation_without_assigned_words" in report.reason.iloc[0]
+        schema = grouped_training_schema(InvoiceLabelSchema())
         preprocessor = LayoutLMPreprocessor(
-            InvoiceLabelSchema().field_to_entity,
+            schema.field_to_entity,
             classifier_mode=settings.LAYOUTLM.CLASSIFIER_MODE,
         )
         step = LayoutLMPreprocess(preprocessor, Mock())
     exported = pd.read_parquet(output)
     assert len(exported) == 11
+    if model == "layoutlm":
+        configuration = json.loads(exported.prepared_records.iloc[0])["configuration"]
+        assert "other_fields.amount_total_net" in configuration["fields"]
+        assert "other_fields.amount_due" in configuration["fields"]
     assert "doc-0" not in set(exported.document_id)
     expected, rejected = preprocessor.run(exported)
     assert len(rejected) == 0
@@ -99,6 +106,114 @@ def test_all_rejected_writes_report_and_stops_before_export(tmp_path, capsys):
         step(frame)
     assert pd.read_csv(path).document_id.tolist() == ["bad"]
     assert "rejected 1 (100.0%)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("old_mode", list(ClassifierMode))
+def test_grouped_training_rebuilds_public_only_cache(old_mode):
+    public = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    expanded = grouped_training_schema(public)
+    old_layout = FieldHeadLayout.from_schema(public, old_mode)
+    old_configuration = {
+        "version": {
+            ClassifierMode.SINGLE: 1,
+            ClassifierMode.INDEPENDENT: 2,
+            ClassifierMode.GROUPED: 3,
+        }[old_mode],
+        "model": "layoutlm",
+        "fields": public.field_to_entity,
+        "labels": public.label2id,
+        "min_coverage": 0.5,
+        "classifier": old_mode.classifier_id,
+    }
+    if old_mode == ClassifierMode.GROUPED:
+        old_configuration["head_groups"] = [list(group) for group in old_layout.groups]
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "pdf_path": ["invoice.pdf"],
+            "prepared_records": [
+                json.dumps({"configuration": old_configuration, "records": []})
+            ],
+        }
+    )
+    current = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            expanded.field_to_entity,
+            min_coverage=0.5,
+            classifier_mode=ClassifierMode.GROUPED,
+        ),
+    )
+
+    assert current.load(frame) is None
+
+
+def test_grouped_v3_cache_reuses_matching_schema():
+    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
+    processor = LayoutLMPreprocessor(
+        schema.field_to_entity, classifier_mode=ClassifierMode.GROUPED
+    )
+    step = ModelPreparation("layoutlm", processor)
+    configuration = step.configuration
+    assert configuration["version"] == 3
+    page = {
+        "document_id": "doc",
+        "labels": [[0]],
+        "head_groups": [list(group) for group in layout.groups],
+    }
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "pdf_path": ["invoice.pdf"],
+            "prepared_records": [
+                json.dumps({"configuration": configuration, "records": [page]})
+            ],
+        }
+    )
+
+    loaded = step.load(frame)
+
+    assert loaded is not None
+    assert loaded[0]["label2id"] == schema.label2id
+
+
+def test_grouped_public_cache_setting_mismatch_still_fails():
+    public = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    old_configuration = {
+        "version": 3,
+        "model": "layoutlm",
+        "fields": public.field_to_entity,
+        "labels": public.label2id,
+        "min_coverage": 0.5,
+        "classifier": ClassifierMode.GROUPED.classifier_id,
+        "head_groups": [
+            list(group)
+            for group in FieldHeadLayout.from_schema(
+                public, ClassifierMode.GROUPED
+            ).groups
+        ],
+    }
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "prepared_records": [
+                json.dumps({"configuration": old_configuration, "records": []})
+            ],
+        }
+    )
+    expanded = grouped_training_schema(public)
+    current = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            expanded.field_to_entity,
+            min_coverage=0.8,
+            classifier_mode=ClassifierMode.GROUPED,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Prepared model settings differ"):
+        current.load(frame)
 
 
 @pytest.mark.parametrize(

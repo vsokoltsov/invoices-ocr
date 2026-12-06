@@ -3,6 +3,8 @@
 from dataclasses import dataclass, replace
 from typing import cast
 
+from app.extraction.layoutlm.supervision import map_public_labels, public_label_lookup
+from app.extraction.schema import InvoiceLabelSchema
 from app.extraction.word_metrics import (
     EpochMetricsResult,
     WordMetrics,
@@ -12,6 +14,39 @@ from app.extraction.word_metrics import (
 )
 
 EpochMetrics = WordMetrics
+
+
+class PublicEpochMetrics(WordMetrics):
+    """Score auxiliary gold and predictions as public O labels."""
+
+    def __init__(
+        self,
+        schema: InvoiceLabelSchema,
+        ignore_index: int = -100,
+        *,
+        grouped: bool = False,
+    ):
+        """Create word metrics with only public invoice fields."""
+        self.grouped = grouped
+        visible, self.label_lookup = public_label_lookup(schema, grouped=grouped)
+        self._device_lookup = self.label_lookup
+        self.ignore_index = ignore_index
+        super().__init__(
+            visible.labels, list(visible.field_to_entity.values()), ignore_index
+        )
+
+    def update(self, logits, labels, loss) -> None:
+        """Map auxiliary gold and predicted IDs to O before accumulation."""
+        if self._device_lookup.device != logits.device:
+            self._device_lookup = self.label_lookup.to(logits.device)
+        predictions = logits.argmax(dim=-1)
+        mapped_predictions = map_public_labels(
+            predictions, self._device_lookup, self.ignore_index
+        )
+        mapped_labels = map_public_labels(
+            labels, self._device_lookup, self.ignore_index
+        )
+        self.update_predictions(mapped_predictions, mapped_labels, loss)
 
 
 @dataclass(frozen=True, slots=True)

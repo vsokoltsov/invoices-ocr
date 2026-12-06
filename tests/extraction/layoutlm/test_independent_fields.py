@@ -49,12 +49,13 @@ def overlapping_pages(document_row):
     }
     source["subtotal"] = {
         "total": {
-            "value": "Other",
-            "source_values": ["Other"],
+            "value": "99.00",
+            "source_values": ["99.00"],
             "pages": [1],
             "bbox": [[0.1, 0.1, 0.4, 0.2]],
         }
     }
+    document_row.text_with_boxes[-1]["text"] = "99.00"
     document_row.json_data = source
     processor = InvoicePreprocessor(schema.field_to_entity, independent_fields=True)
     frame = pd.DataFrame([vars(document_row)])
@@ -92,12 +93,13 @@ def grouped_pages(document_row, tmp_path):
         }
     source["subtotal"] = {
         "total": {
-            "value": "Other",
-            "source_values": ["Other"],
+            "value": "99.00",
+            "source_values": ["99.00"],
             "pages": [1],
             "bbox": [[0.1, 0.1, 0.4, 0.2]],
         }
     }
+    document_row.text_with_boxes[-1]["text"] = "99.00"
     document_row.json_data = source
     document_row.text_with_boxes.append(
         {"text": "A", "start": 13, "page": 1, "bbox": [0.5, 0.1, 0.6, 0.2]}
@@ -241,7 +243,7 @@ def test_multi_head_models_train_inspect_debug_and_reload(
         schema,
         torch.device("cpu"),
         tmp_path / "debug",
-        words=("Other",),
+        words=("99.00",),
         captum_steps=2,
     )
     trainer = OCRInvoiceTraining(

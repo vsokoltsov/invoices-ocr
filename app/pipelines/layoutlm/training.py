@@ -9,8 +9,9 @@ from transformers import get_linear_schedule_with_warmup
 from app.extraction.enums import IGNORE_INDEX
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.inspector import EntityErrorInspector
-from app.extraction.layoutlm.metrics import EpochMetrics
+from app.extraction.layoutlm.metrics import PublicEpochMetrics
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.training import OCRInvoiceTraining
 from app.extraction.results import TrainingResult
@@ -110,7 +111,11 @@ class LayoutLMTraining:
 
         trainer = OCRInvoiceTraining(
             model=self.model,
-            metrics=EpochMetrics(self.schema.labels, list(self.schema.field_to_entity)),
+            metrics=PublicEpochMetrics(
+                self.schema,
+                IGNORE_INDEX,
+                grouped=self.model.classifier_mode == ClassifierMode.GROUPED,
+            ),
             optimizer=optimizer,
             criterion=criterion,
             train_loader=dataloaders["train"],

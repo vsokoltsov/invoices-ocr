@@ -76,6 +76,85 @@ def test_document_decoder_merges_windows_and_keeps_pages_and_documents_separate(
     assert LayoutLMSpanDecoder(schema).decode(pd.DataFrame()) == []
 
 
+def test_total_context_uses_nearby_ocr_words_without_gold_labels():
+    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    words = pd.DataFrame(
+        [
+            ("doc", 0, 0, "TOTAL", "O", 0.9, [40, 100, 90, 110]),
+            ("doc", 0, 1, "55.00", "B-TOTAL", 0.78, [100, 100, 150, 110]),
+            ("doc", 0, 2, "99.00", "B-TOTAL", 0.8, [300, 100, 350, 110]),
+        ],
+        columns=pd.Index(
+            [
+                "document_id",
+                "page",
+                "word_index",
+                "text",
+                "predicted_label",
+                "confidence",
+                "bbox",
+            ]
+        ),
+    )
+
+    spans = LayoutLMSpanDecoder(schema).decode(words)
+    result = InvoiceJSONBuilder(schema).build(spans)
+
+    assert spans[0]["total_context"] == ["TOTAL"]
+    assert spans[0]["context_score"] > 0
+    assert result["subtotal"]["total"] == "55.00"
+
+
+def test_document_inspection_hides_auxiliary_amounts_from_public_metrics():
+    schema = InvoiceLabelSchema(
+        {
+            "subtotal.total": "TOTAL",
+            "other_fields.amount_total_net": "AMOUNT_NET",
+            "other_fields.amount_due": "AMOUNT_DUE",
+        }
+    )
+    words = pd.DataFrame(
+        [
+            ("doc", 0, 0, "75.00", "B-TOTAL", 0.9, [0, 0, 50, 10], 0),
+            ("doc", 0, 1, "20.00", "B-AMOUNT_NET", 0.9, [60, 0, 110, 10], 0),
+            ("doc", 0, 2, "15.00", "B-AMOUNT_DUE", 0.9, [120, 0, 170, 10], 0),
+        ],
+        columns=pd.Index(
+            [
+                "document_id",
+                "page",
+                "word_index",
+                "text",
+                "predicted_label",
+                "confidence",
+                "bbox",
+                "head",
+            ]
+        ),
+    )
+    source = {
+        "subtotal": {
+            "total": {
+                "value": "75.00",
+                "source_values": ["75.00"],
+                "pages": [0],
+                "bbox": [[0, 0, 50, 10]],
+            }
+        }
+    }
+    pages = [{"document_id": "doc", "page": 0, "reference_json": source}]
+
+    predictions, fields, metrics = DocumentJSONInspector(schema).inspect(
+        words, pages, epoch=1
+    )
+
+    assert predictions["documents"][0]["predicted_json"] == {
+        "subtotal": {"total": "75.00"}
+    }
+    assert fields.field.tolist() == ["subtotal.total"]
+    assert metrics["occurrences"]["evaluated_document_fields"] == 1
+
+
 def test_document_comparison_uses_source_values_and_keeps_missing_and_extra_fields(
     tmp_path,
 ):
@@ -285,7 +364,12 @@ def test_occurrence_matching_reassigns_pairs_and_requires_page_text_and_location
 
 
 @pytest.mark.parametrize(
-    "field,entity", list(InvoiceLabelSchema().field_to_entity.items())
+    "field,entity",
+    [
+        (field, entity)
+        for field, entity in InvoiceLabelSchema().field_to_entity.items()
+        if field != "subtotal.total"
+    ],
 )
 @pytest.mark.parametrize(
     "prediction,exact,normalized",
@@ -345,7 +429,7 @@ def test_reference_value_fallback_is_used_only_when_source_values_are_missing():
     ) == ["other"]
 
 
-def test_total_selection_uses_last_candidate_page_and_keeps_all_candidates():
+def test_total_selection_uses_soft_page_preference_and_keeps_all_candidates():
     schema = InvoiceLabelSchema({"subtotal.total": "TOTAL", "subtotal.tax": "TAX"})
     entities = [
         {
@@ -366,7 +450,7 @@ def test_total_selection_uses_last_candidate_page_and_keeps_all_candidates():
     ]
     builder = InvoiceJSONBuilder(schema)
     assert builder.build(entities[::-1]) == {
-        "subtotal": {"total": "201.00", "tax": "17.00"}
+        "subtotal": {"total": "99.00", "tax": "17.00"}
     }
     assert len(builder.matches(entities)["subtotal.total"]) == 3
     assert builder.build([]) == {"subtotal": {"total": None, "tax": None}}
@@ -569,7 +653,7 @@ def test_total_merge_keeps_currency_suffix_after_amount() -> None:
     "candidates,expected",
     [
         ([("USD", 0, 0.99)], None),
-        ([("USD", 0, 0.99), ("Other", 0, 0.8)], "Other"),
+        ([("USD", 0, 0.99), ("Other", 0, 0.8)], None),
         ([("$372.", 0, 0.99), ("$372.00", 0, 0.6)], "$372.00"),
         ([("$2.250.00", 0, 0.99), ("$2,250.00", 0, 0.6)], "$2,250.00"),
         ([("10.382.62", 0, 0.99), ("10,382.62", 0, 0.6)], "10,382.62"),
@@ -580,8 +664,8 @@ def test_total_merge_keeps_currency_suffix_after_amount() -> None:
         ),
         ([("$372.", 0, 0.99), ("$372.84", 1, 0.35)], "$372.84"),
         ([("94.95", 0, 0.95), ("95.00", 2, 0.35)], "94.95"),
-        ([("94.95", 0, 0.95), ("95.00", 1, 0.35), ("$95.00", 2, 0.35)], "95.00"),
-        ([("94.95", 0, 0.50), ("95.00", 2, 0.35)], "95.00"),
+        ([("94.95", 0, 0.95), ("95.00", 1, 0.35), ("$95.00", 2, 0.35)], "94.95"),
+        ([("94.95", 0, 0.50), ("95.00", 2, 0.35)], "94.95"),
         ([("95?", 0, 0.90), ("95?", 2, 0.35)], "95?"),
     ],
 )

@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
+from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.preprocess import DataFramePipeline, DecodeDocuments, DocumentStep
 
@@ -105,6 +106,8 @@ class CollectAnnotations(DocumentStep):
                 annotations.append(
                     {
                         "field": entity,
+                        "optional": field in AUXILIARY_AMOUNT_FIELDS,
+                        "priority": int(field in AUXILIARY_AMOUNT_FIELDS),
                         "page": page,
                         "box": BoxGeometry.validate_box(box),
                     }
@@ -178,9 +181,19 @@ class AssignWords(DocumentStep):
             owners: dict[str, int] = {}
             owners_by_head: dict[int, int] = {}
             if matches:
+                primary_matches = [
+                    match
+                    for match in matches
+                    if not row.annotations[match["annotation_id"]].get(
+                        "optional", False
+                    )
+                ]
+                if primary_matches:
+                    matches = primary_matches
                 ranked = sorted(
                     matches,
                     key=lambda match: (
+                        row.annotations[match["annotation_id"]].get("priority", 0),
                         -round(match["coverage"], 1),
                         match["area"],
                         match["annotation_id"],
@@ -200,9 +213,10 @@ class AssignWords(DocumentStep):
                         )
                 owner = ranked[0]["annotation_id"]
                 if mode == ClassifierMode.SINGLE:
-                    matched.add(owner)
+                    selected = {owner}
                 else:
-                    matched.update(owners.values(), owners_by_head.values())
+                    selected = set(owners.values()) | set(owners_by_head.values())
+                matched.update(selected)
 
             words_by_page[page].append(
                 {
@@ -249,6 +263,8 @@ class ValidateMatches(DocumentStep):
         issues = []
         for annotation_id, annotation in enumerate(row["annotations"]):
             if annotation_id in matched:
+                continue
+            if annotation.get("optional", False):
                 continue
 
             is_superseded = False
