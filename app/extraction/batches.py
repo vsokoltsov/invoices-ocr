@@ -34,11 +34,11 @@ class TensorBatchAdapter:
 def token_loss(
     logits: torch.Tensor, labels: torch.Tensor, criterion: nn.Module, phase: str
 ) -> torch.Tensor:
-    """Flatten token predictions and compute a finite scalar loss.
+    """Compute a finite scalar loss and sum the mean losses of active heads.
 
     Args:
         logits: Raw scores with shape [batch, tokens, labels], or
-            [batch, fields, tokens, labels] for independent field heads.
+            [batch, heads, tokens, labels] for multi-head modes.
         labels: Target IDs matching all logit dimensions except the last.
         criterion: Scalar loss function that handles the configured ignore index.
         phase: Training or evaluation name included in failure messages.
@@ -49,7 +49,19 @@ def token_loss(
     Raises:
         FloatingPointError: The computed loss is NaN or infinite.
     """
-    loss = criterion(logits.reshape(-1, logits.shape[-1]), labels.reshape(-1))
+    if logits.ndim == 4:
+        ignore_index = getattr(criterion, "ignore_index", -100)
+        losses = [
+            criterion(scores.reshape(-1, logits.shape[-1]), targets.reshape(-1))
+            for scores, targets in zip(
+                logits.unbind(dim=1), labels.unbind(dim=1), strict=True
+            )
+            if (targets != ignore_index).any()
+        ]
+        # An empty slice gives a differentiable zero without summing masked logits.
+        loss = torch.stack(losses).sum() if losses else logits.reshape(-1)[:0].sum()
+    else:
+        loss = criterion(logits.reshape(-1, logits.shape[-1]), labels.reshape(-1))
     if not torch.isfinite(loss):
         raise FloatingPointError(f"{phase} loss is not finite")
     return loss

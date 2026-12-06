@@ -88,7 +88,9 @@ def test_invalid_window_length_is_rejected(
 def test_invalid_words_fail_before_training(
     document_row, layout_tokenizer, image_processor, tmp_path, failure
 ):
-    page = deepcopy(InvoicePreprocessor(FIELD_TO_ENTITY).prepare_document(document_row)[0])
+    page = deepcopy(
+        InvoicePreprocessor(FIELD_TO_ENTITY).prepare_document(document_row)[0]
+    )
     if failure == "empty":
         page.update(words=[], boxes=[], labels=[])
     elif failure == "mismatched":
@@ -144,3 +146,44 @@ def test_entity_continuations_start_with_b_at_window_boundaries(
     assert [
         sample["labels"][sample["labels"] != -100].tolist() for sample in dataset
     ] == [[1], [1], [1]]
+
+
+@pytest.mark.parametrize(
+    ("max_length", "stride", "windows", "active_counts"),
+    [
+        (12, 4, [[0, 1, 2, 3]], [11]),
+        (8, 3, [[0, 1], [2, 3]], [7, 8]),
+        (8, 2, [[0, 1], [2, 3]], [7, 6]),
+        (4, 10, [[0], [1], [2], [3]], [4, 4, 4, 4]),
+    ],
+)
+def test_window_stride_keeps_left_context_without_duplicate_supervision(
+    document_row,
+    layout_tokenizer,
+    image_processor,
+    tmp_path,
+    max_length,
+    stride,
+    windows,
+    active_counts,
+):
+    page = InvoicePreprocessor(FIELD_TO_ENTITY).prepare_document(document_row)[0]
+    page.update(
+        words=["A", "A" if max_length == 4 else "BB", "C", "A"],
+        boxes=[[0, 0, 100, 100]] * 4,
+        labels=[1, 2, 2, 2],
+    )
+    dataset = InvoiceDataset(
+        [page],
+        layout_tokenizer,
+        image_processor,
+        AttachmentToImageConverter(LayoutLMArtifacts(output_dir=tmp_path)),
+        max_length=max_length,
+        window_stride=stride,
+    )
+    assert [
+        sample["word_ids"][sample["word_ids"] >= 0].tolist() for sample in dataset
+    ] == windows
+    assert [int(sample["attention_mask"].sum()) for sample in dataset] == active_counts
+    for sample in dataset:
+        assert sample["labels"][sample["word_ids"] >= 0][0] == 1

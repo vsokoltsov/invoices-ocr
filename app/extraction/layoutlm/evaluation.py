@@ -11,6 +11,7 @@ from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.field_window import FieldWindow
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.metrics import WindowMetrics
@@ -53,6 +54,9 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         loss: torch.Tensor,
     ) -> None:
         self.metrics.update(logits, labels, loss)
+        layout = FieldHeadLayout.from_schema(
+            self.schema, ClassifierMode.from_page(self._pages[0] if self._pages else {})
+        )
         for window in FieldWindow.from_batch(logits, labels):
             page = self._pages[int(batch["page_index"][window.batch_index])]
             valid = window.targets != self.ignore_index
@@ -68,11 +72,7 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
                     "bbox": page["boxes"][word_id],
                     "predicted_label": self.schema.id2label[guess],
                     "confidence": score,
-                    **(
-                        {"field": list(self.schema.field_to_entity)[window.head_index]}
-                        if window.head_index is not None
-                        else {}
-                    ),
+                    **layout.report_columns(window.head_index),
                 }
                 for word_id, guess, score in zip(word_ids, guesses, scores, strict=True)
             )

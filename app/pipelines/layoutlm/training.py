@@ -1,3 +1,4 @@
+from collections import defaultdict
 from dataclasses import dataclass
 
 import torch
@@ -47,6 +48,17 @@ class LayoutLMTraining:
     start_epoch: int = 0
     evaluate_initial: bool = False
     early_stopping_patience: int = 0
+    classifier_lr_multiplier: float = 5.0
+    background_weight: float = 0.35
+
+    def __post_init__(self) -> None:
+        """Validate classifier learning rate and background loss weight."""
+        if not self.classifier_lr_multiplier > 0:
+            raise ValueError("classifier_lr_multiplier must be positive")
+        if not 0 < self.background_weight <= 1:
+            raise ValueError(
+                "background_weight must be greater than zero and at most one"
+            )
 
     def train(self, dataloaders: dict[str, DataLoader]) -> TrainingResult:
         """Train LayoutLM with AdamW and linear warmup/decay.
@@ -61,14 +73,22 @@ class LayoutLMTraining:
         Returns:
             Best-checkpoint and per-epoch history paths.
         """
-        decay, no_decay = [], []
-        for parameter in self.model.parameters():
+        groups = defaultdict(list)
+        for name, parameter in self.model.named_parameters():
             if parameter.requires_grad:
-                (no_decay if parameter.ndim < 2 else decay).append(parameter)
+                groups[name.startswith("classifier."), parameter.ndim >= 2].append(
+                    parameter
+                )
         optimizer = torch.optim.AdamW(
             [
-                {"params": decay, "weight_decay": self.weight_decay},
-                {"params": no_decay, "weight_decay": 0.0},
+                {
+                    "params": parameters,
+                    "lr": self.learning_rate * self.classifier_lr_multiplier
+                    if classifier
+                    else self.learning_rate,
+                    "weight_decay": self.weight_decay if decay else 0.0,
+                }
+                for (classifier, decay), parameters in groups.items()
             ],
             lr=self.learning_rate,
         )
@@ -79,7 +99,14 @@ class LayoutLMTraining:
             num_warmup_steps=warmup_steps,
             num_training_steps=total_steps,
         )
-        criterion = nn.CrossEntropyLoss(ignore_index=IGNORE_INDEX)
+        weights = None
+        if self.background_weight != 1.0:
+            weights = torch.tensor(
+                [self.background_weight] + [1.0] * (self.schema.num_labels - 1),
+                dtype=torch.float32,
+                device=self.device,
+            )
+        criterion = nn.CrossEntropyLoss(weight=weights, ignore_index=IGNORE_INDEX)
 
         trainer = OCRInvoiceTraining(
             model=self.model,

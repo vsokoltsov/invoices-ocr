@@ -25,6 +25,12 @@ class InvoiceDataLoaders(DataLoaders):
     tokenizer: TokenizersBackend
     image_processor: BaseImageProcessor
     converter: AttachmentToImageConverter
+    window_stride: int = 0
+
+    def __post_init__(self) -> None:
+        """Reject a negative token overlap."""
+        if self.window_stride < 0:
+            raise ValueError("window_stride must be at least zero")
 
     def create_dataset(self, frame: pd.DataFrame, *, training: bool) -> InvoiceDataset:
         """Create image, token, and layout samples for one partition.
@@ -42,4 +48,5 @@ class InvoiceDataLoaders(DataLoaders):
             image_processor=self.image_processor,
             converter=self.converter,
             max_length=self.max_length_tokens,
+            window_stride=self.window_stride,
         )

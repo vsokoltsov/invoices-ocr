@@ -2,14 +2,12 @@ import torch
 from torch import nn
 from transformers import AutoModel, PreTrainedModel
 
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
+from app.extraction.schema import InvoiceLabelSchema
+
 
 class LayoutLMFieldExtractor(nn.Module):
-    """Predict BIO labels using text, boxes, and page images.
-
-    Independent mode assigns a separate O/B/I head to each field. Each head
-    uses three separate classifier rows and its own softmax. Global BIO IDs
-    remain available for reports and checkpoint reconstruction.
-    """
+    """Predict BIO labels using text, boxes, and page images."""
 
     def __init__(
         self,
@@ -19,6 +17,7 @@ class LayoutLMFieldExtractor(nn.Module):
         label2id: dict[str, int],
         encoder: PreTrainedModel | None = None,
         independent_fields: bool = False,
+        classifier_mode: ClassifierMode | None = None,
     ) -> None:
         """Create a token classifier from pretrained or supplied backbone weights.
 
@@ -29,14 +28,33 @@ class LayoutLMFieldExtractor(nn.Module):
             label2id: BIO label to output ID mapping.
             encoder: Optional backbone reconstructed from checkpoint configuration.
                 Supplying it avoids fetching pretrained weights during restoration.
-            independent_fields: Predict O/B/I independently for every field.
+            independent_fields: Select one head per field when mode is absent.
+            classifier_mode: Select how heads share entity labels.
         """
         super().__init__()
-        self.independent_fields = independent_fields
+        self.classifier_mode = ClassifierMode.resolve(
+            classifier_mode, independent_fields
+        )
+        self.independent_fields = self.classifier_mode != ClassifierMode.SINGLE
         self.num_labels = num_labels
         self.num_fields = (num_labels - 1) // 2
-        if independent_fields and (num_labels < 3 or num_labels % 2 != 1):
-            raise ValueError("Independent heads require O and a B/I pair per field")
+        default_fields = InvoiceLabelSchema().entity_to_field
+        entities = [
+            id2label[index][2:]
+            for index in sorted(id2label)
+            if id2label[index].startswith("B-")
+        ]
+        schema = InvoiceLabelSchema(
+            {default_fields.get(entity, entity): entity for entity in entities}
+        )
+        self.layout = FieldHeadLayout.from_schema(schema, self.classifier_mode)
+        if self.independent_fields and (
+            not entities
+            or schema.id2label != id2label
+            or schema.label2id != label2id
+            or schema.num_labels != num_labels
+        ):
+            raise ValueError("Field heads require O and a canonical B/I pair per field")
 
         self.backbone = (
             encoder
@@ -48,10 +66,12 @@ class LayoutLMFieldExtractor(nn.Module):
                 label2id=label2id,
             )
         )
+        # Checkpoint callbacks use backbone configuration to identify the head format.
+        self.backbone.config.layoutlm_classifier_id = self.layout.classifier_id
         self.dropout = nn.Dropout(self.backbone.config.hidden_dropout_prob)
         self.classifier = nn.Linear(
             self.backbone.config.hidden_size,
-            3 * self.num_fields if independent_fields else num_labels,
+            self.layout.total_output_dim if self.independent_fields else num_labels,
         )
 
     def forward(
@@ -62,12 +82,7 @@ class LayoutLMFieldExtractor(nn.Module):
         pixel_values: torch.Tensor,
         position_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Return [batch, fields, tokens, labels] in independent mode.
-
-        Each head has trainable logits for O and its own B/I labels. Other
-        labels are masked. Cross-entropy and reports use global BIO IDs.
-        Single-head checkpoints return [batch, tokens, labels].
-        """
+        """Return global BIO logits with a head dimension for multi-head modes."""
         outputs = self.backbone(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -83,13 +98,16 @@ class LayoutLMFieldExtractor(nn.Module):
         scores = self.classifier(self.dropout(text_hidden))
         if not self.independent_fields:
             return scores
-        local = scores.reshape(*input_ids.shape, self.num_fields, 3).permute(0, 2, 1, 3)
-        fields = torch.arange(self.num_fields, device=scores.device)
-        indices = torch.stack(
-            (torch.zeros_like(fields), fields * 2 + 1, fields * 2 + 2), dim=-1
-        )
-        indices = indices[None, :, None, :].expand_as(local)
-        logits = local.new_full(
-            (*local.shape[:-1], self.num_labels), torch.finfo(local.dtype).min
-        )
-        return logits.scatter(-1, indices, local)
+        label_ids = [
+            self.layout.label_ids_for_head(head)
+            for head in range(self.layout.num_heads)
+        ]
+        local_scores = scores.split([len(ids) for ids in label_ids], dim=-1)
+        heads = []
+        for local, ids in zip(local_scores, label_ids, strict=True):
+            indices = torch.tensor(ids, device=scores.device).expand_as(local)
+            logits = local.new_full(
+                (*local.shape[:-1], self.num_labels), torch.finfo(local.dtype).min
+            )
+            heads.append(logits.scatter(-1, indices, local))
+        return torch.stack(heads, dim=1)

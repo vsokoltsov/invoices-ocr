@@ -1,6 +1,7 @@
 """Join nearby address spans without using reference annotations."""
 
 import math
+import re
 from dataclasses import dataclass
 from statistics import median
 
@@ -65,15 +66,59 @@ class AddressReconstructor:
         a, b = left["bbox"], right["bbox"]
         dx = max(0, a[0] - b[2], b[0] - a[2])
         dy = max(0, a[1] - b[3], b[1] - a[3])
-        overlap_y = min(a[3], b[3]) - max(a[1], b[1])
-        same_line = overlap_y >= 0.5 * min(a[3] - a[1], b[3] - b[1])
+        same_line = self._same_line(left, right)
         overlap_x = min(a[2], b[2]) - max(a[0], b[0])
         aligned = overlap_x >= 0.5 * min(a[2] - a[0], b[2] - b[0])
         aligned = aligned or abs(a[0] - b[0]) <= 2 * height
         if not (same_line or aligned):
             return math.inf
+        if same_line and dy == 0 and gap_ratio > 0:
+            gap_ratio = max(gap_ratio, 4.0)
         distance = math.hypot(dx, dy) / height
         return distance if distance <= gap_ratio else math.inf
+
+    @staticmethod
+    def _same_line(left: dict, right: dict) -> bool:
+        """Check whether the two boxes share a visual line."""
+        a, b = left["bbox"], right["bbox"]
+        overlap = min(a[3], b[3]) - max(a[1], b[1])
+        return overlap >= 0.5 * min(a[3] - a[1], b[3] - b[1])
+
+    @staticmethod
+    def _blocks_vertical_merge(group: list[dict], span: dict, same_line: bool) -> bool:
+        """Keep new address blocks and contact details on separate lines."""
+        if same_line:
+            return False
+        text = span["text"].strip().lower()
+        if text.startswith(
+            (
+                "remit to",
+                "bill to",
+                "ship to",
+                "sold to",
+                "mail to",
+                "pay to",
+                "send payment to",
+                "phone",
+                "tel:",
+                "tel ",
+                "telephone",
+                "fax",
+                "email",
+                "e-mail",
+                "www.",
+                "http",
+            )
+        ):
+            return True
+        if not re.match(r"^p\.?\s*o\.?\s*box\b", text):
+            return False
+        block = "\n".join(member["text"] for member in group)
+        return bool(
+            re.search(
+                r"\b(?:\d{5}(?:-\d{4})?|p\.?\s*o\.?\s*box)\b", block, re.IGNORECASE
+            )
+        )
 
     @staticmethod
     def _assemble(fragments: list[dict]) -> dict:
@@ -156,8 +201,14 @@ class AddressReconstructor:
                     if height <= 0 or box[3] - box[1] > self.max_height_ratio * height:
                         continue
                     distance = min(
-                        self._distance(member, span, height, gap_ratio)
-                        for member in group
+                        (
+                            self._distance(member, span, height, gap_ratio)
+                            for member in group
+                            if not self._blocks_vertical_merge(
+                                group, span, self._same_line(member, span)
+                            )
+                        ),
+                        default=math.inf,
                     )
                     if math.isfinite(distance):
                         choices.append((distance, index))

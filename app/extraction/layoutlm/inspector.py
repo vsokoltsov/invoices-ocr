@@ -17,6 +17,7 @@ from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.field_window import FieldWindow
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.layoutlm.visualization import ErrorPageRenderer
@@ -164,6 +165,10 @@ class EntityErrorInspector:
         criterion = torch.nn.CrossEntropyLoss(ignore_index=metrics.ignore_index)
         predictions, errors = [], []
         dataset = cast(InvoiceDataset, loader.dataset)
+        layout = FieldHeadLayout.from_schema(
+            self.label_schema,
+            ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {}),
+        )
         window_index = 0
         for batch in loader:
             labels = batch["labels"].to(self.device)
@@ -194,15 +199,7 @@ class EntityErrorInspector:
                     "document_id": page["document_id"],
                     "page": page["page"],
                     "window_index": window_index + index,
-                    **(
-                        {
-                            "field": list(self.label_schema.field_to_entity)[
-                                window.head_index
-                            ]
-                        }
-                        if window.head_index is not None
-                        else {}
-                    ),
+                    **layout.report_columns(window.head_index),
                 }
                 predictions.extend(
                     {**metadata, **row}
@@ -247,7 +244,13 @@ class EntityErrorInspector:
         result = metrics.compute()
         report = pd.DataFrame(result.entity_report).T.assign(epoch=epoch)
         error_frame = (
-            pd.DataFrame(errors).reindex(columns=self.error_columns).assign(epoch=epoch)
+            pd.DataFrame(errors)
+            .reindex(
+                columns=[*self.error_columns, "head"]
+                if words and "head" in words[0]
+                else self.error_columns
+            )
+            .assign(epoch=epoch)
         )
         word_frame = pd.DataFrame(words).assign(epoch=epoch)
         document_metrics = DocumentJSONInspector(self.label_schema).save(

@@ -54,7 +54,7 @@ class TrainingCallback:
         pass
 
     def on_best(self, epoch: int, score: float, state: dict[str, torch.Tensor]) -> None:
-        """Handle a strict improvement in the validation score.
+        """Handle a new best validation result.
 
         Args:
             epoch: One-based epoch number.
@@ -263,8 +263,8 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         """Run additional epochs and restore the best validation weights.
 
         Loaded weights can establish a validation baseline. Later weights are
-        copied to the CPU only on a strict score improvement. Callbacks receive
-        selected weights for persistence. Early stopping is normal completion;
+        copied to the CPU when the score improves or a tied score has lower
+        loss. Callbacks receive selected weights for persistence. Early stopping is normal completion;
         failures propagate without restoring weights.
 
         Returns:
@@ -275,6 +275,7 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         """
         self.model.to(self.device)
         best_score = -math.inf
+        best_loss = math.inf
         best_state = None
         best_epoch = self.start_epoch
         stale_epochs = 0
@@ -286,6 +287,7 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
             if not math.isfinite(baseline.score):
                 raise FloatingPointError("Initial validation score is not finite")
             best_score = float(baseline.score)
+            best_loss = float(baseline.loss)
             best_state = self.snapshot()
             for callback in callbacks:
                 callback.on_best(self.start_epoch, best_score, best_state)
@@ -322,16 +324,22 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
                 val_loss=validation.loss,
                 val_f1=validation.score,
             )
-            if validation.score > best_score:
+            score_improved = validation.score > best_score
+            stale_epochs = 0 if score_improved else stale_epochs + 1
+            tied_loss_improved = (
+                best_epoch > self.start_epoch
+                and validation.score == best_score
+                and math.isfinite(validation.loss)
+                and validation.loss < best_loss
+            )
+            if score_improved or tied_loss_improved:
                 best_score = float(validation.score)
+                best_loss = float(validation.loss)
                 best_epoch = epoch
-                stale_epochs = 0
                 # Clone to keep subsequent optimizer updates out of this snapshot.
                 best_state = self.snapshot()
                 for callback in callbacks:
                     callback.on_best(epoch, best_score, best_state)
-            else:
-                stale_epochs += 1
             # Persist improved weights before diagnostics or history can fail.
             history_frame = pd.DataFrame(history)
             for callback in callbacks:

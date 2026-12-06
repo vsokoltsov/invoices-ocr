@@ -7,7 +7,11 @@ import pandas as pd
 
 from app.extraction.layoutlm.address import AddressReconstructor
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
-from app.extraction.layoutlm.occurrence import FieldOccurrenceEvaluator
+from app.extraction.layoutlm.head_layout import ClassifierMode
+from app.extraction.layoutlm.occurrence import (
+    FieldOccurrenceEvaluator,
+    FieldValueNormalizer,
+)
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
 from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.schema import InvoiceLabelSchema
@@ -35,6 +39,18 @@ class DocumentJSONInspector:
     def _whitespace(value):
         """Collapse whitespace only; keep case, punctuation, and numeric format."""
         return " ".join(value.split()) if isinstance(value, str) else value
+
+    def _reference_values(self, source: dict) -> dict:
+        """Read the canonical reference value for each configured field."""
+        result = {}
+        for field in self.schema.field_to_entity:
+            group, key = field.split(".", 1)
+            annotation = source.get(group, {}).get(key)
+            value = (
+                annotation.get("value") if isinstance(annotation, dict) else annotation
+            )
+            result.setdefault(group, {})[key] = value
+        return result
 
     def inspect(
         self,
@@ -71,8 +87,13 @@ class DocumentJSONInspector:
             if document_id in references and references[document_id] != source:
                 raise ValueError(f"Conflicting source JSON for document {document_id}")
             references[document_id] = source
-        independent = "field" in words
-        name_gap = 0.0 if independent else self.address_name_gap_ratio
+        classifier = ClassifierMode.SINGLE
+        if "head" in words:
+            classifier = ClassifierMode.GROUPED
+        elif "field" in words:
+            classifier = ClassifierMode.INDEPENDENT
+        multi_head = classifier != ClassifierMode.SINGLE
+        name_gap = 0.0 if multi_head else self.address_name_gap_ratio
         builder = InvoiceJSONBuilder(
             self.schema,
             self.join_address_fragments,
@@ -88,7 +109,7 @@ class DocumentJSONInspector:
             ]
             predicted = builder.build(entities)
             matches = builder.matches(entities)
-            reference = builder.reference_values(source)
+            reference = self._reference_values(source)
             fields, evaluations = [], {}
             for field in self.schema.field_to_entity:
                 group, key = field.split(".", 1)
@@ -104,12 +125,18 @@ class DocumentJSONInspector:
                 present = bool(accepted)
                 returned = actual is not None and actual != ""
                 exact = actual in accepted or (not present and not returned)
-                normalized = any(
+                whitespace = any(
                     self._whitespace(actual) == self._whitespace(value)
                     for value in accepted
                 ) or (not present and not returned)
+                accepted_text = [str(value) for value in accepted]
+                normalized = FieldValueNormalizer.is_normalized_match(
+                    field, actual, accepted_text, present=present, returned=returned
+                )
+                anls = FieldValueNormalizer.best_anls(actual, accepted_text)
                 evaluation["selected_exact_match"] = exact
-                evaluation["selected_whitespace_match"] = normalized
+                evaluation["selected_whitespace_match"] = whitespace
+                evaluation["selected_normalized_match"] = normalized
                 status = "absent"
                 if present:
                     status = (
@@ -129,7 +156,9 @@ class DocumentJSONInspector:
                         "expected": present,
                         "returned": returned,
                         "exact_match": exact,
-                        "whitespace_match": normalized,
+                        "whitespace_match": whitespace,
+                        "normalized_match": normalized,
+                        "anls": anls,
                         "status": status,
                         "epoch": epoch,
                         "candidate_count": len(matches[field]),
@@ -154,23 +183,33 @@ class DocumentJSONInspector:
                     "whitespace_match": all(
                         field["whitespace_match"] for field in fields
                     ),
+                    "normalized_match": all(
+                        field["normalized_match"] for field in fields
+                    ),
                 }
             )
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
                 "selection": "highest mean word confidence; reading order breaks ties",
-                "total_selection": "highest mean word confidence on the last page with a subtotal.total candidate",
+                "total_selection": (
+                    "Join nearby currency and amount spans on the same line. Group "
+                    "equal amounts and attach truncated amounts by prefix. Use the last "
+                    "page with an amount that repeats across pages or has confidence "
+                    "of at least max(0.55, best amount confidence minus 0.20). Use the "
+                    "last amount page if none meet these rules. Rank by page confidence "
+                    "and reading order. Prefer standard two-decimal text in the winner."
+                ),
                 "join_address_fragments": self.join_address_fragments,
-                "classifier": "independent_bio_v1" if independent else "single_bio_v1",
+                "classifier": classifier.classifier_id,
                 "address_gap_ratio": self.address_gap_ratio,
                 "address_gap_ratios": AddressReconstructor(
                     self.address_gap_ratio
                 ).gap_ratios,
                 "address_grouping": "same document, page, and address field; aligned gaps in median OCR word heights; maximum block height 12 word heights",
                 "address_name_gap_ratio": name_gap,
-                "address_name_association": "disabled; membership predicted by independent field heads"
-                if independent
+                "address_name_association": "disabled; membership predicted by separate classifier heads"
+                if multi_head
                 else "same document, page, and role; name above or to the left; mutually nearest pair with distance advantage greater than 0.5 OCR word heights; maximum block height 12 word heights",
                 "confidence": "mean word probability; not calibrated",
                 "page_base": 0,
@@ -201,6 +240,10 @@ class DocumentJSONInspector:
                     "whitespace_accuracy": float(expected.whitespace_match.mean())
                     if count
                     else None,
+                    "normalized_accuracy": float(expected.normalized_match.mean())
+                    if count
+                    else None,
+                    "mean_anls": float(expected.anls.mean()) if count else None,
                     "missing": missing,
                     "missing_rate": missing / count if count else None,
                     "reference_absent": absent,
@@ -221,6 +264,10 @@ class DocumentJSONInspector:
             / len(documents),
             "whitespace_document_accuracy": sum(
                 doc["whitespace_match"] for doc in documents
+            )
+            / len(documents),
+            "normalized_document_accuracy": sum(
+                doc["normalized_match"] for doc in documents
             )
             / len(documents),
             "fields": metrics,

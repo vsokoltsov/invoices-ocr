@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.aggregates.layoutlm.params import LayoutLMDevice
 from app.aggregates.pipeline import BertRunMode, PipelineExecution
 from app.datasets.docile.enums import DocileSplit
+from app.extraction.layoutlm.head_layout import ClassifierMode
 
 
 class DocileInvoicesConfig(BaseSettings):
@@ -219,6 +220,25 @@ class LayoutLMConfig(BaseSettings):
     DEVICE: LayoutLMDevice = Field(
         default=LayoutLMDevice.AUTO,
         description="Training device: auto, cpu, cuda, or mps.",
+    )
+    CLASSIFIER_MODE: ClassifierMode = Field(
+        default=ClassifierMode.GROUPED, description="Scope of each BIO classifier head."
+    )
+    CLASSIFIER_LR_MULTIPLIER: float = Field(
+        default=5.0,
+        gt=0,
+        description="Classifier learning rate relative to the backbone rate.",
+    )
+    BACKGROUND_WEIGHT: float = Field(
+        default=0.35, gt=0, le=1, description="Loss weight for the background label."
+    )
+    WINDOW_STRIDE: int = Field(
+        default=128,
+        ge=0,
+        description="Maximum number of token pieces shared by adjacent windows.",
+    )
+    USE_OFFICIAL_SPLIT: bool = Field(
+        default=True, description="Use official DocILE partitions when available."
     )
 
 

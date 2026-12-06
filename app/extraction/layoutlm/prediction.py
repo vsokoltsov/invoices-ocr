@@ -1,11 +1,13 @@
 """Decode LayoutLM word predictions into document fields."""
 
 import json
+import math
 from dataclasses import dataclass
 
 import pandas as pd
 
 from app.extraction.layoutlm.address import AddressNameAssociator, AddressReconstructor
+from app.extraction.layoutlm.total import TotalCandidateMerger, TotalSelector
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -34,10 +36,11 @@ class LayoutLMSpanDecoder:
         Returns:
             Field spans with page word offsets, boxes, text, and confidence.
         """
-        if "field" in words:
+        head_column = "head" if "head" in words else "field"
+        if head_column in words:
             return [
                 span
-                for _, group in words.groupby("field", sort=False)
+                for _, group in words.groupby(head_column, sort=False)
                 for span in self._decode(group)
             ]
         return self._decode(words)
@@ -132,7 +135,7 @@ class InvoiceJSONBuilder:
         AddressNameAssociator(self.address_name_gap_ratio)
 
     def _candidates(self, entities: list[dict]) -> list[dict]:
-        """Use the same address blocks for selected values and occurrence scores."""
+        """Use the same reconstructed spans for selection and occurrence scores."""
         grouped = (
             entities
             if self.join_address_fragments
@@ -143,36 +146,62 @@ class InvoiceJSONBuilder:
             if self.join_address_fragments
             else AddressNameAssociator(self.address_name_gap_ratio).associate(grouped)
         )
-        return sorted(associated, key=lambda span: (span["page"], span["start"]))
+        merged = TotalCandidateMerger().merge(associated)
+        return sorted(merged, key=lambda span: (span["page"], span["start"]))
+
+    @staticmethod
+    def _address_score(address: dict, names: list[dict]) -> float:
+        """Give a small selection bonus to addresses aligned with their role name."""
+        associator = AddressNameAssociator(gap_ratio=2.5)
+        box = address["bbox"]
+        for name in names:
+            if (
+                name.get("document_id") != address.get("document_id")
+                or name["page"] != address["page"]
+            ):
+                continue
+            other = name["bbox"]
+            intersects = min(box[2], other[2]) > max(box[0], other[0]) and min(
+                box[3], other[3]
+            ) > max(box[1], other[1])
+            if intersects or math.isfinite(associator._distance(name, address)):
+                return address["confidence"] + 0.05
+        return address["confidence"]
 
     def build(self, entities: list[dict]) -> dict:
-        """Select totals on their last candidate page and other fields by confidence.
+        """Select invoice values from predictions for one document.
 
         Args:
             entities: Spans for one document, with canonical field-path labels.
 
         Returns:
             Nested invoice JSON. Fields without candidates contain None. Tied
-            candidates use the first occurrence in page reading order. Nearby
-            aligned address fragments form one candidate on the same page.
-            subtotal.total uses the most confident candidate on the last page
-            with a total prediction, even when an earlier page is more confident.
+            candidates use the first occurrence in page reading order. Totals
+            use amount clusters. Addresses can use nearby names of the same role.
         """
         result = {}
         ordered = self._candidates(entities)
         for field in self.schema.field_to_entity:
             group, key = field.split(".", 1)
             candidates = [span for span in ordered if span["label"] == field]
-            if candidates and field == "subtotal.total":
-                last_page = max(span["page"] for span in candidates)
-                candidates = [span for span in candidates if span["page"] == last_page]
             value = None
-            if (
+            if field == "subtotal.total":
+                value = TotalSelector().select(candidates)
+            elif (
                 candidates
                 and self.join_address_fragments
                 and field.endswith("_address")
             ):
                 value = "\n".join(dict.fromkeys(span["text"] for span in candidates))
+            elif len(candidates) > 1 and field in {
+                "invoice.client_address",
+                "invoice.seller_address",
+            }:
+                role = field.replace("_address", "_name")
+                names = [span for span in ordered if span["label"] == role]
+                value = max(
+                    candidates, key=lambda span: self._address_score(span, names)
+                )["text"]
             elif candidates:
                 value = max(candidates, key=lambda span: span["confidence"])["text"]
             result.setdefault(group, {})[key] = value
@@ -219,22 +248,3 @@ class InvoiceJSONBuilder:
             ]
             for field in self.schema.field_to_entity
         }
-
-    def reference_values(self, source: dict) -> dict:
-        """Read canonical values from source JSON, without using OCR labels.
-
-        Args:
-            source: DocILE json_data with value, bbox, and pages per field.
-
-        Returns:
-            The configured fields with source values or None when absent.
-        """
-        result = {}
-        for field in self.schema.field_to_entity:
-            group, key = field.split(".", 1)
-            annotation = source.get(group, {}).get(key)
-            value = (
-                annotation.get("value") if isinstance(annotation, dict) else annotation
-            )
-            result.setdefault(group, {})[key] = value
-        return result

@@ -18,6 +18,7 @@ from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.metrics import EpochMetrics
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
@@ -59,6 +60,81 @@ def overlapping_pages(document_row):
     frame = pd.DataFrame([vars(document_row)])
     pages, rejected = processor.run(frame)
     assert rejected.empty
+    return schema, processor, frame, pages
+
+
+@pytest.fixture
+def grouped_pages(document_row, tmp_path):
+    """Use competing fields in the same head and overlapping fields across heads."""
+    schema = InvoiceLabelSchema(
+        {
+            "invoice.invoice_number": "INVOICE_NUMBER",
+            "invoice.seller_address": "SELLER_ADDRESS",
+            "invoice.seller_name": "SELLER_NAME",
+            "subtotal.total": "TOTAL",
+            "invoice.client_name": "CLIENT_NAME",
+            "invoice.client_address": "CLIENT_ADDRESS",
+        }
+    )
+    source = json.loads(document_row.json_data)
+    source["invoice"]["seller_name"].update(value="BB", source_values=["BB"])
+    for field, page, box, value in (
+        ("seller_address", 0, [0.29, 0.09, 0.55, 0.22], "BB"),
+        ("client_name", 0, [0.1, 0.1, 0.2, 0.2], "A"),
+        ("client_address", 0, [0.05, 0.05, 0.25, 0.55], "A C"),
+        ("invoice_number", 1, [0.05, 0.05, 0.7, 0.3], "A"),
+    ):
+        source["invoice"][field] = {
+            "value": value,
+            "source_values": [value],
+            "pages": [page],
+            "bbox": [box],
+        }
+    source["subtotal"] = {
+        "total": {
+            "value": "Other",
+            "source_values": ["Other"],
+            "pages": [1],
+            "bbox": [[0.1, 0.1, 0.4, 0.2]],
+        }
+    }
+    document_row.json_data = source
+    document_row.text_with_boxes.append(
+        {"text": "A", "start": 13, "page": 1, "bbox": [0.5, 0.1, 0.6, 0.2]}
+    )
+    processor = InvoicePreprocessor(
+        schema.field_to_entity, classifier_mode=ClassifierMode.GROUPED
+    )
+    frame = pd.DataFrame([vars(document_row)])
+    step = ModelPreparation("layoutlm", processor, tmp_path / "rejected.csv")
+    prepared = step(frame)
+    configuration = json.loads(prepared.iloc[0].prepared_records)["configuration"]
+    assert configuration["version"] == 3
+    assert configuration["classifier"] == "grouped_bio_v1"
+    assert configuration["head_groups"] == [
+        ["SELLER_NAME", "CLIENT_NAME"],
+        ["SELLER_ADDRESS", "CLIENT_ADDRESS"],
+        ["INVOICE_NUMBER", "TOTAL"],
+    ]
+    pages = step.load(prepared)
+    assert pages is not None
+    assert [
+        [[schema.id2label[label] for label in sequence] for sequence in page["labels"]]
+        for page in pages
+    ] == [
+        [
+            ["B-CLIENT_NAME", "B-SELLER_NAME", "O"],
+            ["B-CLIENT_ADDRESS", "B-SELLER_ADDRESS", "B-CLIENT_ADDRESS"],
+            ["O", "O", "O"],
+        ],
+        [["O", "O"], ["O", "O"], ["B-TOTAL", "B-INVOICE_NUMBER"]],
+    ]
+    independent = ModelPreparation(
+        "layoutlm",
+        InvoicePreprocessor(schema.field_to_entity, independent_fields=True),
+        tmp_path / "independent.csv",
+    )
+    assert step.load(independent(frame)) is None
     return schema, processor, frame, pages
 
 
@@ -119,15 +195,18 @@ def test_prepared_cache_requires_overlapping_targets(overlapping_pages, tmp_path
         step.load(prepared)
 
 
-def test_independent_heads_train_inspect_debug_and_reload(
-    overlapping_pages,
+@pytest.mark.parametrize("prepared_pages", ["overlapping_pages", "grouped_pages"])
+def test_multi_head_models_train_inspect_debug_and_reload(
+    request,
+    prepared_pages,
     layout_tokenizer,
     image_processor,
     layout_backbone,
     tmp_path,
     monkeypatch,
 ):
-    schema, _, _, pages = overlapping_pages
+    schema, processor, _, pages = request.getfixturevalue(prepared_pages)
+    layout = processor.layout
     artifacts = LayoutLMArtifacts(
         tmp_path / "run", diagnostics_dir=tmp_path / "diagnostics"
     )
@@ -144,13 +223,15 @@ def test_independent_heads_train_inspect_debug_and_reload(
             sample["labels"].eq(-100), sample["word_ids"].eq(-1).expand(3, -1)
         )
         valid = sample["word_ids"].ge(0)
-        assert not sample["labels"][:, valid][:, 0].eq(torch.tensor([2, 4, 6])).any()
+        assert all(
+            label == 0 or label % 2 == 1 for label in sample["labels"][:, valid][:, 0]
+        )
     model = LayoutLMFieldExtractor(
         "local-tiny",
         schema.num_labels,
         schema.id2label,
         schema.label2id,
-        independent_fields=True,
+        classifier_mode=layout.mode,
     )
     loader = DataLoader(dataset, batch_size=2)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
@@ -181,23 +262,31 @@ def test_independent_heads_train_inspect_debug_and_reload(
     before = model.classifier.weight.detach().clone()
     history = trainer.train()
     assert math.isfinite(history.iloc[0].validation_loss)
+    head_sizes = [
+        len(layout.label_ids_for_head(head)) for head in range(layout.num_heads)
+    ]
     assert all(
-        (before - model.classifier.weight).reshape(3, 3, -1).abs().sum(dim=(1, 2)) > 0
+        delta.abs().sum() > 0
+        for delta in (before - model.classifier.weight).split(head_sizes)
     )
     audit = pd.read_csv(tmp_path / "diagnostics/word_predictions.csv")
-    assert set(audit.field) == set(schema.field_to_entity)
+    assert set(audit.field) == set(layout.head_names)
+    if layout.mode == ClassifierMode.GROUPED:
+        assert set(audit["head"]) == {0, 1, 2}
     assert audit.groupby(["document_id", "page", "word_index"]).size().eq(3).all()
-    assert (
-        json.loads((tmp_path / "diagnostics/prediction_contract.json").read_text())[
-            "address_name_gap_ratio"
-        ]
-        == 0
+    contract = json.loads(
+        (tmp_path / "diagnostics/prediction_contract.json").read_text()
     )
+    assert contract["address_name_gap_ratio"] == 0
+    assert contract["classifier"] == layout.classifier_id
     debug = json.loads(
         (tmp_path / "debug/word_debug.jsonl").read_text().splitlines()[0]
     )
-    assert debug["field"] == "subtotal.total"
-    assert set(debug["probabilities"]) == {"O", "B-TOTAL", "I-TOTAL"}
+    total_head = layout.head_for_field("subtotal.total")
+    assert debug["field"] == layout.head_names[total_head]
+    assert set(debug["probabilities"]) == {
+        schema.id2label[index] for index in layout.label_ids_for_head(total_head)
+    }
     assert math.isfinite(debug["captum"]["convergence_delta"])
     fetch = Mock(side_effect=AssertionError("Checkpoint reload must work offline"))
     monkeypatch.setattr(AutoModel, "from_pretrained", fetch)
@@ -205,7 +294,10 @@ def test_independent_heads_train_inspect_debug_and_reload(
         artifacts, torch.device("cpu")
     ).load()
     assert restored.independent_fields
-    assert checkpoint["classifier"] == "independent_bio_v1"
+    assert checkpoint["classifier"] == layout.classifier_id
+    assert restored.classifier_mode == layout.mode
+    if layout.mode == ClassifierMode.GROUPED:
+        assert checkpoint["head_groups"] == [list(group) for group in layout.groups]
     assert restored_schema.labels == schema.labels
     inputs = {
         key: value
@@ -216,13 +308,14 @@ def test_independent_heads_train_inspect_debug_and_reload(
         model.eval()
         logits = model(**inputs)
         torch.testing.assert_close(logits, restored(**inputs))
-    assert logits.shape[1:] == (3, 8, 7)
+    assert logits.shape[1:] == (3, 8, schema.num_labels)
     probabilities = logits.softmax(-1)
     torch.testing.assert_close(
         probabilities.sum(-1), torch.ones_like(probabilities[..., 0])
     )
-    assert probabilities[:, 0, :, 3:].eq(0).all()
-    assert probabilities[:, 1, :, 1:3].eq(0).all()
+    for head in range(layout.num_heads):
+        inactive = sorted(set(schema.id2label) - set(layout.label_ids_for_head(head)))
+        assert probabilities[:, head, :, inactive].eq(0).all()
     fetch.assert_not_called()
 
 

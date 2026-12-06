@@ -54,8 +54,14 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
             result[f"occurrence_{key}"] = float(occurrences[key])
         if occurrences["candidate_recall"] is not None:
             result["candidate_recall"] = float(occurrences["candidate_recall"])
+        if "spatial_f1" in occurrences:
+            result["spatial_occurrence_f1"] = float(occurrences["spatial_f1"])
         for key in ("exact_document_accuracy", "whitespace_document_accuracy"):
             result[key] = float(self.document_metrics[key])
+        if "normalized_document_accuracy" in self.document_metrics:
+            result["normalized_document_accuracy"] = float(
+                self.document_metrics["normalized_document_accuracy"]
+            )
         return result
 
 

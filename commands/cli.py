@@ -221,7 +221,7 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
         preprocessor = LayoutLMPreprocessor(
             fields=InvoiceLabelSchema().field_to_entity,
             min_coverage=args.MIN_WORD_COVERAGE,
-            independent_fields=True,
+            classifier_mode=args.CLASSIFIER_MODE,
         )
     output = Path(args.OUTPUT_PATH).expanduser().resolve()
     path = InvoicePreprocess(
@@ -396,12 +396,16 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
             default=model_config.DATASET_PATH,
             help="Exported invoice Parquet or CSV; defaults to the model dataset path.",
         )
-        selected = "LINE_ITEMS_ONLY" if model_name == "bert" else "MIN_WORD_COVERAGE"
+        selected = (
+            {"LINE_ITEMS_ONLY"}
+            if model_name == "bert"
+            else {"MIN_WORD_COVERAGE", "CLASSIFIER_MODE"}
+        )
         add_config_options(
             model_preprocess,
             model_config,
             exclude=tuple(
-                name for name in type(model_config).model_fields if name != selected
+                name for name in type(model_config).model_fields if name not in selected
             ),
         )
         model_preprocess.add_argument(

@@ -1,11 +1,19 @@
+import copy
 import json
+from decimal import Decimal
 
 import pandas as pd
 import pytest
 
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
+from app.extraction.layoutlm.metrics import EpochMetricsResult, ValidationMetricsResult
+from app.extraction.layoutlm.occurrence import (
+    FieldOccurrenceEvaluator,
+    FieldValueNormalizer,
+)
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
+from app.extraction.layoutlm.total import TotalCandidateMerger
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -163,14 +171,20 @@ def test_document_comparison_uses_source_values_and_keeps_missing_and_extra_fiel
     assert by_field["subtotal.total"]["unexpected_rate"] == 1
 
 
-@pytest.mark.parametrize("failure", ["missing", "conflicting"])
+@pytest.mark.parametrize("failure", ["missing", "invalid", "conflicting", "empty"])
 def test_document_inspection_exposes_unavailable_source_references(tmp_path, failure):
-    pages = [{"document_id": "a", "reference_json": {}}]
+    pages: list[dict] = [{"document_id": "a", "reference_json": {}}]
+    message = "source JSON"
     if failure == "missing":
         pages[0].pop("reference_json")
+    elif failure == "invalid":
+        pages[0]["reference_json"] = "[]"
+    elif failure == "empty":
+        pages.clear()
+        message = "No document pages"
     else:
         pages.append({"document_id": "a", "reference_json": {"invoice": {}}})
-    with pytest.raises(ValueError, match="source JSON"):
+    with pytest.raises(ValueError, match=message):
         DocumentJSONInspector(InvoiceLabelSchema()).save(
             pd.DataFrame(), pages, LayoutLMArtifacts(tmp_path), epoch=1
         )
@@ -240,8 +254,6 @@ def test_all_fields_keep_candidates_and_score_selection_separately(tmp_path):
 
 
 def test_occurrence_matching_reassigns_pairs_and_requires_page_text_and_location():
-    from app.extraction.layoutlm.occurrence import FieldOccurrenceEvaluator
-
     evaluator = FieldOccurrenceEvaluator()
     annotation = {
         "source_values": ["A\nB", "A B"],
@@ -265,6 +277,8 @@ def test_occurrence_matching_reassigns_pairs_and_requires_page_text_and_location
     assert evaluator.evaluate(predictions, None, None)["false_positives"] == 5
     unavailable = evaluator.evaluate(predictions, {"value": "A B"}, "A B")
     assert unavailable["true_positives"] is None
+    for key in ("pairs", "true_positives", "false_positives", "false_negatives"):
+        assert unavailable[f"spatial_{key}"] is None
     assert not unavailable["occurrences_available"]
     with pytest.raises(ValueError, match="equal lengths"):
         evaluator.evaluate([], {**annotation, "pages": [0]}, "A B")
@@ -323,8 +337,6 @@ def test_selected_values_accept_complete_alternatives_for_every_field(
 
 
 def test_reference_value_fallback_is_used_only_when_source_values_are_missing():
-    from app.extraction.layoutlm.occurrence import FieldOccurrenceEvaluator
-
     evaluator = FieldOccurrenceEvaluator()
     assert evaluator.accepted_values({"value": "old"}, "old") == ["old"]
     assert evaluator.accepted_values({"source_values": []}, "old") == []
@@ -358,3 +370,235 @@ def test_total_selection_uses_last_candidate_page_and_keeps_all_candidates():
     }
     assert len(builder.matches(entities)["subtotal.total"]) == 3
     assert builder.build([]) == {"subtotal": {"total": None, "tax": None}}
+
+
+def test_occurrence_matching_rejects_invalid_overlap_threshold() -> None:
+    with pytest.raises(ValueError, match="min_iou"):
+        FieldOccurrenceEvaluator(min_iou=0)
+
+
+@pytest.mark.parametrize(
+    "field,entity,prediction,reference,normalized,anls",
+    [
+        ("subtotal.total", "TOTAL", "$401.50", "401.50", True, 6 / 7),
+        ("subtotal.total", "TOTAL", "$2.250.00", "$2,250.00", True, 8 / 9),
+        (
+            "invoice.seller_address",
+            "SELLER_ADDRESS",
+            "NEWYORKNY",
+            "NEW YORK NY",
+            True,
+            9 / 11,
+        ),
+        ("invoice.seller_name", "SELLER_NAME", "ACNE", "ACME", False, 0.75),
+    ],
+)
+def test_inspection_reports_spatial_and_normalized_scores(
+    field: str,
+    entity: str,
+    prediction: str,
+    reference: str,
+    normalized: bool,
+    anls: float,
+) -> None:
+    group, key = field.split(".")
+    annotation = {
+        "value": reference,
+        "source_values": [reference],
+        "pages": [0],
+        "bbox": [[0.1, 0.1, 0.2, 0.2]],
+    }
+    words = pd.DataFrame(
+        [
+            {
+                "document_id": "doc",
+                "page": 0,
+                "word_index": 0,
+                "text": prediction,
+                "bbox": [100, 100, 200, 200],
+                "predicted_label": f"B-{entity}",
+                "confidence": 0.9,
+            }
+        ]
+    )
+    payload, fields, metrics = DocumentJSONInspector(
+        InvoiceLabelSchema({field: entity})
+    ).inspect(
+        words,
+        [{"document_id": "doc", "reference_json": {group: {key: annotation}}}],
+        epoch=1,
+    )
+    document = payload["documents"][0]
+    evaluation = document["field_evaluation"][field]
+    assert evaluation["true_positives"] == 0
+    assert evaluation["spatial_true_positives"] == 1
+    assert evaluation["spatial_pairs"] == [
+        {"prediction_index": 0, "reference_index": 0, "iou": 1.0}
+    ]
+    assert evaluation["selected_normalized_match"] is normalized
+    assert document["normalized_match"] is normalized
+    assert bool(fields.iloc[0].normalized_match) is normalized
+    assert fields.iloc[0].anls == pytest.approx(anls)
+    assert metrics["fields"][0]["normalized_accuracy"] == int(normalized)
+    assert metrics["fields"][0]["mean_anls"] == pytest.approx(anls)
+    assert metrics["occurrences"]["spatial_f1"] == 1.0
+    assert metrics["occurrences"]["f1"] == 0.0
+    scores = ValidationMetricsResult(
+        EpochMetricsResult(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, {}),
+        0.0,
+        0.0,
+        0.0,
+        {},
+        document_metrics=metrics,
+    ).scalars
+    assert scores["spatial_occurrence_f1"] == 1.0
+    assert scores["normalized_document_accuracy"] == int(normalized)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (" US$ 1,234.50 CR: ", "1234.50"),
+        ("€ 1.234,50", "1234.50"),
+        ("10.382.62", "10382.62"),
+        ("2,793,00", "2793.00"),
+        ("12,50", "12.50"),
+        ("£12,345", "12345.00"),
+        ("$1,234.567", "1234.57"),
+        ("GBP 372.", "372.00"),
+        ("EUR", None),
+        ("12x.50", None),
+        (None, None),
+    ],
+)
+def test_canonical_amount_handles_currency_and_separators(
+    text: str | None, expected: str | None
+) -> None:
+    assert FieldValueNormalizer.canonical_amount(text) == (
+        Decimal(expected) if expected is not None else None
+    )
+
+
+@pytest.mark.parametrize(
+    "prediction,accepted,expected",
+    [
+        (None, [], 1.0),
+        ("", [], 1.0),
+        (None, ["abc"], 0.0),
+        ("abc", [], 0.0),
+        ("  A\n B ", ["a c", "a b"], 1.0),
+    ],
+)
+def test_best_anls_handles_empty_and_alternate_values(
+    prediction: str | None, accepted: list[str], expected: float
+) -> None:
+    assert FieldValueNormalizer.best_anls(prediction, accepted) == expected
+
+
+def test_total_merge_pairs_nearest_currency_and_amount_in_the_same_line() -> None:
+    entities: list[dict] = []
+    for index, (text, box, confidence) in enumerate(
+        [
+            ("94.95", [140, 101, 180, 110], 0.9),
+            ("USD", [110, 100, 130, 110], 0.7),
+            ("€", [90, 100, 100, 110], 0.6),
+            ("123.45", [140, 112, 180, 122], 0.5),
+        ]
+    ):
+        entities.append(
+            {
+                "document_id": "doc",
+                "label": "subtotal.total",
+                "page": 0,
+                "start": index,
+                "end": index + 1,
+                "text": text,
+                "bbox": box,
+                "confidence": confidence,
+                "source_words": [{"word_index": index, "text": text, "bbox": box}],
+            }
+        )
+    entities[1]["source_words"] += entities[0]["source_words"]
+    original = copy.deepcopy(entities)
+    merged, *unmatched = TotalCandidateMerger().merge(entities)
+    assert merged["text"] == "USD 94.95"
+    assert merged["bbox"] == [110, 100, 180, 110]
+    assert (merged["start"], merged["end"]) == (0, 2)
+    assert merged["confidence"] == pytest.approx(0.8)
+    assert [word["word_index"] for word in merged["source_words"]] == [1, 0]
+    assert unmatched == entities[2:]
+    assert entities == original
+    builder = InvoiceJSONBuilder(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+    assert builder.build(entities)["subtotal"]["total"] == "USD 94.95"
+    assert builder.matches(entities)["subtotal.total"][0]["value"] == "USD 94.95"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"page": 1},
+        {"document_id": "other"},
+        {"label": "subtotal.tax"},
+        {"bbox": [80, 0, 90, 10]},
+        {"bbox": [15, 5, 25, 5]},
+    ],
+)
+def test_total_merge_leaves_ineligible_pairs_alone(change: dict) -> None:
+    common = {
+        "document_id": "doc",
+        "page": 0,
+        "label": "subtotal.total",
+        "confidence": 0.9,
+    }
+    currency = dict(common, text="USD", bbox=[0, 0, 10, 10], start=0, end=1)
+    amount = dict(common, text="94.95", bbox=[15, 0, 25, 10], start=1, end=2)
+    amount.update(change)
+    assert TotalCandidateMerger().merge([currency, amount]) == [currency, amount]
+
+
+def test_total_merge_keeps_currency_suffix_after_amount() -> None:
+    common = {"page": 0, "label": "subtotal.total", "confidence": 0.9}
+    amount = dict(common, text="94.95", bbox=[0, 0, 10, 10], start=0, end=1)
+    currency = dict(common, text="USD", bbox=[15, 0, 25, 10], start=1, end=2)
+    (merged,) = TotalCandidateMerger().merge([currency, amount])
+    assert merged["text"] == "94.95 USD"
+    assert "source_words" not in merged
+
+
+@pytest.mark.parametrize(
+    "candidates,expected",
+    [
+        ([("USD", 0, 0.99)], None),
+        ([("USD", 0, 0.99), ("Other", 0, 0.8)], "Other"),
+        ([("$372.", 0, 0.99), ("$372.00", 0, 0.6)], "$372.00"),
+        ([("$2.250.00", 0, 0.99), ("$2,250.00", 0, 0.6)], "$2,250.00"),
+        ([("10.382.62", 0, 0.99), ("10,382.62", 0, 0.6)], "10,382.62"),
+        ([("25,957.1", 0, 0.99), ("25,957.10", 0, 0.6)], "25,957.10"),
+        (
+            [("25,957.1", 2, 0.99), ("25,957.12", 1, 0.65), ("25,957.17", 0, 0.7)],
+            "25,957.17",
+        ),
+        ([("$372.", 0, 0.99), ("$372.84", 1, 0.35)], "$372.84"),
+        ([("94.95", 0, 0.95), ("95.00", 2, 0.35)], "94.95"),
+        ([("94.95", 0, 0.95), ("95.00", 1, 0.35), ("$95.00", 2, 0.35)], "95.00"),
+        ([("94.95", 0, 0.50), ("95.00", 2, 0.35)], "95.00"),
+        ([("95?", 0, 0.90), ("95?", 2, 0.35)], "95?"),
+    ],
+)
+def test_total_selection_prefers_complete_values_and_eligible_pages(
+    candidates: list[tuple[str, int, float]], expected: str | None
+) -> None:
+    entities = [
+        {
+            "label": "subtotal.total",
+            "text": text,
+            "page": page,
+            "confidence": confidence,
+            "start": index,
+            "end": index + 1,
+            "bbox": [100, 100 + 50 * index, 200, 110 + 50 * index],
+        }
+        for index, (text, page, confidence) in enumerate(candidates)
+    ]
+    builder = InvoiceJSONBuilder(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+    assert builder.build(entities)["subtotal"]["total"] == expected

@@ -49,7 +49,8 @@ def test_cli_exports_model_records_and_rejections_then_training_reuses_them(
     else:
         assert "annotation_without_assigned_words" in report.reason.iloc[0]
         preprocessor = LayoutLMPreprocessor(
-            InvoiceLabelSchema().field_to_entity, independent_fields=True
+            InvoiceLabelSchema().field_to_entity,
+            classifier_mode=settings.LAYOUTLM.CLASSIFIER_MODE,
         )
         step = LayoutLMPreprocess(preprocessor, Mock())
     exported = pd.read_parquet(output)

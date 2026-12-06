@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
 )
@@ -40,15 +41,22 @@ class ModelPreparation(PreprocessStatistics):
                 "fields": schema.field_to_entity,
                 "labels": schema.label2id,
             }
+        layout = self.preprocessor.layout
+        version = {
+            ClassifierMode.SINGLE: 1,
+            ClassifierMode.INDEPENDENT: 2,
+            ClassifierMode.GROUPED: 3,
+        }[layout.mode]
         return {
-            "version": 2 if self.preprocessor.independent_fields else 1,
+            "version": version,
             "model": self.model,
             "fields": self.preprocessor.field_to_entity,
             "labels": self.preprocessor.label2id,
             "min_coverage": self.preprocessor.min_coverage,
+            "classifier": layout.classifier_id,
             **(
-                {"classifier": "independent_bio_v1"}
-                if self.preprocessor.independent_fields
+                {"head_groups": [list(group) for group in layout.groups]}
+                if layout.mode == ClassifierMode.GROUPED
                 else {}
             ),
         }
@@ -126,8 +134,7 @@ class ModelPreparation(PreprocessStatistics):
 
         Returns:
             Prepared records, or None when labels must be built from source
-            annotations. Single-head LayoutLM records cannot supply overlapping
-            targets and are rebuilt when independent heads are requested.
+            annotations. LayoutLM records must match the requested classifier mode.
 
         Raises:
             ValueError: Saved model settings or record membership differ.
@@ -137,20 +144,32 @@ class ModelPreparation(PreprocessStatistics):
         records = []
         for _, row in frame.iterrows():
             payload = json.loads(row.prepared_records)
-            if payload["configuration"] != self.configuration:
-                single_head = {**self.configuration, "version": 1}
-                single_head.pop("classifier", None)
-                if (
-                    isinstance(self.preprocessor, LayoutLMPreprocessor)
-                    and self.preprocessor.independent_fields
-                    and payload["configuration"] == single_head
-                ):
+            stored_config = payload["configuration"]
+            expected = self.configuration
+            if isinstance(self.preprocessor, LayoutLMPreprocessor):
+                stored_config = {
+                    "classifier": ClassifierMode.SINGLE.classifier_id,
+                    **stored_config,
+                }
+                mode = ClassifierMode.from_classifier_id(stored_config["classifier"])
+                architecture_keys = {"classifier", "version", "head_groups"}
+                source_settings = {
+                    key: value
+                    for key, value in stored_config.items()
+                    if key not in architecture_keys
+                }
+                if mode != self.preprocessor.classifier_mode and source_settings == {
+                    key: value
+                    for key, value in expected.items()
+                    if key not in architecture_keys
+                }:
                     print(
-                        "[preprocess] Rebuilding independent field labels from annotations; "
-                        "saved single-head labels are not used.",
+                        f"[preprocess] Rebuilding {self.preprocessor.classifier_mode} "
+                        "labels from annotations.",
                         flush=True,
                     )
                     return None
+            if stored_config != expected:
                 raise ValueError(
                     "Prepared model settings differ; run preprocess again with the training settings"
                 )
@@ -164,12 +183,22 @@ class ModelPreparation(PreprocessStatistics):
                     record["pdf_path"] = row.pdf_path
                     if (
                         isinstance(self.preprocessor, LayoutLMPreprocessor)
-                        and self.preprocessor.independent_fields
+                        and self.preprocessor.classifier_mode
+                        == ClassifierMode.INDEPENDENT
                         and record.get("field_order")
                         != list(self.preprocessor.field_to_entity.values())
                     ):
                         raise ValueError(
                             "Prepared field head order differs from the training schema"
                         )
+                    if (
+                        isinstance(self.preprocessor, LayoutLMPreprocessor)
+                        and self.preprocessor.classifier_mode == ClassifierMode.GROUPED
+                    ):
+                        if record.get("head_groups") != expected["head_groups"]:
+                            raise ValueError(
+                                "Prepared head groups differ from the training schema"
+                            )
+                        record["label2id"] = self.preprocessor.label2id
                 records.append(record)
         return records

@@ -1,7 +1,113 @@
 """Compare predicted field occurrences with original DocILE annotation boxes."""
 
+import re
 from collections import deque
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+
+from rapidfuzz.distance import Levenshtein
+
+
+class FieldValueNormalizer:
+    """Compare selected field values across supported text formats."""
+
+    _CURRENCY = r"(?:US\$|USD|EUR|GBP|\$|€|£|CR)"
+
+    @classmethod
+    def strip_currency(cls, value: str) -> str:
+        """Remove currency prefixes, suffixes, and whitespace."""
+        compact = "".join(value.split())
+        return re.sub(
+            rf"^(?:{cls._CURRENCY})+|(?:{cls._CURRENCY})+$",
+            "",
+            compact,
+            flags=re.IGNORECASE,
+        )
+
+    @classmethod
+    def canonical_amount(cls, value: str | None) -> Decimal | None:
+        """Parse an amount with common separators and round it to cents."""
+        if not value:
+            return None
+        compact = "".join(value.split()).rstrip(".:")
+        negative = False
+        if compact.startswith("(") and compact.endswith(")"):
+            negative = True
+            compact = compact[1:-1]
+        elif compact.startswith(("+", "-")):
+            negative = compact[0] == "-"
+            compact = compact[1:]
+        cleaned = cls.strip_currency(compact).rstrip(".:")
+        if cleaned.startswith(("+", "-")):
+            negative = negative or cleaned[0] == "-"
+            cleaned = cleaned[1:]
+        if not any(char.isdigit() for char in cleaned):
+            return None
+
+        if "," in cleaned and "." in cleaned:
+            separator = max(cleaned.rfind(","), cleaned.rfind("."))
+            whole, fraction = cleaned[:separator], cleaned[separator + 1 :]
+            if fraction.isdecimal() and len(fraction) in (1, 2):
+                cleaned = whole.replace(",", "").replace(".", "") + "." + fraction
+            else:
+                cleaned = cleaned.replace(",", "")
+        elif cleaned.count(".") > 1:
+            parts = cleaned.split(".")
+            if len(parts[-1]) == 2 and all(len(part) == 3 for part in parts[1:-1]):
+                cleaned = "".join(parts[:-1]) + "." + parts[-1]
+        elif "," in cleaned:
+            whole, fraction = cleaned.rsplit(",", 1)
+            separator = "." if len(fraction) == 2 and fraction.isdecimal() else ""
+            cleaned = whole.replace(",", "") + separator + fraction
+
+        try:
+            parsed = Decimal(cleaned).quantize(Decimal("0.01"))
+            return -parsed if negative and parsed != 0 else parsed
+        except InvalidOperation:
+            return None
+
+    @staticmethod
+    def compact_alnum(value: str | None) -> str:
+        """Keep only lowercase letters and digits."""
+        return "".join(char for char in (value or "").lower() if char.isalnum())
+
+    @staticmethod
+    def best_anls(prediction: str | None, accepted: list[str]) -> float:
+        """Return the largest normalized Levenshtein similarity."""
+        if not accepted or not prediction:
+            return float(not accepted and not prediction)
+        actual = " ".join(prediction.lower().split())
+        return max(
+            1.0
+            - Levenshtein.normalized_distance(actual, " ".join(value.lower().split()))
+            for value in accepted
+        )
+
+    @classmethod
+    def is_normalized_match(
+        cls,
+        field: str,
+        actual: str | None,
+        accepted: list[str],
+        *,
+        present: bool,
+        returned: bool,
+    ) -> bool:
+        """Compare amounts by value and other fields by letters and digits."""
+        if not present or not returned:
+            return not present and not returned
+        text = FieldOccurrenceEvaluator.normalize(actual)
+        if any(text == FieldOccurrenceEvaluator.normalize(value) for value in accepted):
+            return True
+        if field in {"subtotal.total", "subtotal.tax"}:
+            amount = cls.canonical_amount(actual)
+            return amount is not None and any(
+                amount == cls.canonical_amount(value) for value in accepted
+            )
+        compact = cls.compact_alnum(actual)
+        return bool(compact) and any(
+            compact == cls.compact_alnum(value) for value in accepted
+        )
 
 
 @dataclass
@@ -15,6 +121,7 @@ class FieldOccurrenceEvaluator:
     min_iou: float = 0.5
 
     def __post_init__(self) -> None:
+        """Require a positive overlap threshold of at most one."""
         if not 0 < self.min_iou <= 1:
             raise ValueError("min_iou must be greater than zero and at most one")
 
@@ -117,6 +224,24 @@ class FieldOccurrenceEvaluator:
                 free = previous
         return {prediction: reference for reference, prediction in owners.items()}
 
+    def _pairs(
+        self,
+        assignment: dict[int, int],
+        predictions: list[dict],
+        references: list[dict],
+    ) -> list[dict]:
+        """Report assigned indices and overlap in prediction order."""
+        return [
+            {
+                "prediction_index": prediction,
+                "reference_index": reference,
+                "iou": self.iou(
+                    predictions[prediction]["bbox"], references[reference]["bbox"]
+                ),
+            }
+            for prediction, reference in sorted(assignment.items())
+        ]
+
     def evaluate(self, predictions: list[dict], annotation, expected) -> dict:
         """Score candidates without changing the model's selected value.
 
@@ -151,32 +276,35 @@ class FieldOccurrenceEvaluator:
             "true_positives": None,
             "false_positives": None,
             "false_negatives": None,
+            "spatial_pairs": None,
+            "spatial_true_positives": None,
+            "spatial_false_positives": None,
+            "spatial_false_negatives": None,
         }
         if references is None:
             return result
-        edges = [
+        spatial_edges = [
             [
                 index
                 for index, reference in enumerate(references)
                 if prediction["page"] == reference["page"]
-                and self.normalize(prediction["value"])
-                == self.normalize(reference["value"])
                 and self.iou(prediction["bbox"], reference["bbox"]) >= self.min_iou
             ]
             for prediction in predictions
         ]
+        edges = [
+            [
+                index
+                for index in indices
+                if self.normalize(prediction["value"])
+                == self.normalize(references[index]["value"])
+            ]
+            for prediction, indices in zip(predictions, spatial_edges, strict=True)
+        ]
         assignment = self._assign(edges)
+        spatial_assignment = self._assign(spatial_edges)
         result.update(
-            pairs=[
-                {
-                    "prediction_index": prediction,
-                    "reference_index": reference,
-                    "iou": self.iou(
-                        predictions[prediction]["bbox"], references[reference]["bbox"]
-                    ),
-                }
-                for prediction, reference in sorted(assignment.items())
-            ],
+            pairs=self._pairs(assignment, predictions, references),
             unmatched_predictions=[
                 index for index in range(len(predictions)) if index not in assignment
             ],
@@ -188,16 +316,32 @@ class FieldOccurrenceEvaluator:
             true_positives=len(assignment),
             false_positives=len(predictions) - len(assignment),
             false_negatives=len(references) - len(assignment),
+            spatial_pairs=self._pairs(spatial_assignment, predictions, references),
+            spatial_true_positives=len(spatial_assignment),
+            spatial_false_positives=len(predictions) - len(spatial_assignment),
+            spatial_false_negatives=len(references) - len(spatial_assignment),
         )
         return result
+
+    @staticmethod
+    def _micro_scores(available: list[dict], prefix: str = "") -> dict:
+        """Sum occurrence counts and compute micro scores."""
+        tp = sum(row[f"{prefix}true_positives"] for row in available)
+        fp = sum(row[f"{prefix}false_positives"] for row in available)
+        fn = sum(row[f"{prefix}false_negatives"] for row in available)
+        return {
+            f"{prefix}true_positives": tp,
+            f"{prefix}false_positives": fp,
+            f"{prefix}false_negatives": fn,
+            f"{prefix}precision": tp / (tp + fp) if tp + fp else 0.0,
+            f"{prefix}recall": tp / (tp + fn) if tp + fn else 0.0,
+            f"{prefix}f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0,
+        }
 
     @staticmethod
     def summarize(results: list[dict]) -> dict:
         """Compute micro occurrence scores and any-reference candidate recall."""
         available = [row for row in results if row["occurrences_available"]]
-        tp = sum(row["true_positives"] for row in available)
-        fp = sum(row["false_positives"] for row in available)
-        fn = sum(row["false_negatives"] for row in available)
         candidates = [
             row["candidate_recovered"]
             for row in results
@@ -206,12 +350,15 @@ class FieldOccurrenceEvaluator:
         return {
             "evaluated_document_fields": len(available),
             "unavailable_document_fields": len(results) - len(available),
-            "true_positives": tp,
-            "false_positives": fp,
-            "false_negatives": fn,
-            "precision": tp / (tp + fp) if tp + fp else 0.0,
-            "recall": tp / (tp + fn) if tp + fn else 0.0,
-            "f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0,
+            **FieldOccurrenceEvaluator._micro_scores(available),
+            **FieldOccurrenceEvaluator._micro_scores(
+                [
+                    row
+                    for row in available
+                    if row.get("spatial_true_positives") is not None
+                ],
+                "spatial_",
+            ),
             "candidate_expected": len(candidates),
             "candidate_recovered": sum(candidates),
             "candidate_recall": sum(candidates) / len(candidates)

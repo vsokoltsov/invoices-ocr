@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from app.extraction.layoutlm.head_layout import ClassifierMode
+
 
 class LayoutLMDevice(StrEnum):
     AUTO = "auto"
@@ -37,6 +39,11 @@ class LayoutLMTrainingParams:
     captum_steps: int = 0
     initial_checkpoint: str = ""
     early_stopping_patience: int = 0
+    classifier_mode: ClassifierMode = ClassifierMode.GROUPED
+    classifier_lr_multiplier: float = 5.0
+    background_weight: float = 0.35
+    window_stride: int = 128
+    use_official_split: bool = True
 
     def __post_init__(self) -> None:
         """Normalize selected IDs and require an explicit subset for memorization.
@@ -57,4 +64,15 @@ class LayoutLMTrainingParams:
             raise ValueError("Captum requires --model-debug-dir")
         if self.early_stopping_patience < 0:
             raise ValueError("early_stopping_patience must be at least zero")
+        if not self.classifier_lr_multiplier > 0:
+            raise ValueError("classifier_lr_multiplier must be positive")
+        if not 0 < self.background_weight <= 1:
+            raise ValueError(
+                "background_weight must be greater than zero and at most one"
+            )
+        if self.window_stride < 0:
+            raise ValueError("window_stride must be at least zero")
         object.__setattr__(self, "document_ids", selected)
+        object.__setattr__(
+            self, "classifier_mode", ClassifierMode(self.classifier_mode)
+        )

@@ -13,6 +13,7 @@ from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
@@ -79,7 +80,9 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             Normal partitions, or matching train/validation and an empty test set.
         """
         if not self.params.overfit:
-            return super().split_documents(df, random_seed)
+            return DatasetsSplit.from_source(
+                df, random_seed, use_official_split=self.params.use_official_split
+            )
         print(
             "[overfit] Training and validation use the same selected documents; "
             "scores measure memorization. Held-out testing and publication are disabled.",
@@ -120,13 +123,20 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         return checkpoint
 
     @property
-    def independent_fields(self) -> bool:
-        """Use the classifier architecture stored in the initial checkpoint."""
-        return (
-            self.initial_checkpoint is None
-            or self.initial_checkpoint.get("classifier", "single_bio_v1")
-            == "independent_bio_v1"
+    def classifier_mode(self) -> ClassifierMode:
+        """Use the initial checkpoint architecture when continuing training."""
+        if self.initial_checkpoint is None:
+            return self.params.classifier_mode
+        return ClassifierMode.from_classifier_id(
+            self.initial_checkpoint.get(
+                "classifier", ClassifierMode.SINGLE.classifier_id
+            )
         )
+
+    @property
+    def independent_fields(self) -> bool:
+        """Return whether the classifier has a head dimension."""
+        return self.classifier_mode != ClassifierMode.SINGLE
 
     @property
     def processor_source(self) -> str:
@@ -188,9 +198,8 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 if self.initial_checkpoint
                 else self.params.model_name,
                 "field_to_entity": self.schema.field_to_entity,
-                "classifier": "independent_bio_v1"
-                if self.independent_fields
-                else "single_bio_v1",
+                "classifier_mode": self.classifier_mode,
+                "classifier": self.classifier_mode.classifier_id,
                 "address_gap_ratio": None,
                 "address_gap_ratios": AddressReconstructor().gap_ratios,
                 "address_name_gap_ratio": 0.0 if self.independent_fields else 2.0,
@@ -213,7 +222,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             num_labels=self.schema.num_labels,
             id2label=self.schema.id2label,
             label2id=self.schema.label2id,
-            independent_fields=True,
+            classifier_mode=self.classifier_mode,
         ).to(self.device)
 
     @cached_property
@@ -224,7 +233,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 fields=self.schema.field_to_entity,
                 label2id=self.schema.label2id,
                 min_coverage=self.params.min_word_coverage,
-                independent_fields=self.independent_fields,
+                classifier_mode=self.classifier_mode,
             ),
             self.artifacts,
             overfit=self.params.overfit,
@@ -241,6 +250,9 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             batch_size=self.params.batch_size,
             max_length_tokens=self.params.max_length_tokens,
             num_workers=self.params.dataloader_num_workers,
+            window_stride=min(
+                self.params.window_stride, (self.params.max_length_tokens - 2) // 2
+            ),
         )
 
     @cached_property
@@ -270,6 +282,8 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             else 0,
             evaluate_initial=self.initial_checkpoint is not None,
             early_stopping_patience=self.params.early_stopping_patience,
+            classifier_lr_multiplier=self.params.classifier_lr_multiplier,
+            background_weight=self.params.background_weight,
             inspector=inspector,
             debugger=LayoutLMModelDebugger(
                 self.model,

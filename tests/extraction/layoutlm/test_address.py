@@ -12,6 +12,112 @@ from app.extraction.layoutlm.prediction import InvoiceJSONBuilder
 from app.extraction.schema import InvoiceLabelSchema
 
 
+@pytest.mark.parametrize(
+    "left,right",
+    [("Zip:", "10019"), ("Reston,", "Virginia 20194")],
+)
+def test_seller_address_groups_same_line_across_a_wide_gap(
+    left: str, right: str
+) -> None:
+    spans = [
+        {
+            "page": 0,
+            "label": "invoice.seller_address",
+            "text": text,
+            "bbox": box,
+            "start": index,
+            "end": index + 1,
+            "confidence": 0.9,
+        }
+        for index, (text, box) in enumerate(
+            [(left, [100, 100, 130, 110]), (right, [165, 100, 250, 110])]
+        )
+    ]
+    assert [span["text"] for span in AddressReconstructor(2.0).reconstruct(spans)] == [
+        f"{left} {right}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "second,third,expected",
+    [
+        ("NY 10019", "Remit To:", ["10 Main St\nNY 10019", "Remit To:"]),
+        ("NY 10019", "Phone #:", ["10 Main St\nNY 10019", "Phone #:"]),
+        ("NY 10019-1234", "P.O. Box 3", ["10 Main St\nNY 10019-1234", "P.O. Box 3"]),
+        ("PO Box 1", "P.O. Box 3", ["10 Main St\nPO Box 1", "P.O. Box 3"]),
+        ("New York", "P.O. Box 3", ["10 Main St\nNew York\nP.O. Box 3"]),
+    ],
+)
+def test_address_stops_at_vertical_block_boundaries(
+    second: str, third: str, expected: list[str]
+) -> None:
+    spans = [
+        {
+            "page": 0,
+            "label": "invoice.seller_address",
+            "text": text,
+            "bbox": [100, 100 + 20 * index, 200, 110 + 20 * index],
+            "start": index,
+            "end": index + 1,
+            "confidence": 0.9,
+        }
+        for index, text in enumerate(["10 Main St", second, third])
+    ]
+    assert [
+        span["text"] for span in AddressReconstructor().reconstruct(spans)
+    ] == expected
+
+
+@pytest.mark.parametrize(
+    "name_change,expected",
+    [
+        ({}, "Aligned"),
+        ({"bbox": [100, 170, 140, 180]}, "Aligned"),
+        ({"label": "invoice.client_name"}, "Higher confidence"),
+        ({"page": 1}, "Higher confidence"),
+        ({"document_id": "other"}, "Higher confidence"),
+    ],
+)
+def test_role_alignment_changes_address_selection_without_changing_confidence(
+    name_change: dict,
+    expected: str,
+) -> None:
+    spans = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "label": field,
+            "text": text,
+            "bbox": box,
+            "start": index,
+            "end": index + 1,
+            "confidence": confidence,
+        }
+        for index, (field, text, box, confidence) in enumerate(
+            [
+                ("invoice.seller_name", "Name", [105, 200, 150, 210], 0.9),
+                ("invoice.seller_address", "Aligned", [100, 200, 200, 210], 0.8),
+                (
+                    "invoice.seller_address",
+                    "Higher confidence",
+                    [100, 500, 200, 510],
+                    0.83,
+                ),
+            ]
+        )
+    ]
+    spans[0].update(name_change)
+    builder = InvoiceJSONBuilder(
+        InvoiceLabelSchema({"invoice.seller_address": "SELLER_ADDRESS"}),
+        address_name_gap_ratio=0,
+    )
+    assert builder.build(spans)["invoice"]["seller_address"] == expected
+    assert [
+        match["confidence"]
+        for match in builder.matches(spans)["invoice.seller_address"]
+    ] == [0.8, 0.83]
+
+
 @pytest.mark.parametrize("gap, counts", [(None, [1, 2]), (2, [2, 2]), (0, [2, 2])])
 def test_default_gaps_depend_on_address_role_and_allow_shared_override(gap, counts):
     schema = InvoiceLabelSchema(
@@ -41,6 +147,8 @@ def test_default_gaps_depend_on_address_role_and_allow_shared_override(gap, coun
     assert builder.build(spans)["invoice"]["client_address"] == (
         "10 Main St\nRichmond" if gap is None else "10 Main St"
     )
+    joined = InvoiceJSONBuilder(schema, join_address_fragments=True).build(spans)
+    assert joined["invoice"]["seller_address"] == "10 Main St\nRichmond"
 
 
 @pytest.mark.parametrize("gap, expected", [(0, 3), (0.5, 3), (1, 2), (1.5, 2)])
@@ -127,6 +235,11 @@ def test_grouping_limits_chains_and_handles_boxes_without_height():
 def test_grouping_rejects_invalid_gap(gap):
     with pytest.raises(ValueError, match="gap_ratio"):
         InvoiceJSONBuilder(InvoiceLabelSchema({}), address_gap_ratio=gap)
+
+
+def test_grouping_rejects_nonpositive_block_height() -> None:
+    with pytest.raises(ValueError, match="max_height_ratio"):
+        AddressReconstructor(max_height_ratio=0)
 
 
 def test_inspection_groups_source_words_without_reference_or_gold_leakage():
@@ -292,6 +405,13 @@ def test_name_association_rejects_wrong_role_page_document_and_position(change):
         **change,
     }
     assert AddressNameAssociator().associate([address, name]) == [address, name]
+
+
+def test_name_association_requires_positive_source_word_heights() -> None:
+    common = {"page": 0, "source_words": [{"bbox": [100, 100, 150, 100]}]}
+    name = dict(common, label="invoice.client_name", bbox=[100, 100, 150, 110])
+    address = dict(common, label="invoice.client_address", bbox=[100, 120, 200, 130])
+    assert AddressNameAssociator().associate([name, address]) == [name, address]
 
 
 def test_name_association_rejects_ambiguous_pairs_and_uses_nearest_block_once():

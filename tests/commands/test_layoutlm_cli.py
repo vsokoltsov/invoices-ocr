@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMTrainingParams
 from app.config import LayoutLMConfig, Settings
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.pipelines.layoutlm import pipeline as layoutlm_pipeline
 from commands import cli
 
@@ -62,6 +63,15 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             "7",
             "--device",
             "cpu",
+            "--classifier-mode",
+            "independent",
+            "--classifier-lr-multiplier",
+            "3",
+            "--background-weight",
+            "0.5",
+            "--window-stride",
+            "24",
+            "--no-use-official-split",
         ]
     )
     factory.assert_called_once_with(
@@ -84,6 +94,11 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             dataloader_num_workers=1,
             random_seed=7,
             device=LayoutLMDevice.CPU,
+            classifier_mode=ClassifierMode.INDEPENDENT,
+            classifier_lr_multiplier=3,
+            background_weight=0.5,
+            window_stride=24,
+            use_official_split=False,
         )
     )
     pipeline.run.assert_called_once_with()
@@ -136,6 +151,9 @@ def test_layoutlm_help_does_not_run_pipeline(settings, monkeypatch, capsys):
         ("--dataloader-num-workers", "-1"),
         ("--random-seed", "-1"),
         ("--early-stopping-patience", "-1"),
+        ("--classifier-lr-multiplier", "0"),
+        ("--background-weight", "1.1"),
+        ("--window-stride", "-1"),
     ],
 )
 def test_invalid_training_values_fail_before_pipeline(
@@ -203,3 +221,17 @@ def test_document_selection_reads_json_environment_defaults(monkeypatch):
     )
     assert params.document_ids == ["doc-c"]
     assert params.overfit is False
+
+
+def test_grouped_classifier_defaults_apply_to_training_and_preprocess(settings):
+    parser = cli.build_parser(settings)
+    params = cli.layoutlm_params(parser.parse_args(["train", "layoutlm"]))
+    assert params.classifier_mode == ClassifierMode.GROUPED
+    assert params.classifier_lr_multiplier == 5.0
+    assert params.background_weight == 0.35
+    assert params.window_stride == 128
+    assert params.use_official_split is True
+    args = parser.parse_args(["preprocess", "layoutlm"])
+    assert args.CLASSIFIER_MODE == ClassifierMode.GROUPED
+    args = parser.parse_args(["preprocess", "layoutlm", "--classifier-mode", "single"])
+    assert args.CLASSIFIER_MODE == ClassifierMode.SINGLE

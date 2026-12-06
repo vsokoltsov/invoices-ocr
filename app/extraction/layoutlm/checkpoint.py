@@ -4,6 +4,7 @@ import torch
 from transformers import AutoConfig, AutoModel, PretrainedConfig
 
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -29,6 +30,7 @@ class LayoutLMCheckpoint:
     fields: list[str]
     max_length: int
     independent_fields: bool = False
+    classifier_mode: ClassifierMode | None = None
 
     def save(self, state: dict[str, torch.Tensor], *, epoch: int, score: float) -> None:
         """Write a selected snapshot using the configured reconstruction metadata.
@@ -38,6 +40,13 @@ class LayoutLMCheckpoint:
             epoch: One-based epoch associated with these weights.
             score: Validation entity F1 used for checkpoint selection.
         """
+        mode = self.classifier_mode
+        classifier_id = getattr(self.config, "layoutlm_classifier_id", None)
+        if mode is None and classifier_id is not None:
+            mode = ClassifierMode.from_classifier_id(classifier_id)
+        layout = FieldHeadLayout.from_schema(
+            self.schema, ClassifierMode.resolve(mode, self.independent_fields)
+        )
         self.artifacts.save_checkpoint(
             {
                 "model_state_dict": state,
@@ -49,9 +58,12 @@ class LayoutLMCheckpoint:
                 "field_to_entity": dict(self.schema.field_to_entity),
                 "epoch": int(epoch),
                 "val_entity_f1": float(score),
-                "classifier": "independent_bio_v1"
-                if self.independent_fields
-                else "single_bio_v1",
+                "classifier": layout.classifier_id,
+                **(
+                    {"head_groups": [list(group) for group in layout.groups]}
+                    if layout.mode == ClassifierMode.GROUPED
+                    else {}
+                ),
                 "field_order": list(self.schema.field_to_entity),
             }
         )
@@ -75,9 +87,15 @@ class LayoutLMCheckpointLoader:
         schema = InvoiceLabelSchema(checkpoint["field_to_entity"])
         if tuple(checkpoint["labels"]) != schema.labels:
             raise ValueError("Checkpoint labels do not match its field schema")
-        classifier = checkpoint.get("classifier", "single_bio_v1")
-        if classifier not in {"single_bio_v1", "independent_bio_v1"}:
-            raise ValueError(f"Unknown checkpoint classifier: {classifier}")
+        mode = ClassifierMode.from_classifier_id(
+            checkpoint.get("classifier", ClassifierMode.SINGLE.classifier_id)
+        )
+        if mode == ClassifierMode.GROUPED:
+            layout = FieldHeadLayout.from_schema(schema, mode)
+            if checkpoint.get("head_groups") != [
+                list(group) for group in layout.groups
+            ]:
+                raise ValueError("Checkpoint head groups do not match its schema")
         if "field_order" in checkpoint and checkpoint["field_order"] != list(
             schema.field_to_entity
         ):
@@ -111,7 +129,9 @@ class LayoutLMCheckpointLoader:
         """
         checkpoint = self.read() if checkpoint is None else checkpoint
         schema = self.schema(checkpoint)
-        classifier = checkpoint.get("classifier", "single_bio_v1")
+        mode = ClassifierMode.from_classifier_id(
+            checkpoint.get("classifier", ClassifierMode.SINGLE.classifier_id)
+        )
         encoder = None
         # Keep existing best.pt files readable while new runs restore offline.
         if "model_config" in checkpoint:
@@ -125,7 +145,7 @@ class LayoutLMCheckpointLoader:
             id2label=schema.id2label,
             label2id=schema.label2id,
             encoder=encoder,
-            independent_fields=classifier == "independent_bio_v1",
+            classifier_mode=mode,
         )
         model.load_state_dict(checkpoint["model_state_dict"])
         model.to(self.device).eval()

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import cast
 
 import pandas as pd
+from torch import nn
 from torch.optim.lr_scheduler import LRScheduler
 from torch.utils.data import DataLoader
 from transformers import PreTrainedModel
@@ -141,14 +142,14 @@ class OCRInvoiceTraining(
         """Build strict window-level evaluation for the current model.
 
         Returns:
-            Evaluator sharing this model, schema, criterion, and metrics.
+            Evaluator sharing this model, schema, and unweighted token loss.
         """
         return LayoutLMEvaluation(
             model=self.model,
-            metrics=WindowMetrics(self.schema.id2label),
+            metrics=WindowMetrics(self.schema.id2label, self.metrics.ignore_index),
             schema=self.schema,
             device=self.device,
-            criterion=self.criterion,
+            criterion=nn.CrossEntropyLoss(ignore_index=self.metrics.ignore_index),
         )
 
     def train_one_epoch(self, epoch: int) -> EpochMetricsResult:

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.preprocess import DataFramePipeline, DecodeDocuments, DocumentStep
 
@@ -122,6 +123,8 @@ class AssignWords(DocumentStep):
 
     min_coverage: float
     independent_fields: bool = False
+    classifier_mode: ClassifierMode | None = None
+    layout: FieldHeadLayout | None = None
     output_column = "assignment"
 
     def process(self, row: pd.Series) -> tuple[dict, set]:
@@ -136,6 +139,16 @@ class AssignWords(DocumentStep):
         Raises:
             ValueError: A word has invalid coordinates or an invalid page.
         """
+        mode = ClassifierMode.resolve(self.classifier_mode, self.independent_fields)
+        layout = self.layout
+        if mode == ClassifierMode.GROUPED and layout is None:
+            schema = InvoiceLabelSchema(
+                {
+                    annotation["field"]: annotation["field"]
+                    for annotation in row.annotations
+                }
+            )
+            layout = FieldHeadLayout.from_schema(schema, mode)
         words_by_page = defaultdict(list)
         matched = set()
         page_count = int(row.json_data["metadata"]["page_count"])
@@ -163,6 +176,7 @@ class AssignWords(DocumentStep):
 
             owner: int | None = None
             owners: dict[str, int] = {}
+            owners_by_head: dict[int, int] = {}
             if matches:
                 ranked = sorted(
                     matches,
@@ -172,20 +186,37 @@ class AssignWords(DocumentStep):
                         match["annotation_id"],
                     ),
                 )
-                if self.independent_fields:
+                if mode == ClassifierMode.INDEPENDENT:
                     for match in ranked:
                         annotation_id = match["annotation_id"]
                         field = row.annotations[annotation_id]["field"]
                         owners.setdefault(field, annotation_id)
+                elif layout is not None and mode == ClassifierMode.GROUPED:
+                    for match in ranked:
+                        annotation_id = match["annotation_id"]
+                        entity = row.annotations[annotation_id]["field"]
+                        owners_by_head.setdefault(
+                            layout.head_for_entity(entity), annotation_id
+                        )
                 owner = ranked[0]["annotation_id"]
-                matched.update(owners.values() if self.independent_fields else [owner])
+                if mode == ClassifierMode.SINGLE:
+                    matched.add(owner)
+                else:
+                    matched.update(owners.values(), owners_by_head.values())
 
             words_by_page[page].append(
                 {
                     "text": word["text"],
                     "box": (box * 1000).astype(np.int64).tolist(),
                     "owner": owner,
-                    **({"owners": owners} if self.independent_fields else {}),
+                    **(
+                        {"owners": owners} if mode == ClassifierMode.INDEPENDENT else {}
+                    ),
+                    **(
+                        {"owners_by_head": owners_by_head}
+                        if mode == ClassifierMode.GROUPED
+                        else {}
+                    ),
                 }
             )
         return dict(words_by_page), matched
@@ -266,6 +297,8 @@ class CreatePages(DocumentStep):
     label2id: dict[str, int]
     independent_fields: bool = False
     fields: tuple[str, ...] = ()
+    classifier_mode: ClassifierMode | None = None
+    layout: FieldHeadLayout | None = None
     output_column = "pages"
 
     def process(self, row: pd.Series) -> list[dict]:
@@ -278,56 +311,77 @@ class CreatePages(DocumentStep):
             One training record per page with OCR words. Independent labels have
             shape [fields, words]; field_order stores the ordered entity names.
         """
+        mode = ClassifierMode.resolve(self.classifier_mode, self.independent_fields)
+        layout = self.layout
+        if mode == ClassifierMode.GROUPED and layout is None:
+            entities = self.fields or tuple(
+                label[2:]
+                for label in sorted(self.label2id, key=self.label2id.__getitem__)
+                if label.startswith("B-")
+            )
+            schema = InvoiceLabelSchema({entity: entity for entity in entities})
+            layout = FieldHeadLayout.from_schema(schema, mode)
+
         records = []
         for page, words in sorted(row.matched_pages.items()):
-            labels = []
-            previous_owner = None
-            for word in words:
-                owner = word["owner"]
-                if owner is None:
-                    label = "O"
-                else:
-                    prefix = "I" if owner == previous_owner else "B"
-                    label = f"{prefix}-{row.annotations[owner]['field']}"
-                labels.append(self.label2id[label])
-                previous_owner = owner
-            records.append(
-                {
-                    "document_id": row.document_id,
-                    "pdf_path": str(row.pdf_path),
-                    "page": page,
-                    "words": [word["text"] for word in words],
-                    "boxes": [word["box"] for word in words],
-                    "labels": labels,
-                    "reference_json": row.json_data,
-                }
-            )
-            if self.independent_fields:
-                field_labels = []
-                for field in self.fields:
-                    targets = []
-                    previous = None
-                    for word in words:
-                        owner = word["owners"].get(field)
-                        tag = (
-                            "O"
-                            if owner is None
-                            else f"{'I' if owner == previous else 'B'}-{field}"
-                        )
-                        targets.append(self.label2id[tag])
-                        previous = owner
-                    field_labels.append(targets)
-                records[-1]["labels"] = field_labels
-                records[-1]["field_order"] = list(self.fields)
+            record = {
+                "document_id": row.document_id,
+                "pdf_path": str(row.pdf_path),
+                "page": page,
+                "words": [word["text"] for word in words],
+                "boxes": [word["box"] for word in words],
+                "reference_json": row.json_data,
+            }
+            if mode == ClassifierMode.INDEPENDENT:
+                record["field_order"] = list(self.fields)
+                record["labels"] = [
+                    self._targets(
+                        [word["owners"].get(entity) for word in words], row.annotations
+                    )
+                    for entity in self.fields
+                ]
+            elif layout is not None and mode == ClassifierMode.GROUPED:
+                record["head_groups"] = [list(group) for group in layout.groups]
+                record["label2id"] = self.label2id
+                record["labels"] = [
+                    self._targets(
+                        [word["owners_by_head"].get(head) for word in words],
+                        row.annotations,
+                    )
+                    for head in range(layout.num_heads)
+                ]
+            else:
+                record["labels"] = self._targets(
+                    [word["owner"] for word in words], row.annotations
+                )
+            records.append(record)
         return records
+
+    def _targets(self, owners: list[int | None], annotations: list[dict]) -> list[int]:
+        """Start a new BIO span whenever the annotation owner changes."""
+        targets = []
+        previous_owner = None
+        for owner in owners:
+            label = "O"
+            if owner is not None:
+                prefix = "I" if owner == previous_owner else "B"
+                label = f"{prefix}-{annotations[owner]['field']}"
+            targets.append(self.label2id[label])
+            previous_owner = owner
+        return targets
 
 
 class InvoicePreprocessor(BoxGeometry):
     """Run annotation matching and validation steps to create page labels."""
 
     def __init__(
-        self, fields, label2id=None, min_coverage=0.5, independent_fields: bool = False
-    ):
+        self,
+        fields: Mapping[str, str],
+        label2id: dict[str, int] | None = None,
+        min_coverage: float = 0.5,
+        independent_fields: bool = False,
+        classifier_mode: ClassifierMode | None = None,
+    ) -> None:
         """Configure field selection and word matching.
 
         Args:
@@ -341,15 +395,19 @@ class InvoicePreprocessor(BoxGeometry):
         """
         if not 0 < min_coverage <= 1:
             raise ValueError("min_coverage must be greater than zero and at most one")
-        schema = InvoiceLabelSchema(fields)
+        schema = InvoiceLabelSchema(dict(fields))
         self.field_to_entity = schema.field_to_entity
         self.label2id = dict(schema.label2id if label2id is None else label2id)
         if set(schema.labels) - self.label2id.keys():
             raise ValueError("label2id must include O and B/I labels for every field")
-        if independent_fields and self.label2id != schema.label2id:
-            raise ValueError("Independent heads require canonical BIO label IDs")
+        self.classifier_mode = ClassifierMode.resolve(
+            classifier_mode, independent_fields
+        )
+        self.layout = FieldHeadLayout.from_schema(schema, self.classifier_mode)
+        self.independent_fields = self.layout.is_multi_head
+        if self.independent_fields and self.label2id != schema.label2id:
+            raise ValueError("Field heads require canonical BIO label IDs")
         self.min_coverage = min_coverage
-        self.independent_fields = independent_fields
 
     def pipeline(self) -> DataFramePipeline:
         """Compose independent annotation, assignment, validation, and page steps.
@@ -361,12 +419,17 @@ class InvoicePreprocessor(BoxGeometry):
             (
                 DecodeDocuments(),
                 CollectAnnotations(self.field_to_entity),
-                AssignWords(self.min_coverage, self.independent_fields),
+                AssignWords(
+                    self.min_coverage,
+                    classifier_mode=self.classifier_mode,
+                    layout=self.layout,
+                ),
                 ValidateMatches(),
                 CreatePages(
                     self.label2id,
-                    self.independent_fields,
-                    tuple(self.field_to_entity.values()),
+                    fields=tuple(self.field_to_entity.values()),
+                    classifier_mode=self.classifier_mode,
+                    layout=self.layout,
                 ),
             )
         )

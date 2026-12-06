@@ -14,6 +14,7 @@ from app.extraction.batches import TensorBatchAdapter
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.debug_hooks import TrainingHookDebugger
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -95,10 +96,33 @@ class LayoutLMModelDebugger:
 
         Accesses dataset windows directly to keep loader random state unchanged.
         Restores model mode and leaves existing parameter gradients unchanged.
-        Independent models inspect the total head, or the first head when no
+        Multi-head models inspect the total head, or the first head when no
         total field exists. Each report identifies the inspected field.
         """
         dataset = cast(InvoiceDataset, loader.dataset)
+        layout = FieldHeadLayout.from_schema(
+            self.schema,
+            ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {}),
+        )
+        total_field = "subtotal.total"
+        head = None
+        if layout.is_multi_head:
+            head = (
+                layout.head_for_field(total_field)
+                if total_field in self.schema.field_to_entity
+                else 0
+            )
+        active_ids = (
+            tuple(self.schema.id2label)
+            if head is None
+            else layout.label_ids_for_head(head)
+        )
+        total_id = self.schema.label2id.get("B-TOTAL")
+        fallback_target = (
+            total_id
+            if total_id in active_ids
+            else active_ids[min(1, len(active_ids) - 1)]
+        )
         adapter = TensorBatchAdapter(
             ("input_ids", "attention_mask", "bbox", "pixel_values")
         )
@@ -109,14 +133,6 @@ class LayoutLMModelDebugger:
             for window_index in range(len(dataset)):
                 sample = dataset[window_index]
                 page = dataset.pages[int(sample["page_index"])]
-                head = None
-                if sample["labels"].ndim == 2:
-                    fields = list(self.schema.field_to_entity)
-                    head = (
-                        fields.index("subtotal.total")
-                        if "subtotal.total" in fields
-                        else 0
-                    )
                 targets = sample["labels"] if head is None else sample["labels"][head]
                 selected = []
                 for position, word_id in enumerate(sample["word_ids"].tolist()):
@@ -145,20 +161,14 @@ class LayoutLMModelDebugger:
                     probabilities = logits.softmax(dim=-1)
                 for position, word_id in selected:
                     gold = int(targets[position])
-                    target = (
-                        gold if gold > 0 else self.schema.label2id.get("B-TOTAL", 1)
-                    )
+                    target = gold if gold > 0 else fallback_target
                     report = {
                         "document_id": page["document_id"],
                         "page": page["page"],
                         "window_index": window_index,
                         "word_index": word_id,
                         "token_position": position,
-                        **(
-                            {"field": list(self.schema.field_to_entity)[head]}
-                            if head is not None
-                            else {}
-                        ),
+                        **layout.report_columns(head),
                         "text": page["words"][word_id],
                         "bbox": [
                             coordinate / 1000 for coordinate in page["boxes"][word_id]
@@ -170,9 +180,10 @@ class LayoutLMModelDebugger:
                             int(logits[position].argmax())
                         ],
                         "probabilities": {
-                            name: float(probabilities[position, index])
-                            for index, name in self.schema.id2label.items()
-                            if head is None or index in {0, 2 * head + 1, 2 * head + 2}
+                            self.schema.id2label[index]: float(
+                                probabilities[position, index]
+                            )
+                            for index in active_ids
                         },
                         "token_loss": float(
                             torch.nn.functional.cross_entropy(

@@ -12,6 +12,7 @@ from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.data import DataLoader, Dataset
 from transformers import LayoutLMv3Config
 
+from app.extraction.batches import token_loss
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.metrics import EpochMetrics
 from app.extraction.layoutlm.training import OCRInvoiceTraining
@@ -362,3 +363,66 @@ def test_negative_continuation_settings_are_rejected(tmp_path, attribute):
     trainer = make_trainer(tmp_path)
     with pytest.raises(ValueError, match=attribute):
         replace(trainer, **{attribute: -1})
+
+
+@pytest.mark.parametrize("evaluate_initial", [False, True])
+def test_checkpoint_uses_loss_to_break_f1_ties_while_protecting_initial_baseline(
+    tmp_path, monkeypatch, evaluate_initial
+):
+    trainer = make_trainer(tmp_path, epochs=4)
+    trainer.evaluate_initial = evaluate_initial
+    trainer.early_stopping_patience = 3
+    validation = trainer.eval_one_epoch(1)
+    scores = [0.5, 0.8, 0.8, 0.8, 0.8]
+    losses = [2.0, 3.0, 1.0, 1.0, 1.5]
+
+    def train_epoch(epoch: int):
+        """Mark the weights with the epoch that produced them."""
+        with torch.no_grad():
+            trainer.model.embedding.weight.fill_(epoch)
+        return validation.word_metrics
+
+    monkeypatch.setattr(trainer, "train_one_epoch", train_epoch)
+    monkeypatch.setattr(
+        trainer,
+        "eval_one_epoch",
+        lambda epoch: replace(
+            validation,
+            entity_f1=scores[epoch] if evaluate_initial else 0.8,
+            word_metrics=replace(validation.word_metrics, loss=losses[epoch]),
+        ),
+    )
+    save = Mock(wraps=LayoutLMArtifacts.save_checkpoint)
+    monkeypatch.setattr(
+        LayoutLMArtifacts,
+        "save_checkpoint",
+        lambda store, payload: save(store, payload),
+    )
+
+    history = trainer.train()
+    assert history.epoch.tolist() == [1, 2, 3, 4]
+    expected_saves = [0, 1, 2] if evaluate_initial else [1, 2]
+    assert [call.args[1]["epoch"] for call in save.call_args_list] == expected_saves
+    assert trainer.artifacts.load_checkpoint()["epoch"] == 2
+    assert torch.all(trainer.model.embedding.weight == 2)
+
+
+def test_token_loss_sums_head_means_without_diluting_gradients():
+    weights = nn.Parameter(
+        torch.tensor([[0.2, 0.1, -0.5], [0.1, 0.7, -0.4], [0.0, 0.8, 0.1]])
+    )
+    logits = weights[None, :, None, :] * torch.tensor([1.0, 2.0])[None, None, :, None]
+    targets = torch.tensor([[[0, -7], [1, 2], [-7, -7]]])
+    criterion = nn.CrossEntropyLoss(ignore_index=-7)
+
+    first = token_loss(logits[:, :1], targets[:, :1], criterion, "Training")
+    full = token_loss(logits, targets, criterion, "Training")
+    torch.testing.assert_close(
+        full,
+        first + criterion(logits[0, 1], targets[0, 1]),
+    )
+    first_grad = torch.autograd.grad(first, weights, retain_graph=True)[0]
+    full_grad = torch.autograd.grad(full, weights)[0]
+    torch.testing.assert_close(first_grad[0], full_grad[0])
+    assert torch.count_nonzero(full_grad[1]) > 0
+    assert torch.count_nonzero(full_grad[2]) == 0
