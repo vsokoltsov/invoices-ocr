@@ -1,6 +1,6 @@
 # OCR multi-agent workflow
 
-Each role can run alone. The orchestrator runs only the stages that the user selects. Python controls stage order, snapshots, retries, and validation; it does not call an LLM for orchestration or validation.
+Each role can run alone. Interactive runs with `$orchestrator` use the active host's native subagent tools for worker and review. See [native orchestration](native.md) for dispatch and resume. This guide describes the shared result contracts and the separate command line runner for headless runs. The runner's `validation` command also serves interactive runs.
 
 ## Standalone roles
 
@@ -18,7 +18,7 @@ rtk uv run python .agents/skills/orchestrator/scripts/workflow.py review --workt
 
 Worker needs an approved plan or saved findings. Validation needs no plan. Review needs a clear scope; it defaults to current uncommitted changes. A plan and validation artifact are optional for standalone review. Review is read-only. Running `$worker`, `$validation`, or `$review` inside the host agent is also supported; use the matching skill instructions and save an artifact when the filesystem is available.
 
-## Partial and full workflows
+## Headless partial and full workflows
 
 The default orchestration sequence is `worker,validation,review`. Choose a subset and order with `--stages`. Use `--start-at` to start at a selected stage:
 
@@ -63,4 +63,4 @@ Default checks come from `config.json`: Ruff lint, Ruff format check, `ty`, and 
 
 The default fix limit is three total iterations. Agent stages default to 900 seconds and total workflow time defaults to 1800 seconds. A timeout, missing tool, invalid contract, stale input, or exhausted limit remains visible in state and the final result.
 
-The parent model is selected in the host app; it can be Codex or Gemini. The runner's automated worker and reviewer children use Codex CLI assignments from the selected profile. Gemini model IDs in `worker` and `reviewer` profile `options.agy` are catalogued but cannot be launched by this runner until an Antigravity adapter is implemented. Validation is script-only. `results-analysis` profile values describe the separate results-analysis skill; orchestration does not invoke it automatically.
+Select the parent model in the host app. For interactive child models, see [native orchestration](native.md). The headless Python runner launches Codex CLI children and those processes have no subagent entries in the parent session. Validation uses scripts. The separate results-analysis skill has its own profile values.

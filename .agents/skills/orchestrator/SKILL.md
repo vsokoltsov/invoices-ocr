@@ -1,16 +1,16 @@
 ---
 name: orchestrator
-description: Run selected OCR workflow stages from a plan or saved state, with bounded retries and durable artifacts.
+description: Run selected OCR workflow stages with visible, native subagents in Codex, Claude Code, or Antigravity.
 ---
 
 # Orchestrator
 
-Use this skill to coordinate a requested subset of worker, validation, and review stages. Each role skill is also a standalone entry point. Read the [workflow guide](README.md) for supported commands, scopes, state files, and limits.
+Coordinate the selected stages in the active host session. Read [native orchestration](native.md) for dispatch, model selection, state, and resume. Each role skill also has a standalone entry point.
 
-Accept a plan path or URL when implementation is selected. Review and validation can start without a plan when their scope is clear. Resume from a saved `state.json` when supplied. If inputs are ambiguous, record the gap and ask; do not invent a goal or run unselected stages.
+Use the host's calling tool for every worker and reviewer, including fixes and repeat reviews. In Codex call the native spawn tool. In Claude Code call `Agent`. In Antigravity call `invoke_subagent`. Give each call a role and stage label. Wait for the host to report completion before handing off to the next stage.
 
-Use `--stages` to run a partial workflow and `--start-at` to select its starting stage. Review-first fixes require `--mode review-fix --allow-fixes`; without the explicit fix flag, return findings and stop. Keep retries within the configured shared limit. Resume only stages that are incomplete or stale, and report the last completed stage, open findings, and next stage.
+Run validation through deterministic commands. Use the Python runner's `validation` command for this stage. In native mode, never call the runner's `orchestrate`, `worker`, or `review` commands, or launch another agent CLI in a shell. Those processes do not register subagents in the current host session.
 
-The runner uses deterministic code for orchestration and validation. The parent model is selected by the host application; child model selection is limited to the configured, verified adapters. Do not claim a provider switch that the runner did not execute.
+If the native tool or requested model is unavailable, report the gap. A headless run is a separate mode the user can explicitly request. See the [headless guide](README.md).
 
-Stop on failed, blocked, stale, or invalid results. Report the exact scope, completed stages, verdict, open findings, check results, and artifact paths. Do not commit, push, publish, or deploy.
+Preserve the selected stage order, fix scope and budget, and current validation and review evidence. Report the scope, native role calls, verdict, open findings, check results, and artifact paths.
