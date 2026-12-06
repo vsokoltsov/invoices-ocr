@@ -14,7 +14,7 @@ Use the economy or balanced worker for routine edits and fixes. Use a stronger w
 
 ## Run stages
 
-1. Determine the approved plan or saved findings for a worker, the exact review scope, selected checks, and stage order. Default to worker, validation, review. Respect a requested subset and starting stage. Review or validation alone can run without a plan. Resolve symbolic Git refs for review to commit IDs and record the result. Inspect the dirty worktree before dispatch.
+1. Determine the approved plan or saved findings for a worker, the exact review scope, selected checks, and stage order. Default to worker, validation, review, then documentation. Respect a requested subset and starting stage. Review or validation alone can run without a plan. Resolve symbolic Git refs for review to commit IDs and record the result. Inspect the dirty worktree before dispatch.
 2. Record the starting state and each attempt as described below. Keep one writer active per worktree. Give each child a clear label such as `OCR worker`, `OCR review`, or `OCR fix 1`. Supply the worktree, role skill path, approved scope, artifact paths, and [result contract](README.md#contracts-and-statuses). Tell it to execute its role inline and return its result to you. Only the parent writes the orchestration state.
 3. Give the worker the approved plan or the specific findings to fix. Wait for it to finish. Run the [validation commands](../validation/SKILL.md) directly in the parent session. Save a new validation artifact and logs for each attempt.
 
@@ -23,9 +23,17 @@ Use the economy or balanced worker for routine edits and fixes. Use a stronger w
 
 Read and validate each role result before starting the next stage. Treat missing or malformed results, cancellation, and host errors as stopped stages. Keep the configured retry and time limits. If the host gives no per-child timeout control, record that limit and stop dispatching stages after the total deadline. Use native cancellation when available.
 
+## Documentation handoff
+
+Run documentation after a fresh `APPROVED` verdict with no required fixes outstanding. Include it by default when the workflow implemented or fixed changes. For an explicit stage subset, run documentation only if selected. A standalone review gives no permission to edit files.
+
+Start a native subagent labeled `OCR documentation` using the host's economy worker model. Give it the [documentation skill](../documentation/SKILL.md), reviewed diff or commit range, scope, and relevant plan items. Allow edits only under `docs/`. Confirm the actual changes match that scope.
+
+If the agent returns `NO_CHANGES` and the approved state is unchanged, finish with the existing approval. If it returns `UPDATED`, run the checks that apply to the documentation changes and ask an independent native reviewer to review the resulting docs diff. Reuse earlier check results only when their inputs are unchanged. Link both reviews in the final result. Resolve any required documentation fixes through the documentation agent within the shared fix limit. The final docs review does not start a new documentation stage. Record a blocked or incomplete documentation stage in the final verdict.
+
 ## Save and resume
 
-Create a private `.workflow/<id>/` directory or use the user's artifact directory. Keep a separate `native-state.json` with workflow ID, schema version, goal, scope and resolved refs, input paths and hashes, host, profile, ordered stages, fix permission and count, deadline, stage statuses, and artifact paths. Record each native agent ID, requested model, outcome, and timestamps. Write each worker and review result to a new versioned artifact with the metadata from the [shared contract](README.md#state-and-artifacts). Link the actual validation JSON and logs.
+Create a private `.workflow/<id>/` directory or use the user's artifact directory. Keep a separate `native-state.json` with workflow ID, schema version, goal, scope and resolved refs, input paths and hashes, host, profile, ordered stages, fix permission and count, deadline, stage statuses, and artifact paths. Record each native agent ID, requested model, outcome, and timestamps. Write each worker, review, and documentation result to a new versioned artifact with the metadata from the [shared contract](README.md#state-and-artifacts). Link the actual validation JSON and logs.
 
 Record worktree evidence before and after validation and review. Use `git rev-parse HEAD`, the staged and unstaged binary diffs, and the paths and content hashes of non-ignored untracked files in scope. Use `git ls-files --others --exclude-standard -z` to list those paths and `git hash-object --no-filters -- <path>` to hash them. Exclude run artifacts under `.workflow/`. Compare checksums and resolved review refs across stages and on resume. Reject approval when the evidence has changed or cannot be verified. Record read-only review as a role instruction when the host only offers inherited permissions.
 
