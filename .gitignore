@@ -14,3 +14,4 @@ data/raw/
 coverage.xml
 htmlcov/
 .env
+.workflow/
