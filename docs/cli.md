@@ -313,8 +313,8 @@ uv run python -m commands.cli train layoutlm \
   --num-epoch 20 \
   --batch-size 16 \
   --max-length-tokens 512 \
-  --learning-rate 3e-5 \
-  --weight-decay 0.01 \
+  --learning-rate 2e-5 \
+  --weight-decay 0.02 \
   --warmup-ratio 0.1 \
   --min-word-coverage 0.5 \
   --dataloader-num-workers 0 \
@@ -344,6 +344,14 @@ uv run python -m commands.cli train layoutlm \
 | `--dataloader-num-workers` | Nonnegative number of data loader worker processes. |
 | `--random-seed` | Seed for data splitting and training. |
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
+| `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
+| `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
+| `--background-weight` | Cross-entropy loss weight for the `O` background label (default: `0.6`). |
+| `--window-stride` | Maximum token pieces shared by adjacent windows (default: `128`). |
+| `--use-official-split` / `--no-use-official-split` | Use official DocILE partitions and vendor-grouped validation when available (default: enabled). |
+| `--classifier-dropout` | Dropout probability before the classifier head (default: `0.2`). |
+| `--bbox-jitter` | Training-only uniform `0..1000` box jitter in grid units; `0` disables jitter (default: `8`). |
+| `--lr-scheduler` | Learning-rate decay schedule after warmup: `cosine` (default) or `linear`. |
 
 ### Continue LayoutLM training
 
@@ -508,11 +516,7 @@ from all evaluated pages and windows of each document. Repeated predictions for
 the same page word use the highest confidence. An orphan I-tag starts a span.
 An I-tag can continue across adjacent windows on the same page. A B-tag always
 starts another span, including at a window boundary. Spans never cross pages.
-Scalar fields use the candidate with the highest mean word confidence. Address
-fields join unique predicted fragments with newlines in page reading order.
-These are simple selection rules. They can select a wrong scalar occurrence or
-combine different address occurrences. All candidates remain in the JSON file
-so you can inspect that decision. Gold labels never select predicted values.
+Scalar fields use the candidate with the highest mean word confidence at or above `min_selection_confidence` (`0.45` in `prediction_contract` v3). `subtotal.total` uses `TotalSelector` value clustering and nearby cue scoring. `invoice.seller_address` deprioritizes remittance/lockbox `P.O. Box` candidates when a physical street address exists, and `invoice.invoice_date` deprioritizes date-range strings when a single date exists. Address fragments group by page and field using `address_gap_ratios`. All candidates remain in the JSON file so you can inspect that decision. Gold labels never select predicted values.
 
 `reference_json` is the source document's `json_data`, including annotations and
 unmodeled fields. `reference_values` contains the configured fields' canonical
@@ -621,8 +625,8 @@ uv run --env-file .env python -m commands.cli pipeline layoutlm \
   --num-epoch 20 \
   --batch-size 16 \
   --max-length-tokens 512 \
-  --learning-rate 3e-5 \
-  --weight-decay 0.01 \
+  --learning-rate 2e-5 \
+  --weight-decay 0.02 \
   --warmup-ratio 0.1 \
   --min-word-coverage 0.5 \
   --dataloader-num-workers 0 \
@@ -683,6 +687,14 @@ uv run python -m commands.cli debug bert \
 | `--checkpoint-dir` | Saved model, tokenizer, label schema, and evaluation inputs. |
 | `--output-dir` | Report directory; must be outside the checkpoint directory. |
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
+| `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
+| `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
+| `--background-weight` | Cross-entropy loss weight for the `O` background label (default: `0.6`). |
+| `--window-stride` | Maximum token pieces shared by adjacent windows (default: `128`). |
+| `--use-official-split` / `--no-use-official-split` | Use official DocILE partitions and vendor-grouped validation when available (default: enabled). |
+| `--classifier-dropout` | Dropout probability before the classifier head (default: `0.2`). |
+| `--bbox-jitter` | Training-only uniform `0..1000` box jitter in grid units; `0` disables jitter (default: `8`). |
+| `--lr-scheduler` | Learning-rate decay schedule after warmup: `cosine` (default) or `linear`. |
 | `--split` | `validation` (default) or `test`. |
 | `--dataset-path` | Original prepared DocILE dataset, needed to rebuild test inputs if the checkpoint has no saved test records; otherwise leave empty. |
 | `--random-seed` | Original training split seed when rebuilding test inputs. |
