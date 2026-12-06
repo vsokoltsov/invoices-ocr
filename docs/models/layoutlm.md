@@ -688,3 +688,52 @@ Use the following address groups to plan the checks. These are the **485 remaini
 | Gold assembly fails, but annotation OCR matches | 0 | 3 | 3 | Trace source words through BIO decoding and address grouping. Check for joined separate occurrences or fragments left apart. |
 | Prediction is missing, but gold labels recover a full value | 0 | 1 | 1 | Check the address head's O/B/I probabilities, supervision mask, and input window. |
 | Total | 236 | 249 | 485 | Track fixes and regressions by group on a fixed document set. |
+
+### 06.12.2026
+
+* [Full report](../reports//layoutlmv3-base_2026-12-06.md)
+
+#### What was changed
+
+The 6 December update replaced the independent per-field heads with a three-group factorized classifier (`grouped_bio_v1`) and tightened evaluation and reconstruction across the pipeline:
+
+| Change | Purpose |
+| --- | --- |
+| Three-group factorized BIO heads (`grouped_bio_v1`) | Separate party names (`CLIENT_NAME`, `SELLER_NAME`), party addresses (`CLIENT_ADDRESS`, `SELLER_ADDRESS`), and core/monetary fields (`INVOICE_NUMBER`, `INVOICE_DATE`, `ACCOUNT_NUMBER`, `TAX`, `TOTAL`, plus auxiliary `AMOUNT_NET` and `AMOUNT_DUE` supervision) so names and addresses do not compete while mutually exclusive fields share a softmax. |
+| Summed per-head NLL loss (`token_loss`) | Sum active per-head losses instead of dividing by the head count so per-head gradients are not diluted. |
+| Differential head learning rate (`classifier_lr_multiplier=5.0`) and `O` weight (`background_weight=0.35`) | Counter `O`-class dominance on sparse fields (`TAX`, `ACCOUNT_NUMBER`, `TOTAL`). |
+| Overlapping sliding windows (`window_stride=128`) | Keep left context for boundary spans without duplicating token supervision. |
+| Vendor-grouped official split (`use_official_split=True`) | Hold out official DocILE `val` (`479` documents) as `test` and partition official `train` by normalized seller name (`4,421` train / `494` val, `0.0%` train-to-val vendor overlap vs. `69.7%–75.2%` in earlier random splits). |
+| `xy-cut-v2` and updated total/address reconstruction | Widen horizontal XY-cut gaps, merge line-local currency+amount fragments (`TotalCandidateMerger`), cluster totals by canonical amount (`TotalSelector`), and block vertical address merges across new-party headers (`Remit To`, `Bill To`, `P.O. Box`). |
+| Spatial and type-aware evaluation metrics | Report `spatial_occurrence_f1`, `normalized_document_accuracy`, and `ANLS` alongside strict whitespace matching. |
+
+#### How it was trained
+
+Raw DocILE `trainval` (`5,680` documents) was re-preprocessed with `xy-cut-v2` and `grouped` supervision (`5,394` accepted, `286` rejected, `6,950` page records). `microsoft/layoutlmv3-base` was trained for `10` epochs on CUDA with `batch_size=16`, `max_length_tokens=512`, `window_stride=128`, `learning_rate=3e-05` (`1.5e-04` on classifier heads), `weight_decay=0.01`, `warmup_ratio=0.1`, `background_weight=0.35`, `use_official_split=True`, and `random_seed=42`.
+
+Source files: `data/interim/layoutlm_grouped_20261206_201354/output/config.json`, `history.csv`, `split_manifest.csv`, `test_metrics.json`, and the detailed analysis in [layoutlmv3-base_2026-12-06.md](../reports/layoutlmv3-base_2026-12-06.md).
+
+#### Results (Epoch 6 Best Checkpoint, Held-Out Official Test `n = 479`)
+
+Every primary validation metric peaked at **epoch 6** (`validation_loss=0.0804`, `validation_entity_f1=82.72%`, `validation_spatial_occurrence_f1=79.48%`, `validation_normalized_document_accuracy=23.08%`), after which epochs 7–10 overfit training vendor layouts (`validation_loss=0.1051` at epoch 10).
+
+| Metric | Validation, epoch 6 | Held-out test, epoch 6 | 3 December test (random split, epoch 10) |
+| --- | ---: | ---: | ---: |
+| Strict entity precision | 79.77% | 80.20% | 83.05% |
+| Strict entity recall | 85.88% | **87.09%** | 87.40% |
+| Strict entity F1 (micro) | 82.72% | 83.50% | 85.17% |
+| Strict entity F1 (macro) | — | **81.10%** | 72.82% |
+| `subtotal.total` document WS accuracy | — | **81.80%** (`88.09%` norm) | 71.65% |
+| `subtotal.tax` document WS accuracy | — | **81.58%** (`92.11%` norm) | 55.56% |
+| `ACCOUNT_NUMBER` strict F1 (`n=9`) | — | **63.64%** | 0.00% |
+| Document occurrence F1 / Spatial F1 | 61.74% / 79.48% | 57.92% / **78.59%** | 60.48% / — |
+| Complete-document accuracy (Exact / WS / Norm) | — / 12.75% / 23.08% | 3.76% / 9.60% / **18.37%** | 4.81% / 10.37% / — |
+
+- **Why overall micro F1 is lower than the 3 December split**: The 3 December validation/test splits shared `69.7%–75.2%` of seller templates with `train`, whereas this run has `0.0%` train-to-val vendor overlap and `58.3%` on official `test`. At the same time, `background_weight=0.35` increased recall (`87.09%`) at the expense of precision (`80.20%`, `640` `extra` false positives vs. `285` `missed` spans), while **macro entity F1 rose `+8.28 pp`** and Head 2 achieved **`0` cross-field `wrong_field` errors**.
+- **Addresses**: Spatial localization is strong (`90.07%` spatial F1 on `client_address`, `86.96%` on `seller_address`), and `83.7%` of `client_address` errors are formatting or frozen-OCR differences (`ANLS >= 0.90`). Remaining model/selection gaps are `27` `seller_address` selections of remittance `P.O. Box` blocks over street addresses and `234` `CLIENT` <-> `SELLER` swaps on 3-party agency invoices.
+
+#### Next steps
+
+1. **Tune selection rules on validation predictions (no retraining)**: Prefer street addresses over `P.O. Box` / `Remit To` blocks when multiple `seller_address` candidates exist (`27` test selection errors), penalize date-range strings in `invoice_date` selection (`11` errors), and tune minimum confidence gates for absent fields (`unexpected` predictions).
+2. **Re-balance precision and recall on the official split**: Train with `--background-weight 0.65` (or `0.50`), `--classifier-lr-multiplier 2.0`, and `--early-stopping-patience 3` to cut `extra` false positives (`640` spans) and stop post-epoch-6 overfitting.
+3. **Resolve `CLIENT` vs. `SELLER` role swaps**: Evaluate `address_name_gap_ratio` and letterhead/anchor cues on validation data to reduce the `234` cross-party swap errors.
