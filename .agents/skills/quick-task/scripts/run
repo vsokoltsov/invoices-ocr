@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ] || [ -z "$2" ]; then
+    echo "Usage: $0 ask|edit 'task'" >&2
+    exit 2
+fi
+
+case "$1" in
+    ask) sandbox=read-only ;;
+    edit) sandbox=workspace-write ;;
+    *) echo "Choose ask or edit." >&2; exit 2 ;;
+esac
+
+cd "$(dirname "$0")/../../../.."
+exec rtk proxy codex exec --ephemeral -m gpt-6-luna \
+    -c 'model_reasoning_effort="low"' -s "$sandbox" -- \
+    "You are the quick-task worker. Handle the request directly without delegation. Follow the project instructions. Answer concisely.
+
+Request:
+$2" </dev/null
