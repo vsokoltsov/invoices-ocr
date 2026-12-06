@@ -125,6 +125,8 @@ class RunPlotter:
 
         ax_score.plot(epochs, val_f1, marker="o", label="Val entity F1")
         for col, label in (
+            ("validation_spatial_occurrence_f1", "Val spatial occ F1"),
+            ("validation_normalized_document_accuracy", "Val norm doc acc"),
             ("spatial_occurrence_f1", "Spatial occ F1"),
             ("normalized_document_accuracy", "Norm doc acc"),
         ):
@@ -161,7 +163,11 @@ class RunPlotter:
             return None
         self.output_dir.mkdir(parents=True, exist_ok=True)
         items = sorted(
-            entity_report.items(),
+            (
+                (k, v)
+                for k, v in entity_report.items()
+                if k not in {"micro avg", "macro avg", "weighted avg"}
+            ),
             key=lambda pair: float(pair[1].get("f1-score", 0.0)),
         )
         labels = [

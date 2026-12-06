@@ -2,22 +2,22 @@
   "default_profile": "economy",
   "profiles": {
     "economy": {
-      "worker": {"provider": "codex", "model": "gpt-6-luna", "effort": "medium", "options": {"agy": {"model": "gemini-4-hydrogen-medium", "effort": "medium"}}},
-      "reviewer": {"provider": "codex", "model": "gpt-6.1-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-neon-high", "effort": "high"}}},
+      "worker": {"provider": "codex", "model": "gpt-6-luna", "effort": "medium", "options": {"agy": {"model": "flash"}}},
+      "reviewer": {"provider": "codex", "model": "gpt-6.1-sol", "effort": "high", "options": {"agy": {"model": "pro"}}},
       "validation": {"provider": "script", "mode": "deterministic", "checks": "checks"},
-      "results-analysis": {"provider": "codex", "model": "gpt-6-luna", "effort": "medium", "options": {"agy": {"model": "gemini-4-hydrogen-medium", "effort": "medium"}}}
+      "results-analysis": {"provider": "codex", "model": "gpt-6-luna", "effort": "medium", "options": {"agy": {"model": "flash"}}}
     },
     "balanced": {
-      "worker": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "options": {"agy": {"model": "gemini-4-neon-medium", "effort": "medium"}}},
-      "reviewer": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-carbon-high", "effort": "high"}}},
+      "worker": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "options": {"agy": {"model": "inherit"}}},
+      "reviewer": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "pro"}}},
       "validation": {"provider": "script", "mode": "deterministic", "checks": "checks"},
-      "results-analysis": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "options": {"agy": {"model": "gemini-4-neon-medium", "effort": "medium"}}}
+      "results-analysis": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "options": {"agy": {"model": "inherit"}}}
     },
     "quality": {
-      "worker": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-carbon-high", "effort": "high"}}},
-      "reviewer": {"provider": "codex", "model": "gpt-6.2-astra", "effort": "high", "options": {"agy": {"model": "gemini-4-neon-xhigh", "effort": "xhigh"}}},
+      "worker": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "pro"}}},
+      "reviewer": {"provider": "codex", "model": "gpt-6.2-astra", "effort": "high", "options": {"agy": {"model": "pro"}}},
       "validation": {"provider": "script", "mode": "deterministic", "checks": "checks"},
-      "results-analysis": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-carbon-high", "effort": "high"}}}
+      "results-analysis": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "pro"}}}
     }
   },
   "checks": [
