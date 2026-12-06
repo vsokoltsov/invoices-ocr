@@ -157,6 +157,7 @@ def test_grouped_v3_cache_reuses_matching_schema():
     step = ModelPreparation("layoutlm", processor)
     configuration = step.configuration
     assert configuration["version"] == 3
+    assert configuration["reading_order"] == "xy-cut-v2"
     page = {
         "document_id": "doc",
         "labels": [[0]],
@@ -176,6 +177,29 @@ def test_grouped_v3_cache_reuses_matching_schema():
 
     assert loaded is not None
     assert loaded[0]["label2id"] == schema.label2id
+
+
+def test_prepared_cache_rebuilds_when_reading_order_contract_is_missing():
+    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    step = ModelPreparation("layoutlm", LayoutLMPreprocessor(schema.field_to_entity))
+    old_configuration = dict(step.configuration)
+    del old_configuration["reading_order"]
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "pdf_path": ["invoice.pdf"],
+            "prepared_records": [
+                json.dumps(
+                    {
+                        "configuration": old_configuration,
+                        "records": [{"document_id": "doc"}],
+                    }
+                )
+            ],
+        }
+    )
+
+    assert step.load(frame) is None
 
 
 def test_grouped_public_cache_setting_mismatch_still_fails():

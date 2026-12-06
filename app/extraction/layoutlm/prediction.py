@@ -200,7 +200,7 @@ class InvoiceJSONBuilder:
         schema: Invoice field paths included in the output, including absent fields.
         join_address_fragments: Join addresses only to reproduce older experiments.
         address_gap_ratio: Shared gap override in OCR word heights. None uses
-            client six and seller two. Zero disables grouping.
+            client six and seller three. Zero disables grouping.
         address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
             zero disables name association.
     """
@@ -216,12 +216,16 @@ class InvoiceJSONBuilder:
         AddressReconstructor(self.address_gap_ratio)
         AddressNameAssociator(self.address_name_gap_ratio)
 
-    def _candidates(self, entities: list[dict]) -> list[dict]:
+    def _candidates(
+        self, entities: list[dict], context_words: list[dict] | None = None
+    ) -> list[dict]:
         """Use the same reconstructed spans for selection and occurrence scores."""
         grouped = (
             entities
             if self.join_address_fragments
-            else AddressReconstructor(self.address_gap_ratio).reconstruct(entities)
+            else AddressReconstructor(self.address_gap_ratio).reconstruct(
+                entities, context_words
+            )
         )
         associated = (
             grouped
@@ -242,7 +246,8 @@ class InvoiceJSONBuilder:
         box = address["bbox"]
         for name in names:
             if (
-                name.get("document_id") != address.get("document_id")
+                name["confidence"] < 0.8
+                or name.get("document_id") != address.get("document_id")
                 or name["page"] != address["page"]
             ):
                 continue
@@ -254,11 +259,14 @@ class InvoiceJSONBuilder:
                 return address["confidence"] + 0.05
         return address["confidence"]
 
-    def build(self, entities: list[dict]) -> dict:
+    def build(
+        self, entities: list[dict], context_words: list[dict] | None = None
+    ) -> dict:
         """Select invoice values from predictions for one document.
 
         Args:
             entities: Spans for one document, with canonical field-path labels.
+            context_words: OCR words used to stop address joins at contact lines.
 
         Returns:
             Nested invoice JSON. Fields without candidates contain None. Tied
@@ -266,7 +274,7 @@ class InvoiceJSONBuilder:
             use amount clusters. Addresses can use nearby names of the same role.
         """
         result = {}
-        ordered = self._candidates(entities)
+        ordered = self._candidates(entities, context_words)
         for field in self._public_fields():
             group, key = field.split(".", 1)
             candidates = [span for span in ordered if span["label"] == field]
@@ -293,11 +301,14 @@ class InvoiceJSONBuilder:
             result.setdefault(group, {})[key] = value
         return result
 
-    def matches(self, entities: list[dict]) -> dict[str, list[dict]]:
+    def matches(
+        self, entities: list[dict], context_words: list[dict] | None = None
+    ) -> dict[str, list[dict]]:
         """Return every predicted occurrence, including repeated values.
 
         Args:
             entities: Decoded spans for one document with boxes on a 0–1000 scale.
+            context_words: OCR words used to stop address joins at contact lines.
 
         Returns:
             Candidates by field path. Pages start at zero. Boxes use normalized
@@ -305,7 +316,7 @@ class InvoiceJSONBuilder:
             is the mean word probability, not a calibrated field probability.
             These are predictions, not confirmed reference matches.
         """
-        ordered = self._candidates(entities)
+        ordered = self._candidates(entities, context_words)
         return {
             field: [
                 {

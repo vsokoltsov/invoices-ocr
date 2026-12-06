@@ -5,6 +5,12 @@ import re
 from dataclasses import dataclass
 from statistics import median
 
+_STOP_CONTEXT_WORD = re.compile(
+    r"^(?:bill|ship|sold|remit|mail|pay|send|phone|tel|telephone|fax|"
+    r"email|e-mail|www\.|http|invoice|purchase|order)\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class AddressReconstructor:
@@ -12,7 +18,7 @@ class AddressReconstructor:
 
     Attributes:
         gap_ratio: Shared gap override in median OCR word heights. None uses
-            6 for client addresses and 2 for seller addresses. 0 disables
+            6 for client addresses and 3 for seller addresses. 0 disables
             grouping for both fields.
         max_height_ratio: Maximum block height in median OCR word heights.
     """
@@ -34,7 +40,7 @@ class AddressReconstructor:
         """Return the active gap limit for each address field."""
         return {
             "invoice.client_address": 6.0 if self.gap_ratio is None else self.gap_ratio,
-            "invoice.seller_address": 2.0 if self.gap_ratio is None else self.gap_ratio,
+            "invoice.seller_address": 3.0 if self.gap_ratio is None else self.gap_ratio,
         }
 
     @staticmethod
@@ -85,10 +91,36 @@ class AddressReconstructor:
         return overlap >= 0.5 * min(a[3] - a[1], b[3] - b[1])
 
     @staticmethod
-    def _blocks_vertical_merge(group: list[dict], span: dict, same_line: bool) -> bool:
+    def _blocks_vertical_merge(
+        group: list[dict],
+        span: dict,
+        same_line: bool,
+        context_words: list[dict],
+    ) -> bool:
         """Keep new address blocks and contact details on separate lines."""
         if same_line:
             return False
+        group_box = AddressReconstructor._box(group)
+        span_box = span["bbox"]
+        if span_box[1] >= group_box[3]:
+            upper, lower = group_box[3], span_box[1]
+        elif group_box[1] >= span_box[3]:
+            upper, lower = span_box[3], group_box[1]
+        else:
+            upper = lower = 0
+        left = min(group_box[0], span_box[0])
+        right = max(group_box[2], span_box[2])
+        height = AddressReconstructor._height([*group, span])
+        if any(
+            word.get("page", span["page"]) == span["page"]
+            and upper < (word["bbox"][1] + word["bbox"][3]) / 2 < lower
+            and min(right, word["bbox"][2]) >= max(left, word["bbox"][0])
+            and abs(word["bbox"][0] - left) <= 2 * height
+            and _STOP_CONTEXT_WORD.search(str(word.get("text", "")).strip())
+            for word in context_words
+            if upper < lower
+        ):
+            return True
         text = span["text"].strip().lower()
         if text.startswith(
             (
@@ -167,16 +199,20 @@ class AddressReconstructor:
             "source_words": ordered_words,
         }
 
-    def reconstruct(self, entities: list[dict]) -> list[dict]:
+    def reconstruct(
+        self, entities: list[dict], context_words: list[dict] | None = None
+    ) -> list[dict]:
         """Group only address spans; keep pages, roles, and documents separate.
 
         Input boxes must share one coordinate scale. Source word boxes provide
         the gap unit. Span heights are used when source words are unavailable.
         The height limit prevents long chains from joining distant page blocks.
-        Names and other fields are not added to addresses.
+        OCR context stops joins across contact lines and fresh headers. Names and
+        other fields are not added to addresses.
         """
         if self.gap_ratio == 0:
             return list(entities)
+        context_words = context_words or []
         partitions: dict[tuple, list[dict]] = {}
         result = []
         for span in entities:
@@ -205,7 +241,10 @@ class AddressReconstructor:
                             self._distance(member, span, height, gap_ratio)
                             for member in group
                             if not self._blocks_vertical_merge(
-                                group, span, self._same_line(member, span)
+                                group,
+                                span,
+                                self._same_line(member, span),
+                                context_words,
                             )
                         ),
                         default=math.inf,

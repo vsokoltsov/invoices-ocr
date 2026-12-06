@@ -26,7 +26,7 @@ class DocumentJSONInspector:
         schema: Fields decoded and compared in this run.
         join_address_fragments: Reproduce address assembly in older experiments.
         address_gap_ratio: Shared gap override in OCR word heights. None uses
-            client six and seller two. Zero disables grouping.
+            client six and seller three. Zero disables grouping.
         address_name_gap_ratio: Maximum name-to-address gap in OCR word heights;
             zero disables name association.
     """
@@ -112,11 +112,23 @@ class DocumentJSONInspector:
         ]
         documents, comparisons, occurrence_results = [], [], []
         for document_id, source in references.items():
+            context_words = [
+                {
+                    "page": word["page"],
+                    "text": word["text"],
+                    "bbox": json.loads(word["bbox"])
+                    if isinstance(word["bbox"], str)
+                    else word["bbox"],
+                }
+                for word in words.loc[words.document_id == document_id].to_dict(
+                    "records"
+                )
+            ]
             entities = [
                 span for span in candidates if span["document_id"] == document_id
             ]
-            predicted = builder.build(entities)
-            matches = builder.matches(entities)
+            predicted = builder.build(entities, context_words)
+            matches = builder.matches(entities, context_words)
             reference = self._reference_values(source, output_schema)
             fields, evaluations = [], {}
             for field in output_schema.field_to_entity:
@@ -199,6 +211,8 @@ class DocumentJSONInspector:
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
+                "version": 2,
+                "reading_order": "xy-cut-v2",
                 "selection": "highest mean word confidence; reading order breaks ties",
                 "total_selection": (
                     "Join nearby currency and amount spans on the same line. Skip "
@@ -219,7 +233,7 @@ class DocumentJSONInspector:
                 "address_gap_ratios": AddressReconstructor(
                     self.address_gap_ratio
                 ).gap_ratios,
-                "address_grouping": "same document, page, and address field; aligned gaps in median OCR word heights; maximum block height 12 word heights",
+                "address_grouping": "same document, page, and address field; aligned gaps in median OCR word heights; maximum block height 12 word heights; stop at intervening OCR lines and fresh headers",
                 "address_name_gap_ratio": name_gap,
                 "address_name_association": "disabled; membership predicted by separate classifier heads"
                 if multi_head

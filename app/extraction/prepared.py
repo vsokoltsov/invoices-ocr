@@ -40,6 +40,7 @@ class ModelPreparation(PreprocessStatistics):
             return {
                 "version": 1,
                 "model": self.model,
+                "reading_order": "xy-cut-v2",
                 "fields": schema.field_to_entity,
                 "labels": schema.label2id,
             }
@@ -57,6 +58,7 @@ class ModelPreparation(PreprocessStatistics):
         return {
             "version": version,
             "model": self.model,
+            "reading_order": "xy-cut-v2",
             "fields": self.preprocessor.field_to_entity,
             "labels": self.preprocessor.label2id,
             "min_coverage": self.preprocessor.min_coverage,
@@ -103,7 +105,14 @@ class ModelPreparation(PreprocessStatistics):
             or stored.get("labels") != public_schema.label2id
         ):
             return False
-        ignored = {"classifier", "version", "head_groups", "fields", "labels"}
+        ignored = {
+            "classifier",
+            "version",
+            "head_groups",
+            "fields",
+            "labels",
+            "reading_order",
+        }
         return {key: value for key, value in stored.items() if key not in ignored} == {
             key: value for key, value in expected.items() if key not in ignored
         }
@@ -177,13 +186,35 @@ class ModelPreparation(PreprocessStatistics):
             payload = json.loads(row.prepared_records)
             stored_config = payload["configuration"]
             expected = self.configuration
+            old_reading_order = {
+                key: value
+                for key, value in stored_config.items()
+                if key != "reading_order"
+            }
+            expected_without_reading_order = {
+                key: value for key, value in expected.items() if key != "reading_order"
+            }
+            if (
+                "reading_order" not in stored_config
+                and old_reading_order == expected_without_reading_order
+            ):
+                print(
+                    "[preprocess] Rebuilding records for the current reading order.",
+                    flush=True,
+                )
+                return None
             if isinstance(self.preprocessor, LayoutLMPreprocessor):
                 stored_config = {
                     "classifier": ClassifierMode.SINGLE.classifier_id,
                     **stored_config,
                 }
                 mode = ClassifierMode.from_classifier_id(stored_config["classifier"])
-                architecture_keys = {"classifier", "version", "head_groups"}
+                architecture_keys = {
+                    "classifier",
+                    "version",
+                    "head_groups",
+                    "reading_order",
+                }
                 if self._matches_public_schema_cache(stored_config, expected):
                     print(
                         f"[preprocess] Rebuilding {self.preprocessor.classifier_mode} "

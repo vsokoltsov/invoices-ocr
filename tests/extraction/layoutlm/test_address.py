@@ -68,6 +68,30 @@ def test_address_stops_at_vertical_block_boundaries(
     ] == expected
 
 
+def test_address_grouping_stops_at_an_intervening_ocr_line() -> None:
+    spans = [
+        {
+            "page": 0,
+            "label": "invoice.seller_address",
+            "text": text,
+            "bbox": [100, 100 + 30 * index, 200, 110 + 30 * index],
+            "start": index,
+            "end": index + 1,
+            "confidence": 0.9,
+        }
+        for index, text in enumerate(["10 Main St", "Richmond VA"])
+    ]
+    context_words = [
+        {"page": 0, "text": "Phone", "bbox": [100, 115, 150, 125]},
+        {"page": 0, "text": "555-0100", "bbox": [160, 115, 220, 125]},
+    ]
+
+    assert [
+        span["text"]
+        for span in AddressReconstructor().reconstruct(spans, context_words)
+    ] == ["10 Main St", "Richmond VA"]
+
+
 @pytest.mark.parametrize(
     "name_change,expected",
     [
@@ -112,6 +136,43 @@ def test_role_alignment_changes_address_selection_without_changing_confidence(
         address_name_gap_ratio=0,
     )
     assert builder.build(spans)["invoice"]["seller_address"] == expected
+    assert [
+        match["confidence"]
+        for match in builder.matches(spans)["invoice.seller_address"]
+    ] == [0.8, 0.83]
+
+
+def test_low_confidence_name_does_not_change_address_ranking() -> None:
+    spans = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "label": field,
+            "text": text,
+            "bbox": box,
+            "start": index,
+            "end": index + 1,
+            "confidence": confidence,
+        }
+        for index, (field, text, box, confidence) in enumerate(
+            [
+                ("invoice.seller_name", "Name", [105, 200, 150, 210], 0.79),
+                ("invoice.seller_address", "Aligned", [100, 200, 200, 210], 0.8),
+                (
+                    "invoice.seller_address",
+                    "Higher confidence",
+                    [100, 500, 200, 510],
+                    0.83,
+                ),
+            ]
+        )
+    ]
+    builder = InvoiceJSONBuilder(
+        InvoiceLabelSchema({"invoice.seller_address": "SELLER_ADDRESS"}),
+        address_name_gap_ratio=0,
+    )
+
+    assert builder.build(spans)["invoice"]["seller_address"] == "Higher confidence"
     assert [
         match["confidence"]
         for match in builder.matches(spans)["invoice.seller_address"]

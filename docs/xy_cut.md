@@ -168,8 +168,10 @@ Gap width = 0.60 - 0.35 = 0.25
 Cut position = (0.60 + 0.35) / 2 = 0.475
 ```
 
-The gap must be at least `min_gap_x` wide. It must be empty across the current
-word group: a word box that crosses that horizontal interval blocks the cut.
+The gap must be at least `max(min_gap_x, 6 × median word height)` wide. This
+local height bound keeps short key/value rows together in narrow address blocks.
+It must be empty across the current word group: a word box that crosses that
+horizontal interval blocks the cut. Wide column gaps still pass this bound.
 The algorithm uses word boxes, not image pixels. A drawn line or logo with no
 OCR word box does not block a cut.
 

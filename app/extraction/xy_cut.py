@@ -77,7 +77,12 @@ class XYCut:
         if len(words) <= 1:
             return words
 
-        for axis, minimum in ((0, min_gap_x), (1, min_gap_y)):
+        heights = [word["bbox"][3] - word["bbox"][1] for word in words]
+        positive_heights = [height for height in heights if height > 0]
+        local_word_height = median(positive_heights) if positive_heights else 0.0
+        local_gap_x = max(min_gap_x, 6 * local_word_height)
+
+        for axis, minimum in ((0, local_gap_x), (1, min_gap_y)):
             cut = self.widest_gap(words, axis, minimum)
             if cut is None:
                 continue
