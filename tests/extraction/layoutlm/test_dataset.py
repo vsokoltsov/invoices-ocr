@@ -12,7 +12,7 @@ from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
 
 
-def test_encoding_preserves_word_alignment_and_caches_float_images(
+def test_encoding_preserves_word_alignment_and_loads_float_images_lazily(
     document_row,
     layout_tokenizer,
     image_processor,
@@ -27,7 +27,8 @@ def test_encoding_preserves_word_alignment_and_caches_float_images(
         pages, layout_tokenizer, processor, converter, max_length=8
     )
     assert len(dataset) == 3
-    assert processor.call_count == len(pages)
+    assert processor.call_count == 0
+    assert "pixel_values" not in dataset.samples[0]
     assert layout_tokenizer.convert_ids_to_tokens(dataset[0]["input_ids"].tolist()) == [
         "<s>",
         "Ġ",
@@ -63,7 +64,9 @@ def test_encoding_preserves_word_alignment_and_caches_float_images(
     assert seen == [(0, 0), (0, 1), (0, 2), (1, 0)]
     first_page = [sample for sample in dataset if sample["page_index"] == 0]
     assert len(first_page) > 1
-    assert first_page[0]["pixel_values"] is first_page[1]["pixel_values"]
+    assert torch.equal(first_page[0]["pixel_values"], first_page[1]["pixel_values"])
+    assert processor.call_count > 0
+    assert "pixel_values" not in dataset.samples[0]
     batch = next(iter(DataLoader(dataset, batch_size=2)))
     assert batch["pixel_values"].shape == (2, 3, 16, 16)
 

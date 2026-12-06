@@ -52,6 +52,8 @@ class InvoiceDataset(Dataset):
         self.pages = pages
         self.samples = []
         self.max_length = max_length
+        self.image_processor = image_processor
+        self.converter = converter
         first_page = pages[0] if pages else {}
         mode = ClassifierMode.from_page(first_page)
         field_order = first_page.get("field_order")
@@ -104,18 +106,7 @@ class InvoiceDataset(Dataset):
                 return_token_type_ids=False,  # skips a tokenizer output this model wrapper does not use.
             )
 
-            # 2. Prepare the full page image
-            # Gets image for this page and make sure it has red, green and blue channels
-            image = converter.load_page_image(page).convert("RGB")
-
-            # ["pixel_values"] selects the processed image data
-            # [0] takes the single image out of the one-image batch
-            pixel_values = image_processor(
-                images=image,
-                return_tensors="pt",  #  asks for PyTorch tensors
-            )["pixel_values"][0]
-
-            # 3. Group the token pieces by their original word
+            # 2. Group the token pieces by their original word
 
             # Group pieces by OCR word so each word stays in one window.
             pieces = [[] for _ in page["words"]]
@@ -235,9 +226,6 @@ class InvoiceDataset(Dataset):
                     key: torch.tensor(value, dtype=torch.long)
                     for key, value in sample.items()
                 }
-                # Adds the already processed image tensor after the integer conversion,
-                # so the image keeps its floating-point values.
-                sample["pixel_values"] = pixel_values
 
                 self.samples.append(sample)
 
@@ -301,5 +289,12 @@ class InvoiceDataset(Dataset):
         return len(self.samples)
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
-        """Return one cached token window."""
-        return self.samples[index]
+        """Return one token window with its page image loaded on demand."""
+        sample = self.samples[index]
+        page = self.pages[int(sample["page_index"])]
+        image = self.converter.load_page_image(page).convert("RGB")
+        pixel_values = self.image_processor(
+            images=image,
+            return_tensors="pt",
+        )["pixel_values"][0]
+        return {**sample, "pixel_values": pixel_values}
