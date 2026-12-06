@@ -1,0 +1,35 @@
+{
+  "default_profile": "economy",
+  "profiles": {
+    "economy": {
+      "worker": {"provider": "codex", "model": "gpt-6-luna", "effort": "medium", "options": {"agy": {"model": "gemini-4-hydrogen-medium", "effort": "medium"}}},
+      "reviewer": {"provider": "codex", "model": "gpt-6.1-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-neon-high", "effort": "high"}}},
+      "validation": {"provider": "script", "mode": "deterministic", "checks": "checks"},
+      "results-analysis": {"provider": "codex", "model": "gpt-6-luna", "effort": "medium", "options": {"agy": {"model": "gemini-4-hydrogen-medium", "effort": "medium"}}}
+    },
+    "balanced": {
+      "worker": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "options": {"agy": {"model": "gemini-4-neon-medium", "effort": "medium"}}},
+      "reviewer": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-carbon-high", "effort": "high"}}},
+      "validation": {"provider": "script", "mode": "deterministic", "checks": "checks"},
+      "results-analysis": {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium", "options": {"agy": {"model": "gemini-4-neon-medium", "effort": "medium"}}}
+    },
+    "quality": {
+      "worker": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-carbon-high", "effort": "high"}}},
+      "reviewer": {"provider": "codex", "model": "gpt-6.2-astra", "effort": "high", "options": {"agy": {"model": "gemini-4-neon-xhigh", "effort": "xhigh"}}},
+      "validation": {"provider": "script", "mode": "deterministic", "checks": "checks"},
+      "results-analysis": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high", "options": {"agy": {"model": "gemini-4-carbon-high", "effort": "high"}}}
+    }
+  },
+  "checks": [
+    {"name": "ruff-check", "argv": ["rtk", "uv", "run", "ruff", "check", "."], "required": true, "timeout_seconds": 300},
+    {"name": "ruff-format", "argv": ["rtk", "uv", "run", "ruff", "format", "--check", "."], "required": true, "timeout_seconds": 300},
+    {"name": "type-check", "argv": ["rtk", "uv", "run", "ty", "check", "."], "required": true, "timeout_seconds": 300},
+    {"name": "pytest", "argv": ["rtk", "uv", "run", "pytest", "-q"], "required": true, "timeout_seconds": 900}
+  ],
+  "max_fix_iterations": 3,
+  "total_timeout_seconds": 1800,
+  "agent_timeout_seconds": 900,
+  "model_manifest": "~/.codex/models_cache.json",
+  "worker_skill": "../worker/SKILL.md",
+  "reviewer_skill": "../review/SKILL.md"
+}
