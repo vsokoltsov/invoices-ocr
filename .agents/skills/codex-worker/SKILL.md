@@ -38,7 +38,7 @@ Run with `BypassSandbox: true` (required for `~/.codex` credentials and OpenAI
 API access), `WaitMsBeforeAsync: 5000`, and `NotificationTimeoutSeconds: 180`:
 
 ```bash
-rtk proxy codex exec -C /Users/vadim.sokoltsov/learning/ocr -s workspace-write -a never -o /tmp/codex_last_message.md "Read /tmp/codex_brief.md and implement the task."
+rtk proxy codex exec -C <repository-root> -s workspace-write -o /tmp/codex_last_message.md "Read /tmp/codex_brief.md and implement the task."
 ```
 
 Optional flags when needed:
