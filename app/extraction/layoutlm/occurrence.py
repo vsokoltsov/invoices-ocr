@@ -12,6 +12,15 @@ class FieldValueNormalizer:
     """Compare selected field values across supported text formats."""
 
     _CURRENCY = r"(?:US\$|USD|EUR|GBP|\$|€|£|CR)"
+    FUZZY_FIELDS = frozenset(
+        {
+            "invoice.client_name",
+            "invoice.seller_name",
+            "invoice.client_address",
+            "invoice.seller_address",
+        }
+    )
+    FUZZY_THRESHOLD = 0.85
 
     @classmethod
     def strip_currency(cls, value: str) -> str:
@@ -83,6 +92,31 @@ class FieldValueNormalizer:
             for value in accepted
         )
 
+    @staticmethod
+    def digit_runs(value: str | None) -> tuple[str, ...]:
+        """Return digit runs in reading order for address safeguards."""
+        return tuple(re.findall(r"\d+", value or ""))
+
+    @classmethod
+    def fuzzy_similarity(cls, prediction: str | None, reference: str | None) -> float:
+        """Return normalized Levenshtein similarity after case and space cleanup."""
+        return cls.best_anls(prediction, [reference] if reference else [])
+
+    @classmethod
+    def is_fuzzy_match(
+        cls, field: str, prediction: str | None, reference: str | None
+    ) -> bool:
+        """Check the fuzzy diagnostic threshold and address digit safeguard."""
+        if field not in cls.FUZZY_FIELDS:
+            return False
+        if not prediction or not reference:
+            return False
+        if field.endswith("_address") and cls.digit_runs(prediction) != cls.digit_runs(
+            reference
+        ):
+            return False
+        return cls.fuzzy_similarity(prediction, reference) >= cls.FUZZY_THRESHOLD
+
     @classmethod
     def is_normalized_match(
         cls,
@@ -119,6 +153,8 @@ class FieldOccurrenceEvaluator:
     """
 
     min_iou: float = 0.5
+
+    _FUZZY_FIELDS = FieldValueNormalizer.FUZZY_FIELDS
 
     def __post_init__(self) -> None:
         """Require a positive overlap threshold of at most one."""
@@ -242,7 +278,9 @@ class FieldOccurrenceEvaluator:
             for prediction, reference in sorted(assignment.items())
         ]
 
-    def evaluate(self, predictions: list[dict], annotation, expected) -> dict:
+    def evaluate(
+        self, predictions: list[dict], annotation, expected, *, field: str | None = None
+    ) -> dict:
         """Score candidates without changing the model's selected value.
 
         Args:
@@ -280,6 +318,15 @@ class FieldOccurrenceEvaluator:
             "spatial_true_positives": None,
             "spatial_false_positives": None,
             "spatial_false_negatives": None,
+            "fuzzy_occurrences_available": (
+                references is not None and field in self._FUZZY_FIELDS
+            ),
+            "fuzzy_pairs": None,
+            "fuzzy_unmatched_predictions": None,
+            "fuzzy_unmatched_references": None,
+            "fuzzy_true_positives": None,
+            "fuzzy_false_positives": None,
+            "fuzzy_false_negatives": None,
         }
         if references is None:
             return result
@@ -303,6 +350,29 @@ class FieldOccurrenceEvaluator:
         ]
         assignment = self._assign(edges)
         spatial_assignment = self._assign(spatial_edges)
+        fuzzy_available = field in self._FUZZY_FIELDS
+        fuzzy_assignment = {}
+        similarities = {}
+        if fuzzy_available:
+            fuzzy_edges = []
+            for prediction_index, prediction in enumerate(predictions):
+                edges_for_prediction = []
+                for reference_index in spatial_edges[prediction_index]:
+                    reference = references[reference_index]
+                    predicted_text = prediction["value"]
+                    reference_text = reference["value"]
+                    if not FieldValueNormalizer.is_fuzzy_match(
+                        field, predicted_text, reference_text
+                    ):
+                        continue
+                    edges_for_prediction.append(reference_index)
+                    similarities[(prediction_index, reference_index)] = (
+                        FieldValueNormalizer.fuzzy_similarity(
+                            predicted_text, reference_text
+                        )
+                    )
+                fuzzy_edges.append(edges_for_prediction)
+            fuzzy_assignment = self._assign(fuzzy_edges)
         result.update(
             pairs=self._pairs(assignment, predictions, references),
             unmatched_predictions=[
@@ -320,6 +390,38 @@ class FieldOccurrenceEvaluator:
             spatial_true_positives=len(spatial_assignment),
             spatial_false_positives=len(predictions) - len(spatial_assignment),
             spatial_false_negatives=len(references) - len(spatial_assignment),
+            fuzzy_pairs=[
+                {
+                    **pair,
+                    "similarity": similarities[
+                        (pair["prediction_index"], pair["reference_index"])
+                    ],
+                }
+                for pair in self._pairs(fuzzy_assignment, predictions, references)
+            ]
+            if fuzzy_available
+            else None,
+            fuzzy_unmatched_predictions=[
+                index
+                for index in range(len(predictions))
+                if index not in fuzzy_assignment
+            ]
+            if fuzzy_available
+            else None,
+            fuzzy_unmatched_references=[
+                index
+                for index in range(len(references))
+                if index not in fuzzy_assignment.values()
+            ]
+            if fuzzy_available
+            else None,
+            fuzzy_true_positives=len(fuzzy_assignment) if fuzzy_available else None,
+            fuzzy_false_positives=(
+                len(predictions) - len(fuzzy_assignment) if fuzzy_available else None
+            ),
+            fuzzy_false_negatives=(
+                len(references) - len(fuzzy_assignment) if fuzzy_available else None
+            ),
         )
         return result
 
@@ -347,6 +449,9 @@ class FieldOccurrenceEvaluator:
             for row in results
             if row["candidate_recovered"] is not None
         ]
+        fuzzy = [
+            row for row in available if row.get("fuzzy_occurrences_available", False)
+        ]
         return {
             "evaluated_document_fields": len(available),
             "unavailable_document_fields": len(results) - len(available),
@@ -364,4 +469,6 @@ class FieldOccurrenceEvaluator:
             "candidate_recall": sum(candidates) / len(candidates)
             if candidates
             else None,
+            "fuzzy_evaluated_document_fields": len(fuzzy),
+            **FieldOccurrenceEvaluator._micro_scores(fuzzy, "fuzzy_"),
         }

@@ -135,7 +135,10 @@ class DocumentJSONInspector:
                 group, key = field.split(".", 1)
                 expected, actual = reference[group][key], predicted[group][key]
                 evaluation = evaluator.evaluate(
-                    matches[field], source.get(group, {}).get(key), expected
+                    matches[field],
+                    source.get(group, {}).get(key),
+                    expected,
+                    field=field,
                 )
                 accepted = evaluation["accepted_values"]
                 evaluations[field] = evaluation
@@ -153,6 +156,20 @@ class DocumentJSONInspector:
                 normalized = FieldValueNormalizer.is_normalized_match(
                     field, actual, accepted_text, present=present, returned=returned
                 )
+                fuzzy_match = None
+                if field in FieldValueNormalizer.FUZZY_FIELDS:
+                    fuzzy_match = (
+                        returned
+                        and any(
+                            FieldValueNormalizer.is_fuzzy_match(
+                                field, actual, str(value)
+                            )
+                            for value in accepted
+                        )
+                        if present
+                        else None
+                    )
+                    evaluation["selected_fuzzy_match"] = fuzzy_match
                 anls = FieldValueNormalizer.best_anls(actual, accepted_text)
                 evaluation["selected_exact_match"] = exact
                 evaluation["selected_whitespace_match"] = whitespace
@@ -178,6 +195,7 @@ class DocumentJSONInspector:
                         "exact_match": exact,
                         "whitespace_match": whitespace,
                         "normalized_match": normalized,
+                        "fuzzy_match": fuzzy_match,
                         "anls": anls,
                         "status": status,
                         "epoch": epoch,
@@ -245,6 +263,14 @@ class DocumentJSONInspector:
                 "selected_value_matching": "any complete annotated value; source_values first, stored value only if unavailable",
                 "candidate_recall": "any complete annotated value after whitespace normalization",
                 "occurrence_matching": "maximum one-to-one; same field and page; IoU >= 0.5",
+                "fuzzy_occurrence_matching": (
+                    "Diagnostic only for invoice.client_name, invoice.seller_name, "
+                    "invoice.client_address, and invoice.seller_address; normalized "
+                    "Levenshtein similarity >= 0.85; same page; IoU >= configured "
+                    "minimum; one-to-one assignment. Addresses also require exact "
+                    "ordered digit runs. Strict occurrence matches and predictions "
+                    "do not change."
+                ),
             },
             "documents": documents,
         }
@@ -256,6 +282,8 @@ class DocumentJSONInspector:
             absent = len(records) - count
             missing = int(records.status.eq("missing").sum())
             unexpected = int(records.status.eq("unexpected").sum())
+            fuzzy_expected = records.expected & records.fuzzy_match.notna()
+            fuzzy_count = int(fuzzy_expected.sum())
             metrics.append(
                 {
                     "field": field,
@@ -271,6 +299,15 @@ class DocumentJSONInspector:
                     if count
                     else None,
                     "mean_anls": float(expected.anls.mean()) if count else None,
+                    "fuzzy_match_count": int(
+                        records.loc[fuzzy_expected, "fuzzy_match"].sum()
+                    ),
+                    "fuzzy_match_expected": fuzzy_count,
+                    "fuzzy_match_rate": (
+                        float(records.loc[fuzzy_expected, "fuzzy_match"].mean())
+                        if fuzzy_count
+                        else None
+                    ),
                     "missing": missing,
                     "missing_rate": missing / count if count else None,
                     "reference_absent": absent,
