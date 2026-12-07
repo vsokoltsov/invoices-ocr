@@ -50,7 +50,8 @@ not already in your context.
 
 - Favor class-based implementations over function-based alternatives.
 - Document code with a doc comment for each and every function, type, or
-  method, no matter how small. Use the doc comment format of the language.
+  method, no matter how small. Use the doc comment format of the language
+  (Google-style docstrings for Python).
   - One summary sentence is often enough. Add sections for parameters,
     return values or errors only when they tell more than the names and types
     (a unit, an edge case, an error the caller must handle).
