@@ -737,3 +737,36 @@ Every primary validation metric peaked at **epoch 6** (`validation_loss=0.0804`,
 1. **Tune selection rules on validation predictions (no retraining)**: Prefer street addresses over `P.O. Box` / `Remit To` blocks when multiple `seller_address` candidates exist (`27` test selection errors), penalize date-range strings in `invoice_date` selection (`11` errors), and tune minimum confidence gates for absent fields (`unexpected` predictions).
 2. **Re-balance precision and recall on the official split**: Train with `--background-weight 0.65` (or `0.50`), `--classifier-lr-multiplier 2.0`, and `--early-stopping-patience 3` to cut `extra` false positives (`640` spans) and stop post-epoch-6 overfitting.
 3. **Resolve `CLIENT` vs. `SELLER` role swaps**: Evaluate `address_name_gap_ratio` and letterhead/anchor cues on validation data to reduce the `234` cross-party swap errors.
+
+### 07.12.2026
+
+#### What was changed
+
+The 7 December run (`layoutlm_grouped_v2_20261207_102745`) trained on the **exact same preprocessed dataset and vendor-disjoint official split** (`4,421` train / `494` val / `479` test) as 6 December, isolating anti-overfitting regularization and `prediction_contract` v3 selection rules:
+
+- **Stage 1 regularization & optimization**: Added training-only `bbox_jitter=8` and `classifier_dropout=0.20`; switched to `lr_scheduler=cosine` with `learning_rate=2e-05`, `classifier_lr_multiplier=2.5` (head LR `5e-05`), `weight_decay=0.02`, `background_weight=0.60`, and `early_stopping_patience=3`.
+- **Stage 2 selection (`prediction_contract` v3)**: Added street-over-remittance `seller_address` ranking (`-0.10` penalty with visual-line upper-context grouping), single-date preference over billing ranges in `invoice_date` (`-0.20` penalty), and `min_selection_confidence=0.45`.
+
+Full report and diagnostic plots: [layoutlmv3-base_2026-12-07.md](../reports/layoutlmv3-base_2026-12-07.md).
+
+#### Results (Epoch 8 Best Entity-F1 Checkpoint vs. 06.12.2026 Epoch 6, Identical `n = 479` Test Split)
+
+| Metric | 06.12.2026 (`v1`, epoch 6) | 07.12.2026 (`v2`, epoch 8) | Delta (`v2 - v1`) |
+| --- | ---: | ---: | ---: |
+| Strict entity precision | 80.20% | **82.70%** | **+2.50 pp** |
+| Strict entity recall | 87.09% | 86.30% | -0.79 pp |
+| Strict entity F1 (micro / macro) | 83.50% / 81.10% | **84.46% / 81.74%** | **+0.96 / +0.64 pp** |
+| Field-word F1 (micro / macro) | 90.81% / 87.35% | **91.44% / 87.94%** | **+0.63 / +0.59 pp** |
+| `TOTAL` strict entity F1 (precision) | 77.85% (70.93%) | **79.89% (75.96%)** | **+2.04 pp (+5.03 pp)** |
+| `CLIENT_NAME` strict entity F1 (precision) | 83.65% (81.66%) | **85.47% (87.12%)** | **+1.82 pp (+5.46 pp)** |
+| `invoice.seller_address` WS / Normalized acc | 34.78% / 48.10% | **38.04% / 55.71%** | **+3.26 / +7.61 pp** |
+| `invoice.invoice_date` WS / Normalized acc | 84.71% / 87.38% | **85.68% / 88.83%** | **+0.97 / +1.46 pp** |
+| Spatial occurrence F1 / Fuzzy occurrence F1 | 78.59% / 69.72% | **79.12% / 70.52%** | **+0.53 / +0.80 pp** |
+| Layer-2 selection errors / `extra` span FPs | 84 / 640 | **59 / 493** | **-25 / -147** |
+| Complete-document Normalized JSON accuracy | **18.37%** (val ep 6: 23.08%) | 17.75% (val ep 5: **24.70%**, ep 8: 19.64%) | -0.62 pp |
+
+#### Remaining issues and next steps
+
+1. **Missing fields (`92 -> 135`) and distractor hallucinations**: `background_weight=0.60` plus `min_selection_confidence=0.45` increased missing `client_name` (`17 -> 36`) and `subtotal.total` (`11 -> 26`), while `unexpected` predictions remained high-confidence (`median 0.87–0.99`), with `14 / 29` (`48.3%`) unexpected `invoice_number` values matching unsupervised `other_fields.order_id`. Next: add auxiliary supervision for `order_id`, `customer_id`, `amount_paid`, and `customer_other_name/address`, use per-head `O` weights, and remove the raw `0.45` confidence floor on totals.
+2. **Checkpoint metric mismatch**: Validation normalized document accuracy peaked at **epoch 5 (`24.70%`)** before falling to `19.64%` at epoch 8 while span-level `validation_entity_f1` kept rising. Next: include document/occurrence quality in checkpoint selection.
+3. **`235` `CLIENT` <-> `SELLER` swaps and truncated multi-page spans**: Add completeness-aware cross-page candidate clustering and document-level party-role anchor/consistency scoring.
