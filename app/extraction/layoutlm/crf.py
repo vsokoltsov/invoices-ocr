@@ -1,5 +1,7 @@
 """Linear-chain BIO CRF for grouped LayoutLM heads."""
 
+from collections.abc import Sequence
+
 import torch
 from torch import nn
 
@@ -24,6 +26,7 @@ class GroupedBIOCRF(nn.Module):
             raise ValueError("Every CRF head must contain labels")
         self.head_label_ids = tuple(tuple(ids) for ids in head_label_ids)
         self.transitions = nn.ParameterList()
+        num_global_labels = max(id2label) + 1
         for head_index, ids in enumerate(self.head_label_ids):
             tags = [id2label[index] for index in ids]
             allowed = self._allowed_transitions(tags)
@@ -34,6 +37,17 @@ class GroupedBIOCRF(nn.Module):
                     [tag == "O" or tag.startswith("B-") for tag in tags],
                     dtype=torch.bool,
                 ),
+            )
+            global_ids_tensor = torch.tensor(ids, dtype=torch.long)
+            self.register_buffer(
+                f"global_ids_{head_index}", global_ids_tensor, persistent=False
+            )
+            global_to_local = torch.full((num_global_labels,), -1, dtype=torch.long)
+            global_to_local[global_ids_tensor] = torch.arange(
+                len(ids), dtype=torch.long
+            )
+            self.register_buffer(
+                f"global_to_local_{head_index}", global_to_local, persistent=False
             )
             self.transitions.append(nn.Parameter(torch.zeros(len(ids), len(ids))))
 
@@ -59,12 +73,26 @@ class GroupedBIOCRF(nn.Module):
         """Return valid start tags for one head."""
         return self.get_buffer(f"allowed_start_{head_index}")
 
+    def _global_to_local(
+        self, head_index: int, num_global: int, device: torch.device
+    ) -> torch.Tensor:
+        """Return a global-to-local label lookup table sized for emissions."""
+        lookup = self.get_buffer(f"global_to_local_{head_index}")
+        if lookup.shape[0] >= num_global:
+            return lookup
+        global_ids = self.get_buffer(f"global_ids_{head_index}")
+        expanded = torch.full((num_global,), -1, dtype=torch.long, device=device)
+        expanded[global_ids] = torch.arange(
+            global_ids.shape[0], dtype=torch.long, device=device
+        )
+        return expanded
+
     def negative_log_likelihood(
         self,
         emissions: torch.Tensor,
         labels: torch.Tensor,
         ignore_index: int = -100,
-        class_weights: list[torch.Tensor | None] | None = None,
+        class_weights: Sequence[torch.Tensor | None] | None = None,
     ) -> torch.Tensor:
         """Sum mean sequence NLL across heads with supervised first subtokens.
 
@@ -92,46 +120,130 @@ class GroupedBIOCRF(nn.Module):
             raise ValueError("CRF emissions and labels do not match the head layout")
         if class_weights is not None and len(class_weights) != len(self.head_label_ids):
             raise ValueError("CRF class weights must match the head layout")
+
+        device = emissions.device
         head_losses: list[torch.Tensor] = []
-        for head_index, global_ids in enumerate(self.head_label_ids):
-            local_emissions = emissions[:, head_index].index_select(
-                -1, torch.tensor(global_ids, device=emissions.device)
+        for head_index in range(len(self.head_label_ids)):
+            head_labels = labels[:, head_index]
+            active_mask = head_labels != ignore_index
+            lengths = active_mask.sum(dim=1)
+            non_empty = lengths > 0
+            if not non_empty.any():
+                continue
+
+            active_mask = active_mask[non_empty]
+            active_labels = head_labels[non_empty]
+            lengths = lengths[non_empty]
+            max_len = int(lengths.max())
+            n_seq = int(lengths.shape[0])
+
+            global_ids = self.get_buffer(f"global_ids_{head_index}")
+            num_labels = int(global_ids.shape[0])
+            active_emissions = emissions[non_empty, head_index].index_select(
+                -1, global_ids
             )
-            global_to_local = torch.full(
-                (emissions.shape[-1],), -1, dtype=torch.long, device=emissions.device
+
+            # Pack ragged supervised positions into dense [N, max_len] tensors.
+            row_idx, col_idx = active_mask.nonzero(as_tuple=True)
+            dst_col = active_mask.long().cumsum(dim=1)[row_idx, col_idx] - 1
+            packed_emissions = active_emissions.new_zeros((n_seq, max_len, num_labels))
+            packed_emissions[row_idx, dst_col] = active_emissions[row_idx, col_idx]
+            packed_global = active_labels.new_zeros((n_seq, max_len))
+            packed_global[row_idx, dst_col] = active_labels[row_idx, col_idx]
+            packed_mask = torch.arange(max_len, device=device).unsqueeze(
+                0
+            ) < lengths.unsqueeze(1)
+
+            global_to_local = self._global_to_local(
+                head_index, emissions.shape[-1], device
             )
-            global_to_local[torch.tensor(global_ids, device=emissions.device)] = (
-                torch.arange(len(global_ids), device=emissions.device)
+            packed_tags = global_to_local[packed_global]
+            if (packed_tags[packed_mask] < 0).any():
+                raise ValueError("A CRF target does not belong to its head")
+
+            token_losses = self._batched_sequence_token_nll(
+                packed_emissions,
+                packed_tags,
+                packed_mask,
+                self._scores(head_index),
+                self._allowed_starts(head_index),
             )
-            sequences: list[torch.Tensor] = []
-            for batch_index in range(labels.shape[0]):
-                active = labels[batch_index, head_index] != ignore_index
-                if not active.any():
-                    continue
-                target = labels[batch_index, head_index, active]
-                local_target = global_to_local[target]
-                if (local_target < 0).any():
-                    raise ValueError("A CRF target does not belong to its head")
-                token_losses = self._sequence_token_nll(
-                    local_emissions[batch_index, active],
-                    local_target,
-                    self._scores(head_index),
-                    self._allowed_starts(head_index),
-                )
-                weight = (
-                    class_weights[head_index] if class_weights is not None else None
-                )
-                if weight is not None:
-                    token_losses = token_losses * weight[target]
-                sequences.append(token_losses.sum())
-            if sequences:
-                head_losses.append(torch.stack(sequences).mean())
+            weight = class_weights[head_index] if class_weights is not None else None
+            if weight is not None:
+                token_losses = token_losses * weight[packed_global]
+            head_losses.append(token_losses.sum(dim=1).mean())
+
         if not head_losses:
             return emissions.reshape(-1)[:0].sum()
         return torch.stack(head_losses).sum()
 
     @staticmethod
+    def _batched_sequence_token_nll(
+        emissions: torch.Tensor,
+        tags: torch.Tensor,
+        mask: torch.Tensor,
+        transitions: torch.Tensor,
+        allowed_start: torch.Tensor,
+    ) -> torch.Tensor:
+        """Factor exact sequence NLL into per-token conditional losses for a batch.
+
+        Args:
+            emissions: Packed local emissions with shape [N, L, C].
+            tags: Packed local target IDs with shape [N, L] (zero on padding).
+            mask: Active token mask with shape [N, L].
+            transitions: Transition matrix with shape [C, C].
+            allowed_start: Valid start tag mask with shape [C].
+
+        Returns:
+            Token conditional losses with shape [N, L] and zero on padded steps.
+
+        Raises:
+            ValueError: Any active sequence has an invalid BIO start or transition.
+        """
+        if not allowed_start[tags[:, 0]].all():
+            raise ValueError("A CRF sequence must start with O or B")
+        n_seq, max_len, num_labels = emissions.shape
+        if max_len > 1:
+            valid_edges = mask[:, 1:]
+            if (
+                valid_edges.any()
+                and not torch.isfinite(
+                    transitions[tags[:, :-1], tags[:, 1:]][valid_edges]
+                ).all()
+            ):
+                raise ValueError("A CRF sequence contains an invalid BIO transition")
+
+        zeros = emissions.new_zeros((n_seq, num_labels))
+        suffix_list: list[torch.Tensor] = [zeros] * max_len
+        for position in range(max_len - 2, -1, -1):
+            step = torch.logsumexp(
+                transitions.unsqueeze(0)
+                + emissions[:, position + 1].unsqueeze(1)
+                + suffix_list[position + 1].unsqueeze(1),
+                dim=2,
+            )
+            step_mask = mask[:, position + 1].unsqueeze(1)
+            suffix_list[position] = torch.where(step_mask, step, zeros)
+        suffix_after = torch.stack(suffix_list, dim=1)
+
+        scores = emissions + suffix_after
+        scores_start = scores[:, :1].masked_fill(
+            ~allowed_start.view(1, 1, -1), -torch.inf
+        )
+        if max_len > 1:
+            scores = torch.cat(
+                (scores_start, scores[:, 1:] + transitions[tags[:, :-1]]), dim=1
+            )
+        else:
+            scores = scores_start
+
+        gold_scores = scores.gather(-1, tags.unsqueeze(-1)).squeeze(-1)
+        token_losses = torch.logsumexp(scores, dim=-1) - gold_scores
+        return torch.where(mask, token_losses, torch.zeros_like(token_losses))
+
+    @classmethod
     def _sequence_token_nll(
+        cls,
         emissions: torch.Tensor,
         tags: torch.Tensor,
         transitions: torch.Tensor,
@@ -145,29 +257,14 @@ class GroupedBIOCRF(nn.Module):
         Raises:
             ValueError: The target sequence has an invalid BIO start or transition.
         """
-        if not allowed_start[tags[0]]:
-            raise ValueError("A CRF sequence must start with O or B")
-        if len(tags) > 1 and not torch.isfinite(transitions[tags[:-1], tags[1:]]).all():
-            raise ValueError("A CRF sequence contains an invalid BIO transition")
-
-        suffix_after = [torch.zeros_like(emissions[0]) for _ in tags]
-        for position in range(len(tags) - 2, -1, -1):
-            suffix_after[position] = torch.logsumexp(
-                transitions
-                + emissions[position + 1][None, :]
-                + suffix_after[position + 1][None, :],
-                dim=1,
-            )
-
-        token_losses = []
-        for position, tag in enumerate(tags):
-            scores = emissions[position] + suffix_after[position]
-            if position == 0:
-                scores = scores.masked_fill(~allowed_start, -torch.inf)
-            else:
-                scores = scores + transitions[tags[position - 1]]
-            token_losses.append(torch.logsumexp(scores, dim=0) - scores[tag])
-        return torch.stack(token_losses)
+        mask = torch.ones((1, tags.shape[0]), dtype=torch.bool, device=tags.device)
+        return cls._batched_sequence_token_nll(
+            emissions.unsqueeze(0),
+            tags.unsqueeze(0),
+            mask,
+            transitions,
+            allowed_start,
+        )[0]
 
     @torch.no_grad()
     def decode(self, emissions: torch.Tensor, word_ids: torch.Tensor) -> torch.Tensor:
@@ -192,52 +289,89 @@ class GroupedBIOCRF(nn.Module):
             or emissions.shape[2] != word_ids.shape[1]
         ):
             raise ValueError("CRF emissions and word IDs do not align")
-        word_ids = word_ids.to(emissions.device)
-        predictions = torch.zeros(
-            emissions.shape[:3], dtype=torch.long, device=emissions.device
+
+        device = emissions.device
+        word_ids = word_ids.to(device)
+        predictions = torch.zeros(emissions.shape[:3], dtype=torch.long, device=device)
+        first_subtoken = word_ids.ge(0) & torch.cat(
+            (
+                torch.ones((word_ids.shape[0], 1), dtype=torch.bool, device=device),
+                word_ids[:, 1:] != word_ids[:, :-1],
+            ),
+            dim=1,
         )
-        for batch_index, row in enumerate(word_ids):
-            first_subtoken = row.ge(0) & torch.cat(
-                (
-                    torch.ones(1, dtype=torch.bool, device=row.device),
-                    row[1:] != row[:-1],
-                )
+        lengths = first_subtoken.sum(dim=1)
+        non_empty = lengths > 0
+        if not non_empty.any():
+            return predictions
+
+        active_rows = non_empty.nonzero(as_tuple=False).flatten()
+        active_mask = first_subtoken[non_empty]
+        lengths = lengths[non_empty]
+        max_len = int(lengths.max())
+        n_seq = int(lengths.shape[0])
+        row_idx, col_idx = active_mask.nonzero(as_tuple=True)
+        dst_col = active_mask.long().cumsum(dim=1)[row_idx, col_idx] - 1
+        packed_mask = torch.arange(max_len, device=device).unsqueeze(
+            0
+        ) < lengths.unsqueeze(1)
+        lengths_cpu = lengths.tolist()
+        global_rows = active_rows[row_idx]
+
+        for head_index, global_ids_tuple in enumerate(self.head_label_ids):
+            global_ids = self.get_buffer(f"global_ids_{head_index}")
+            num_labels = int(global_ids.shape[0])
+            active_emissions = emissions[non_empty, head_index].index_select(
+                -1, global_ids
             )
-            positions = first_subtoken.nonzero(as_tuple=False).flatten()
-            if not len(positions):
-                continue
-            for head_index, global_ids in enumerate(self.head_label_ids):
-                local_emissions = emissions[batch_index, head_index].index_select(
-                    -1, torch.tensor(global_ids, device=emissions.device)
-                )[positions]
-                path = self._viterbi(
-                    local_emissions,
-                    self._scores(head_index),
-                    self._allowed_starts(head_index),
-                )
-                predictions[batch_index, head_index, positions] = torch.tensor(
-                    [global_ids[index] for index in path], device=emissions.device
-                )
+            packed_emissions = active_emissions.new_zeros((n_seq, max_len, num_labels))
+            packed_emissions[row_idx, dst_col] = active_emissions[row_idx, col_idx]
+
+            paths = self._batched_viterbi(
+                packed_emissions,
+                packed_mask,
+                lengths_cpu,
+                self._scores(head_index),
+                self._allowed_starts(head_index),
+            )
+            flat_global = [global_ids_tuple[tag] for path in paths for tag in path]
+            predictions[global_rows, head_index, col_idx] = torch.tensor(
+                flat_global, dtype=torch.long, device=device
+            )
         return predictions
 
     @staticmethod
-    def _viterbi(
+    def _batched_viterbi(
         emissions: torch.Tensor,
+        mask: torch.Tensor,
+        lengths: list[int],
         transitions: torch.Tensor,
         allowed_start: torch.Tensor,
-    ) -> list[int]:
-        """Return the best local label sequence under transition scores."""
-        scores = emissions[0].masked_fill(~allowed_start, -torch.inf)
-        backpointers: list[torch.Tensor] = []
-        for position in range(1, len(emissions)):
-            candidates = scores[:, None] + transitions
-            best_scores, best_previous = candidates.max(dim=0)
-            scores = best_scores + emissions[position]
-            backpointers.append(best_previous)
-        tag = int(scores.argmax())
-        path = [tag]
-        for backpointer in reversed(backpointers):
-            tag = int(backpointer[tag])
-            path.append(tag)
-        path.reverse()
-        return path
+    ) -> list[list[int]]:
+        """Return the best local label sequence for each packed batch item."""
+        n_seq, max_len, num_labels = emissions.shape
+        scores = emissions[:, 0].masked_fill(~allowed_start.unsqueeze(0), -torch.inf)
+        backpointers = torch.empty(
+            (n_seq, max_len, num_labels), dtype=torch.long, device=emissions.device
+        )
+        for position in range(1, max_len):
+            candidates = scores.unsqueeze(2) + transitions.unsqueeze(0)
+            best_scores, best_previous = candidates.max(dim=1)
+            next_scores = best_scores + emissions[:, position]
+            step_mask = mask[:, position].unsqueeze(1)
+            scores = torch.where(step_mask, next_scores, scores)
+            backpointers[:, position] = best_previous
+
+        last_tags = scores.argmax(dim=1).tolist()
+        bp_cpu = backpointers.cpu().tolist()
+        paths: list[list[int]] = []
+        for batch_index, seq_len in enumerate(lengths):
+            tag = last_tags[batch_index]
+            path = [tag]
+            seq_bp = bp_cpu[batch_index]
+            for position in range(seq_len - 1, 0, -1):
+                tag = seq_bp[position][tag]
+                path.append(tag)
+            path.reverse()
+            paths.append(path)
+        return paths

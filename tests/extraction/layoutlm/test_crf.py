@@ -145,3 +145,105 @@ def test_field_window_scores_the_label_selected_by_crf():
         torch.softmax(logits, -1)[0, 0, 0, 1].item()
     )
     assert window.confidence.item() < torch.softmax(logits, -1).max().item()
+
+
+def test_grouped_crf_batched_ragged_nll_grads_and_decode_match_single_sample():
+    torch.manual_seed(7)
+    crf = GroupedBIOCRF(
+        [[0, 1, 2], [0, 3, 4]],
+        {0: "O", 1: "B-NAME", 2: "I-NAME", 3: "B-ADDRESS", 4: "I-ADDRESS"},
+    )
+    with torch.no_grad():
+        for param in crf.transitions:
+            param.normal_(0.0, 0.3)
+
+    emissions = torch.randn(4, 2, 6, 5, requires_grad=True)
+    # Mix full-ignore, length-1, and ragged multi-token rows with non-contiguous -100.
+    labels = torch.tensor(
+        [
+            [[-100, -100, -100, -100, -100, -100], [-100, 0, -100, 3, 4, -100]],
+            [[0, -100, -100, -100, -100, -100], [-100, -100, -100, -100, -100, -100]],
+            [[-100, 1, -100, 2, 0, -100], [3, 4, -100, 0, -100, 3]],
+            [[0, 1, 2, 1, -100, 0], [-100, 0, -100, -100, -100, -100]],
+        ]
+    )
+    weights = [
+        torch.tensor([0.45, 1.0, 1.0, 1.0, 1.0]),
+        torch.tensor([0.60, 1.0, 1.0, 1.0, 1.0]),
+    ]
+
+    batched_loss = crf.negative_log_likelihood(emissions, labels, class_weights=weights)
+    batched_loss.backward()
+    assert emissions.grad is not None
+    batched_em_grad = emissions.grad.clone()
+    batched_tr_grads = [
+        param.grad.clone() for param in crf.transitions if param.grad is not None
+    ]
+    assert len(batched_tr_grads) == len(crf.transitions)
+
+    # Reference: average single-sample losses per head.
+    emissions_ref = emissions.detach().clone().requires_grad_(True)
+    crf.zero_grad()
+    ref_head_losses = []
+    for head_index in range(2):
+        sample_losses = []
+        for batch_index in range(4):
+            row_labels = labels[
+                batch_index : batch_index + 1, head_index : head_index + 1
+            ]
+            if (row_labels == -100).all():
+                continue
+            full_labels = torch.full((1, 2, 6), -100, dtype=torch.long)
+            full_labels[:, head_index] = row_labels[:, 0]
+            sample_losses.append(
+                crf.negative_log_likelihood(
+                    emissions_ref[batch_index : batch_index + 1],
+                    full_labels,
+                    class_weights=weights,
+                )
+            )
+        ref_head_losses.append(torch.stack(sample_losses).mean())
+    ref_loss = torch.stack(ref_head_losses).sum()
+    ref_loss.backward()
+
+    torch.testing.assert_close(batched_loss, ref_loss)
+    torch.testing.assert_close(batched_em_grad, emissions_ref.grad)
+    for actual_grad, param in zip(batched_tr_grads, crf.transitions):
+        torch.testing.assert_close(actual_grad, param.grad)
+
+    # Batched Viterbi decode matches single-sample decode across ragged word_ids.
+    word_ids = torch.tensor(
+        [
+            [-1, -1, -1, -1, -1, -1],
+            [-1, 0, 0, -1, -1, -1],
+            [0, 0, 1, 2, 2, -1],
+            [-1, 0, 1, 2, 3, 4],
+        ]
+    )
+    batched_decoded = crf.decode(emissions.detach(), word_ids)
+    single_decoded = torch.cat(
+        [
+            crf.decode(emissions.detach()[i : i + 1], word_ids[i : i + 1])
+            for i in range(4)
+        ],
+        dim=0,
+    )
+    assert torch.equal(batched_decoded, single_decoded)
+
+
+@pytest.mark.parametrize(
+    "bad_labels,message",
+    [
+        (torch.tensor([[[2, 0, -100]]]), "start with O or B"),
+        (torch.tensor([[[0, 2, -100]]]), "invalid BIO transition"),
+        (torch.tensor([[[0, 3, -100]]]), "does not belong to its head"),
+    ],
+)
+def test_grouped_crf_rejects_invalid_sequences(bad_labels, message):
+    crf = GroupedBIOCRF(
+        [[0, 1, 2]],
+        {0: "O", 1: "B-NAME", 2: "I-NAME", 3: "B-OTHER"},
+    )
+    emissions = torch.zeros(1, 1, 3, 4)
+    with pytest.raises(ValueError, match=message):
+        crf.negative_log_likelihood(emissions, bad_labels)
