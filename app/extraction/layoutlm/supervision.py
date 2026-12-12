@@ -1,4 +1,4 @@
-"""Define auxiliary amount labels for grouped LayoutLM training."""
+"""Define auxiliary labels for grouped LayoutLM training."""
 
 import torch
 
@@ -9,26 +9,68 @@ AUXILIARY_AMOUNT_FIELDS = {
     "other_fields.amount_due": "AMOUNT_DUE",
 }
 
+AUXILIARY_GROUPED_FIELDS = {
+    **AUXILIARY_AMOUNT_FIELDS,
+    "other_fields.customer_other_name": "CUSTOMER_OTHER_NAME",
+    "other_fields.customer_delivery_name": "CUSTOMER_DELIVERY_NAME",
+    "other_fields.customer_other_address": "CUSTOMER_OTHER_ADDRESS",
+    "other_fields.customer_delivery_address": "CUSTOMER_DELIVERY_ADDRESS",
+    "other_fields.amount_paid": "AMOUNT_PAID",
+    "other_fields.order_id": "ORDER_ID",
+    "other_fields.customer_order_id": "CUSTOMER_ORDER_ID",
+    "other_fields.vendor_order_id": "VENDOR_ORDER_ID",
+    "other_fields.customer_id": "CUSTOMER_ID",
+}
+
 
 def grouped_training_schema(schema: InvoiceLabelSchema) -> InvoiceLabelSchema:
-    """Append distinct DocILE amount labels to a grouped training schema."""
+    """Append distinct DocILE auxiliary labels to a grouped training schema."""
     fields = dict(schema.field_to_entity)
-    fields.update(AUXILIARY_AMOUNT_FIELDS)
-    return InvoiceLabelSchema(fields)
+    injected = set(schema.injected_auxiliary_fields or ())
+    auxiliary = (
+        AUXILIARY_AMOUNT_FIELDS
+        if schema.grouped_schema_version == 1
+        else AUXILIARY_GROUPED_FIELDS
+    )
+    for path, entity in auxiliary.items():
+        if path not in fields and entity not in fields.values():
+            fields[path] = entity
+            injected.add(path)
+    return InvoiceLabelSchema(
+        fields, schema.grouped_schema_version, frozenset(injected)
+    )
 
 
 def public_schema(
     schema: InvoiceLabelSchema, *, grouped: bool = False
 ) -> InvoiceLabelSchema:
-    """Return the invoice schema without auxiliary amount classes."""
+    """Return the invoice schema without auxiliary classes."""
     if not grouped:
         return schema
-    fields = {
-        path: entity
-        for path, entity in schema.field_to_entity.items()
-        if AUXILIARY_AMOUNT_FIELDS.get(path) != entity
-    }
-    return InvoiceLabelSchema(fields)
+    auxiliary = (
+        AUXILIARY_AMOUNT_FIELDS
+        if schema.grouped_schema_version == 1
+        else AUXILIARY_GROUPED_FIELDS
+    )
+    injected = schema.injected_auxiliary_fields
+    fields = (
+        {
+            path: entity
+            for path, entity in schema.field_to_entity.items()
+            if path not in injected
+        }
+        if injected is not None
+        else {
+            path: entity
+            for path, entity in schema.field_to_entity.items()
+            if auxiliary.get(path) != entity
+        }
+    )
+    return InvoiceLabelSchema(
+        fields,
+        grouped_schema_version=schema.grouped_schema_version,
+        injected_auxiliary_fields=frozenset(),
+    )
 
 
 def public_label_ids(

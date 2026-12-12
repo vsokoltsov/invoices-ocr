@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from app.extraction.layoutlm.crf import GroupedBIOCRF
+
 
 @dataclass(frozen=True)
 class TensorBatchAdapter:
@@ -32,7 +34,11 @@ class TensorBatchAdapter:
 
 
 def token_loss(
-    logits: torch.Tensor, labels: torch.Tensor, criterion: nn.Module, phase: str
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    criterion: nn.Module,
+    phase: str,
+    crf: GroupedBIOCRF | None = None,
 ) -> torch.Tensor:
     """Compute a finite scalar loss and sum the mean losses of active heads.
 
@@ -42,6 +48,7 @@ def token_loss(
         labels: Target IDs matching all logit dimensions except the last.
         criterion: Scalar loss function that handles the configured ignore index.
         phase: Training or evaluation name included in failure messages.
+        crf: Grouped BIO CRF used for sequence loss when present.
 
     Returns:
         Scalar loss tensor that retains its gradient graph.
@@ -49,14 +56,30 @@ def token_loss(
     Raises:
         FloatingPointError: The computed loss is NaN or infinite.
     """
-    if logits.ndim == 4:
-        ignore_index = getattr(criterion, "ignore_index", -100)
+    if crf is not None:
+        criteria = (
+            list(criterion)
+            if isinstance(criterion, nn.ModuleList)
+            else [criterion] * logits.shape[1]
+        )
+        loss = crf.negative_log_likelihood(
+            logits,
+            labels,
+            getattr(criteria[0], "ignore_index", -100),
+            [getattr(head_criterion, "weight", None) for head_criterion in criteria],
+        )
+    elif logits.ndim == 4:
+        criteria = (
+            list(criterion)
+            if isinstance(criterion, nn.ModuleList)
+            else [criterion] * logits.shape[1]
+        )
         losses = [
-            criterion(scores.reshape(-1, logits.shape[-1]), targets.reshape(-1))
-            for scores, targets in zip(
-                logits.unbind(dim=1), labels.unbind(dim=1), strict=True
+            head_criterion(scores.reshape(-1, logits.shape[-1]), targets.reshape(-1))
+            for scores, targets, head_criterion in zip(
+                logits.unbind(dim=1), labels.unbind(dim=1), criteria, strict=True
             )
-            if (targets != ignore_index).any()
+            if (targets != getattr(head_criterion, "ignore_index", -100)).any()
         ]
         # An empty slice gives a differentiable zero without summing masked logits.
         loss = torch.stack(losses).sum() if losses else logits.reshape(-1)[:0].sum()

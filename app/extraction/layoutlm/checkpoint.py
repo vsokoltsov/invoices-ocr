@@ -5,6 +5,7 @@ from transformers import AutoConfig, AutoModel, PretrainedConfig
 
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
+from app.extraction.layoutlm.metrics import CheckpointMetric
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -31,15 +32,28 @@ class LayoutLMCheckpoint:
     max_length: int
     independent_fields: bool = False
     classifier_mode: ClassifierMode | None = None
+    checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
 
-    def save(self, state: dict[str, torch.Tensor], *, epoch: int, score: float) -> None:
+    def save(
+        self,
+        state: dict[str, torch.Tensor],
+        *,
+        epoch: int,
+        score: float,
+        entity_f1: float | None = None,
+    ) -> None:
         """Write a selected snapshot using the configured reconstruction metadata.
 
         Args:
             state: Detached CPU weights supplied by the shared training loop.
             epoch: One-based epoch associated with these weights.
-            score: Validation entity F1 used for checkpoint selection.
+            score: Validation score used for checkpoint selection.
+            entity_f1: Entity F1 for the selected weights. Required for hybrid scores.
         """
+        if entity_f1 is None:
+            if self.checkpoint_metric != CheckpointMetric.ENTITY_F1:
+                raise ValueError("entity_f1 is required for a hybrid checkpoint")
+            entity_f1 = score
         mode = self.classifier_mode
         classifier_id = getattr(self.config, "layoutlm_classifier_id", None)
         if mode is None and classifier_id is not None:
@@ -57,7 +71,16 @@ class LayoutLMCheckpoint:
                 "fields": list(self.fields),
                 "field_to_entity": dict(self.schema.field_to_entity),
                 "epoch": int(epoch),
-                "val_entity_f1": float(score),
+                "val_selection_score": float(score),
+                "val_entity_f1": float(entity_f1),
+                "checkpoint_metric": self.checkpoint_metric.value,
+                "use_crf": bool(getattr(self.config, "use_crf", False)),
+                "grouped_schema_version": self.schema.grouped_schema_version,
+                "injected_auxiliary_fields": (
+                    sorted(self.schema.injected_auxiliary_fields)
+                    if self.schema.injected_auxiliary_fields is not None
+                    else None
+                ),
                 "classifier": layout.classifier_id,
                 **(
                     {"head_groups": [list(group) for group in layout.groups]}
@@ -84,7 +107,15 @@ class LayoutLMCheckpointLoader:
     @staticmethod
     def schema(checkpoint: dict) -> InvoiceLabelSchema:
         """Validate classifier metadata without constructing a model."""
-        schema = InvoiceLabelSchema(checkpoint["field_to_entity"])
+        schema = InvoiceLabelSchema(
+            checkpoint["field_to_entity"],
+            checkpoint.get("grouped_schema_version", 1),
+            (
+                frozenset(checkpoint["injected_auxiliary_fields"])
+                if checkpoint.get("injected_auxiliary_fields") is not None
+                else None
+            ),
+        )
         if tuple(checkpoint["labels"]) != schema.labels:
             raise ValueError("Checkpoint labels do not match its field schema")
         mode = ClassifierMode.from_classifier_id(
@@ -146,6 +177,18 @@ class LayoutLMCheckpointLoader:
             label2id=schema.label2id,
             encoder=encoder,
             classifier_mode=mode,
+            grouped_schema_version=schema.grouped_schema_version,
+            use_party_adapter=bool(
+                getattr(encoder.config, "use_party_adapter", False)
+                if encoder is not None
+                else False
+            ),
+            # Older grouped checkpoints use independent argmax decoding.
+            use_crf=bool(
+                getattr(encoder.config, "use_crf", False)
+                if encoder is not None
+                else False
+            ),
         )
         model.load_state_dict(checkpoint["model_state_dict"])
         model.to(self.device).eval()

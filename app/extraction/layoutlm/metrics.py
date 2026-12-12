@@ -1,6 +1,7 @@
 """Shared word metrics used by LayoutLM training and evaluation."""
 
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import cast
 
 from app.extraction.layoutlm.supervision import map_public_labels, public_label_lookup
@@ -12,6 +13,14 @@ from app.extraction.word_metrics import (
 from app.extraction.word_metrics import (
     ValidationMetricsResult as WindowValidationMetricsResult,
 )
+
+
+class CheckpointMetric(StrEnum):
+    """Select the validation score used for checkpoint selection."""
+
+    ENTITY_F1 = "entity_f1"
+    DOCUMENT_HYBRID = "document_hybrid"
+
 
 EpochMetrics = WordMetrics
 
@@ -59,6 +68,20 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
     """
 
     document_metrics: dict | None = None
+    checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
+
+    @property
+    def score(self) -> float:
+        """Return the configured checkpoint score, or entity F1 if unavailable."""
+        if (
+            self.checkpoint_metric == CheckpointMetric.DOCUMENT_HYBRID
+            and self.document_metrics is not None
+        ):
+            candidate_recall = self.document_metrics["occurrences"]["candidate_recall"]
+            accuracy = self.document_metrics.get("normalized_document_accuracy")
+            if candidate_recall is not None and accuracy is not None:
+                return 0.65 * self.entity_f1 + 0.20 * candidate_recall + 0.15 * accuracy
+        return self.entity_f1
 
     @classmethod
     def from_dict(cls, values: dict) -> "ValidationMetricsResult":
@@ -67,7 +90,13 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
             ValidationMetricsResult,
             super(ValidationMetricsResult, cls).from_dict(values),
         )
-        return replace(result, document_metrics=values.get("document_metrics"))
+        return replace(
+            result,
+            document_metrics=values.get("document_metrics"),
+            checkpoint_metric=CheckpointMetric(
+                values.get("checkpoint_metric", CheckpointMetric.ENTITY_F1)
+            ),
+        )
 
     @property
     def scalars(self) -> dict[str, float]:

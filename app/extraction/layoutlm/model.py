@@ -2,8 +2,28 @@ import torch
 from torch import nn
 from transformers import AutoModel, PreTrainedModel
 
+from app.extraction.layoutlm.crf import GroupedBIOCRF
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.schema import InvoiceLabelSchema
+
+
+class PartyRoleAdapter(nn.Module):
+    """Share party identity features across name and address heads."""
+
+    def __init__(self, hidden_size: int, dropout: float) -> None:
+        """Create a residual projection for party-role features."""
+        super().__init__()
+        self.projection = nn.Sequential(
+            nn.Linear(hidden_size, hidden_size // 2),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_size // 2, hidden_size),
+        )
+        self.normalization = nn.LayerNorm(hidden_size)
+
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        """Return normalized hidden states with shared party features."""
+        return self.normalization(hidden + self.projection(hidden))
 
 
 class LayoutLMFieldExtractor(nn.Module):
@@ -20,6 +40,9 @@ class LayoutLMFieldExtractor(nn.Module):
         classifier_mode: ClassifierMode | None = None,
         classifier_dropout: float | None = None,
         bbox_jitter: int = 0,
+        grouped_schema_version: int = 2,
+        use_party_adapter: bool | None = None,
+        use_crf: bool | None = None,
     ) -> None:
         """Create a token classifier from pretrained or supplied backbone weights.
 
@@ -36,6 +59,11 @@ class LayoutLMFieldExtractor(nn.Module):
                 uses the backbone hidden dropout probability.
             bbox_jitter: Maximum training box coordinate offset on the 0 to 1000
                 grid. Zero disables box jitter.
+            grouped_schema_version: Version that determines grouped head membership.
+            use_party_adapter: Enable the shared party projection. None enables it
+                for new grouped models.
+            use_crf: Enable grouped BIO likelihood and Viterbi decoding. None
+                enables it for new grouped models.
 
         Raises:
             ValueError: bbox_jitter is negative, or a multi-head layout lacks
@@ -58,9 +86,11 @@ class LayoutLMFieldExtractor(nn.Module):
             if id2label[index].startswith("B-")
         ]
         schema = InvoiceLabelSchema(
-            {default_fields.get(entity, entity): entity for entity in entities}
+            {default_fields.get(entity, entity): entity for entity in entities},
+            grouped_schema_version,
         )
         self.layout = FieldHeadLayout.from_schema(schema, self.classifier_mode)
+        self.party_head_indices = self.layout.party_head_indices
         if self.independent_fields and (
             not entities
             or schema.id2label != id2label
@@ -81,6 +111,16 @@ class LayoutLMFieldExtractor(nn.Module):
         )
         # Checkpoint callbacks use backbone configuration to identify the head format.
         self.backbone.config.layoutlm_classifier_id = self.layout.classifier_id
+        if use_party_adapter is None:
+            use_party_adapter = self.layout.mode == ClassifierMode.GROUPED
+        self.use_party_adapter = bool(
+            use_party_adapter and self.layout.mode == ClassifierMode.GROUPED
+        )
+        self.backbone.config.use_party_adapter = self.use_party_adapter
+        if use_crf is None:
+            use_crf = self.layout.mode == ClassifierMode.GROUPED
+        self.use_crf = bool(use_crf and self.layout.mode == ClassifierMode.GROUPED)
+        self.backbone.config.use_crf = self.use_crf
         self.dropout = nn.Dropout(
             self.backbone.config.hidden_dropout_prob
             if classifier_dropout is None
@@ -89,6 +129,22 @@ class LayoutLMFieldExtractor(nn.Module):
         self.classifier = nn.Linear(
             self.backbone.config.hidden_size,
             self.layout.total_output_dim if self.independent_fields else num_labels,
+        )
+        self.party_adapter = (
+            PartyRoleAdapter(self.backbone.config.hidden_size, self.dropout.p)
+            if self.use_party_adapter
+            else None
+        )
+        self.crf = (
+            GroupedBIOCRF(
+                [
+                    list(self.layout.label_ids_for_head(head))
+                    for head in range(self.layout.num_heads)
+                ],
+                schema.id2label,
+            )
+            if self.use_crf
+            else None
         )
 
     def forward(
@@ -122,8 +178,29 @@ class LayoutLMFieldExtractor(nn.Module):
             for head in range(self.layout.num_heads)
         ]
         local_scores = scores.split([len(ids) for ids in label_ids], dim=-1)
+        party_hidden = (
+            self.dropout(self.party_adapter(text_hidden))
+            if self.party_adapter is not None
+            else None
+        )
         heads = []
-        for local, ids in zip(local_scores, label_ids, strict=True):
+        for head_index, (local, ids) in enumerate(
+            zip(local_scores, label_ids, strict=True)
+        ):
+            if party_hidden is not None and head_index in self.party_head_indices:
+                local = nn.functional.linear(
+                    party_hidden,
+                    self.classifier.weight[
+                        sum(map(len, label_ids[:head_index])) : sum(
+                            map(len, label_ids[: head_index + 1])
+                        )
+                    ],
+                    self.classifier.bias[
+                        sum(map(len, label_ids[:head_index])) : sum(
+                            map(len, label_ids[: head_index + 1])
+                        )
+                    ],
+                )
             indices = torch.tensor(ids, device=scores.device).expand_as(local)
             logits = local.new_full(
                 (*local.shape[:-1], self.num_labels), torch.finfo(local.dtype).min
@@ -143,3 +220,25 @@ class LayoutLMFieldExtractor(nn.Module):
         return torch.where(
             special.unsqueeze(-1), bbox, torch.cat((lower, upper), dim=-1)
         )
+
+    def decode(self, logits: torch.Tensor, word_ids: torch.Tensor) -> torch.Tensor:
+        """Decode grouped logits with CRF when enabled, else use argmax."""
+        if self.crf is None:
+            return logits.argmax(dim=-1)
+        return self.crf.decode(logits, word_ids)
+
+    def configure_crf(self, enabled: bool) -> None:
+        """Enable or disable grouped CRF weights before optimizer creation."""
+        should_enable = bool(enabled and self.layout.mode == ClassifierMode.GROUPED)
+        if should_enable and self.crf is None:
+            self.crf = GroupedBIOCRF(
+                [
+                    list(self.layout.label_ids_for_head(head))
+                    for head in range(self.layout.num_heads)
+                ],
+                self.layout.schema.id2label,
+            ).to(self.classifier.weight.device)
+        elif not should_enable:
+            self.crf = None
+        self.use_crf = should_enable
+        self.backbone.config.use_crf = should_enable

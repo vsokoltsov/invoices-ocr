@@ -7,6 +7,7 @@ from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMScheduler
 from app.aggregates.pipeline import BertRunMode, PipelineExecution
 from app.datasets.docile.enums import DocileSplit
 from app.extraction.layoutlm.head_layout import ClassifierMode
+from app.extraction.layoutlm.metrics import CheckpointMetric
 
 
 class DocileInvoicesConfig(BaseSettings):
@@ -112,6 +113,8 @@ class BertPytorchConfig(BaseSettings):
 
 
 class LayoutLMConfig(BaseSettings):
+    """Define settings for LayoutLM training and evaluation."""
+
     model_config = SettingsConfigDict(
         env_prefix="LAYOUTLM_",
         env_file=".env",
@@ -161,7 +164,7 @@ class LayoutLMConfig(BaseSettings):
     )
     CHECKPOINT_PATH: str = Field(
         default="./data/interim/layoutlm_experiment/best.pt",
-        description="File path for the checkpoint with the best validation entity F1.",
+        description="File path for the checkpoint with the best validation selection score.",
     )
     INITIAL_CHECKPOINT: str = Field(
         default="",
@@ -170,7 +173,7 @@ class LayoutLMConfig(BaseSettings):
     EARLY_STOPPING_PATIENCE: int = Field(
         default=3,
         ge=0,
-        description="Stop after this many epochs without a higher validation entity F1; zero disables early stopping.",
+        description="Stop after this many epochs without a higher validation selection score; zero disables early stopping.",
     )
     IMAGES_PATH: str = Field(
         default="./data/interim/docile_images",
@@ -230,7 +233,11 @@ class LayoutLMConfig(BaseSettings):
         description="Classifier learning rate relative to the backbone rate.",
     )
     BACKGROUND_WEIGHT: float = Field(
-        default=0.60, gt=0, le=1, description="Loss weight for the background label."
+        default=0.45, gt=0, le=1, description="Loss weight for the background label."
+    )
+    CHECKPOINT_METRIC: CheckpointMetric = Field(
+        default=CheckpointMetric.DOCUMENT_HYBRID,
+        description="Validation score used for checkpoint selection.",
     )
     CLASSIFIER_DROPOUT: float = Field(
         default=0.20, ge=0, lt=1, description="Classifier dropout probability."
@@ -239,6 +246,10 @@ class LayoutLMConfig(BaseSettings):
         default=8,
         ge=0,
         description="Maximum training box offset on the 0 to 1000 grid.",
+    )
+    USE_CRF: bool = Field(
+        default=True,
+        description="Use the grouped BIO CRF decoder and loss when grouped heads are active.",
     )
     LR_SCHEDULER: LayoutLMScheduler = Field(
         default=LayoutLMScheduler.COSINE, description="Learning rate decay schedule."

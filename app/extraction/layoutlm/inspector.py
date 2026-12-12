@@ -183,12 +183,23 @@ class EntityErrorInspector:
                 window_index += len(labels)
                 continue
             logits = self.model(**self.batch_adapter(batch, self.device))
-            loss = token_loss(logits, labels, criterion, "Inspection")
-            guesses = logits.argmax(dim=-1)
+            loss = token_loss(
+                logits,
+                labels,
+                criterion,
+                "Inspection",
+                crf=getattr(self.model, "crf", None),
+            )
+            crf = getattr(self.model, "crf", None)
+            guesses = (
+                crf.decode(logits, batch["word_ids"])
+                if crf is not None
+                else logits.argmax(dim=-1)
+            )
             mapped_guesses = map_public_labels(guesses, lookup, metrics.ignore_index)
             mapped_labels = map_public_labels(labels, lookup, metrics.ignore_index)
             metrics.update(logits, mapped_labels, loss, predictions=mapped_guesses)
-            for window in FieldWindow.from_batch(logits, labels):
+            for window in FieldWindow.from_batch(logits, labels, predictions=guesses):
                 index = window.batch_index
                 valid = window.targets != metrics.ignore_index
                 if not valid.any():
@@ -273,7 +284,10 @@ class EntityErrorInspector:
             == ClassifierMode.GROUPED
         )
         metrics_schema, _ = public_label_lookup(self.label_schema, grouped=grouped)
-        document_metrics = DocumentJSONInspector(metrics_schema).save(
+        decoder = (
+            "grouped_bio_crf" if getattr(self.model, "crf", None) else "token_argmax"
+        )
+        document_metrics = DocumentJSONInspector(metrics_schema, decoder=decoder).save(
             word_frame,
             dataset.pages,
             artifacts,

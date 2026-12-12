@@ -32,13 +32,15 @@ class DocumentJSONInspector:
             zero disables name association.
         min_selection_confidence: Minimum candidate confidence required for
             document field selection. Zero disables confidence filtering.
+        decoder: Prediction decoder used by the model, or None when unknown.
     """
 
     schema: InvoiceLabelSchema
     join_address_fragments: bool = False
     address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
-    min_selection_confidence: float = 0.45
+    min_selection_confidence: float = 0.0
+    decoder: str | None = None
 
     def __post_init__(self) -> None:
         """Validate the configured selection confidence threshold."""
@@ -238,7 +240,8 @@ class DocumentJSONInspector:
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 3,
+                "version": 4,
+                "decoder": self.decoder,
                 "reading_order": "xy-cut-v2",
                 "min_selection_confidence": self.min_selection_confidence,
                 "selection": (
@@ -246,7 +249,10 @@ class DocumentJSONInspector:
                     "highest mean word confidence wins with reading order breaking "
                     "ties; aligned role names add 0.05; seller remittance/P.O. Box-only "
                     "candidates lose 0.10 when a street candidate exists; date ranges "
-                    "lose 0.20 when a single-date candidate exists."
+                    "lose 0.20 when a single-date candidate exists; remove a shorter "
+                    "party span when its tokens are a strict ordered subsequence of "
+                    "a fuller span on a different page and the fuller confidence is "
+                    "at least the shorter confidence minus 0.15."
                 ),
                 "seller_address_selection": (
                     "When multiple invoice.seller_address candidates exist and at "

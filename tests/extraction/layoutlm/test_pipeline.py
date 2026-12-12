@@ -46,6 +46,27 @@ def pipeline_params(tmp_path):
     )
 
 
+def test_crf_override_uses_source_mode_only_when_not_explicit(pipeline_params):
+    saved = {
+        "classifier": pipeline_params.classifier_mode.classifier_id,
+        "model_config": {"use_crf": True},
+    }
+    preserve = LayoutLMTrainingPipeline(pipeline_params)
+    preserve.initial_checkpoint = saved
+    override_off = LayoutLMTrainingPipeline(
+        replace(pipeline_params, use_crf=False, explicit_use_crf=True)
+    )
+    override_off.initial_checkpoint = saved
+    override_on = LayoutLMTrainingPipeline(
+        replace(pipeline_params, use_crf=True, explicit_use_crf=True)
+    )
+    override_on.initial_checkpoint = {**saved, "model_config": {"use_crf": False}}
+
+    assert preserve.effective_use_crf is True
+    assert override_off.effective_use_crf is False
+    assert override_on.effective_use_crf is True
+
+
 @pytest.mark.parametrize(
     "backend,diagnostics,overfit,debug",
     [
@@ -372,6 +393,18 @@ def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
     params = replace(
         pipeline_params,
         initial_checkpoint=str(source.checkpoint_path),
+        explicit_background_weight=cli.layoutlm_params(
+            cli.build_parser(Settings(_env_file=None)).parse_args(
+                [
+                    "train",
+                    "layoutlm",
+                    "--initial-checkpoint",
+                    str(source.checkpoint_path),
+                    "--background-weight",
+                    "0.45",
+                ]
+            )
+        ).explicit_background_weight,
         num_epoch=5,
         early_stopping_patience=1,
         classifier_dropout=0.35,

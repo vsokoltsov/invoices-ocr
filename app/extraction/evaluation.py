@@ -104,7 +104,13 @@ class TokenClassificationEvaluation(ABC, Generic[ResultT]):
             supervised_tokens += count
             inputs = self.batch_adapter(batch, self.device)
             logits = self.model(**inputs)
-            loss = token_loss(logits, labels, self.criterion, "Evaluation")
+            loss = token_loss(
+                logits,
+                labels,
+                self.criterion,
+                "Evaluation",
+                crf=getattr(self.model, "crf", None),
+            )
             self.update(batch, logits, labels, loss)
         if supervised_tokens == 0:
             raise ValueError("Evaluation loader contains no supervised tokens.")

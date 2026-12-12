@@ -13,7 +13,7 @@ from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.field_window import FieldWindow
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.inspector import EntityErrorInspector
-from app.extraction.layoutlm.metrics import ValidationMetricsResult
+from app.extraction.layoutlm.metrics import CheckpointMetric, ValidationMetricsResult
 from app.extraction.layoutlm.supervision import map_public_labels, public_label_lookup
 from app.extraction.metrics import WindowMetrics
 from app.extraction.schema import InvoiceLabelSchema
@@ -32,6 +32,7 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
     metrics: WindowMetrics
     schema: InvoiceLabelSchema
     inspection_artifacts: LayoutLMArtifacts | None = None
+    checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
     _words: list[dict] = field(default_factory=list, init=False, repr=False)
     _pages: list[dict] = field(default_factory=list, init=False, repr=False)
     _grouped: bool = field(default=False, init=False, repr=False)
@@ -66,6 +67,7 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         labels: torch.Tensor,
         loss: torch.Tensor,
     ) -> None:
+        """Add window metrics and decoded words for one batch."""
         if self._pages:
             self._grouped = (
                 ClassifierMode.from_page(self._pages[0]) == ClassifierMode.GROUPED
@@ -83,7 +85,12 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             self.metrics = WindowMetrics(
                 metric_schema.id2label, self.metrics.ignore_index
             )
-        predictions = logits.argmax(dim=-1)
+        crf = getattr(self.model, "crf", None)
+        predictions = (
+            crf.decode(logits, batch["word_ids"])
+            if crf is not None
+            else logits.argmax(dim=-1)
+        )
         mapped_predictions = map_public_labels(
             predictions, self._label_lookup, self.ignore_index
         )
@@ -96,7 +103,7 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         layout = FieldHeadLayout.from_schema(
             self.schema, ClassifierMode.from_page(self._pages[0] if self._pages else {})
         )
-        for window in FieldWindow.from_batch(logits, labels):
+        for window in FieldWindow.from_batch(logits, labels, predictions=predictions):
             page = self._pages[int(batch["page_index"][window.batch_index])]
             valid = window.targets != self.ignore_index
             word_ids = batch["word_ids"][window.batch_index].cpu()[valid].tolist()
@@ -119,16 +126,22 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             )
 
     def compute(self, loader: DataLoader) -> ValidationMetricsResult:
+        """Combine window metrics with document metrics from decoded words."""
         result = ValidationMetricsResult.from_dict(asdict(self.metrics.compute()))
         metric_schema = (
             self._metric_schema
             or public_label_lookup(self.schema, grouped=self._grouped)[0]
         )
-        _, _, documents = DocumentJSONInspector(metric_schema).inspect(
+        decoder = (
+            "grouped_bio_crf" if getattr(self.model, "crf", None) else "token_argmax"
+        )
+        _, _, documents = DocumentJSONInspector(metric_schema, decoder=decoder).inspect(
             pd.DataFrame(self._words), self._pages, epoch=0
         )
         documents.pop("epoch")
-        return replace(result, document_metrics=documents)
+        return replace(
+            result, document_metrics=documents, checkpoint_metric=self.checkpoint_metric
+        )
 
     def evaluate(self, loader: DataLoader, epoch: int) -> ValidationMetricsResult:
         """Score windows and documents; optionally export detailed inspection.

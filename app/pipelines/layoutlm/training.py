@@ -15,7 +15,7 @@ from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.inspector import EntityErrorInspector
-from app.extraction.layoutlm.metrics import PublicEpochMetrics
+from app.extraction.layoutlm.metrics import CheckpointMetric, PublicEpochMetrics
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.training import OCRInvoiceTraining
 from app.extraction.results import TrainingResult
@@ -40,7 +40,7 @@ class LayoutLMTraining:
         debugger: Optional training hooks and word attribution.
         start_epoch: Initial completed epoch for continued training.
         evaluate_initial: Evaluate the initial weights before epoch start_epoch + 1.
-        early_stopping_patience: Epochs without higher validation entity F1
+        early_stopping_patience: Epochs without a higher validation selection score
             before stopping. Zero disables early stopping.
         classifier_lr_multiplier: Multiplier applied to classifier parameter
             learning rates relative to backbone parameters.
@@ -62,7 +62,10 @@ class LayoutLMTraining:
     evaluate_initial: bool = False
     early_stopping_patience: int = 3
     classifier_lr_multiplier: float = 2.5
-    background_weight: float = 0.60
+    background_weight: float | None = None
+    head_background_weights: tuple[float, ...] | None = None
+    explicit_background_weight: bool = False
+    checkpoint_metric: CheckpointMetric = CheckpointMetric.DOCUMENT_HYBRID
     lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
 
     def __post_init__(self) -> None:
@@ -70,7 +73,7 @@ class LayoutLMTraining:
         self.lr_scheduler = LayoutLMScheduler(self.lr_scheduler)
         if not self.classifier_lr_multiplier > 0:
             raise ValueError("classifier_lr_multiplier must be positive")
-        if not 0 < self.background_weight <= 1:
+        if self.background_weight is not None and not 0 < self.background_weight <= 1:
             raise ValueError(
                 "background_weight must be greater than zero and at most one"
             )
@@ -119,14 +122,62 @@ class LayoutLMTraining:
             num_warmup_steps=warmup_steps,
             num_training_steps=total_steps,
         )
+        background_weight = self.background_weight
+        if background_weight is None:
+            background_weight = (
+                0.45 if self.model.classifier_mode == ClassifierMode.GROUPED else 0.60
+            )
         weights = None
-        if self.background_weight != 1.0:
+        if background_weight != 1.0:
             weights = torch.tensor(
-                [self.background_weight] + [1.0] * (self.schema.num_labels - 1),
+                [background_weight] + [1.0] * (self.schema.num_labels - 1),
                 dtype=torch.float32,
                 device=self.device,
             )
         criterion = nn.CrossEntropyLoss(weight=weights, ignore_index=IGNORE_INDEX)
+
+        head_weights = self.head_background_weights
+        if (
+            head_weights is None
+            and self.background_weight is None
+            and self.model.classifier_mode == ClassifierMode.GROUPED
+        ):
+            address_entities = {
+                "CLIENT_ADDRESS",
+                "SELLER_ADDRESS",
+                "CUSTOMER_OTHER_ADDRESS",
+                "CUSTOMER_DELIVERY_ADDRESS",
+            }
+            if self.schema.grouped_schema_version == 1:
+                address_entities = {"CLIENT_ADDRESS", "SELLER_ADDRESS"}
+            head_weights = tuple(
+                0.60 if address_entities.intersection(group) else 0.45
+                for group in self.model.layout.groups
+            )
+        if head_weights is not None:
+            head_count = len(self.model.layout.groups)
+            if len(head_weights) != head_count or any(
+                not 0 < weight <= 1 for weight in head_weights
+            ):
+                raise ValueError(
+                    "head_background_weights must have one valid weight per head"
+                )
+            criteria = [
+                nn.CrossEntropyLoss(
+                    weight=torch.tensor(
+                        [weight] + [1.0] * (self.schema.num_labels - 1),
+                        dtype=torch.float32,
+                        device=self.device,
+                    ),
+                    ignore_index=IGNORE_INDEX,
+                )
+                for weight in head_weights
+            ]
+            criterion = (
+                criteria[0]
+                if self.model.classifier_mode == ClassifierMode.SINGLE
+                else nn.ModuleList(criteria)
+            )
 
         trainer = OCRInvoiceTraining(
             model=self.model,
@@ -149,5 +200,6 @@ class LayoutLMTraining:
             start_epoch=self.start_epoch,
             evaluate_initial=self.evaluate_initial,
             early_stopping_patience=self.early_stopping_patience,
+            checkpoint_metric=self.checkpoint_metric,
         )
         return TrainingRun(trainer, self.model, self.artifacts).run()

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import cast
 
 import pandas as pd
+import torch
 from torch import nn
 from torch.optim.lr_scheduler import LRScheduler
 from torch.utils.data import DataLoader
@@ -15,6 +16,7 @@ from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.inspector import EntityErrorInspector
 from app.extraction.layoutlm.metrics import (
+    CheckpointMetric,
     EpochMetrics,
     EpochMetricsResult,
     ValidationMetricsResult,
@@ -24,11 +26,28 @@ from app.extraction.metrics import WindowMetrics
 from app.extraction.protocols import ValidationResult
 from app.extraction.schema import InvoiceLabelSchema
 from app.extraction.training import (
-    BestCheckpointWriter,
     HistoryWriter,
     TokenClassificationTraining,
     TrainingCallback,
 )
+
+
+@dataclass
+class LayoutLMCheckpointWriter(TrainingCallback):
+    """Save the selected score and entity F1 with the selected weights."""
+
+    checkpoint: LayoutLMCheckpoint
+
+    def on_selected(
+        self, epoch: int, validation: ValidationResult, state: dict[str, torch.Tensor]
+    ) -> None:
+        """Write both validation scores for the selected epoch."""
+        self.checkpoint.save(
+            state,
+            epoch=epoch,
+            score=validation.score,
+            entity_f1=validation.scalars["entity_f1"],
+        )
 
 
 @dataclass
@@ -107,6 +126,7 @@ class OCRInvoiceTraining(
     artifacts: LayoutLMArtifacts
     inspector: EntityErrorInspector | None = None
     debugger: LayoutLMModelDebugger | None = None
+    checkpoint_metric: CheckpointMetric = CheckpointMetric.DOCUMENT_HYBRID
 
     batch_adapter = TensorBatchAdapter(
         ("input_ids", "attention_mask", "bbox", "pixel_values")
@@ -157,6 +177,7 @@ class OCRInvoiceTraining(
             schema=self.schema,
             device=self.device,
             criterion=nn.CrossEntropyLoss(ignore_index=self.metrics.ignore_index),
+            checkpoint_metric=self.checkpoint_metric,
         )
 
     def train_one_epoch(self, epoch: int) -> EpochMetricsResult:
@@ -178,7 +199,7 @@ class OCRInvoiceTraining(
         callbacks = (
             InitialMetricsWriter(self.artifacts),
             HistoryWriter(self.artifacts),
-            BestCheckpointWriter(
+            LayoutLMCheckpointWriter(
                 LayoutLMCheckpoint(
                     artifacts=self.artifacts,
                     config=cast(PreTrainedModel, self.model.backbone).config,
@@ -186,6 +207,7 @@ class OCRInvoiceTraining(
                     fields=list(self.metrics.fields),
                     max_length=len(self.train_loader.dataset[0]["input_ids"]),
                     independent_fields=getattr(self.model, "independent_fields", False),
+                    checkpoint_metric=self.checkpoint_metric,
                 ),
             ),
         )

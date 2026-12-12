@@ -39,6 +39,24 @@ def option_name(field_name: str) -> str:
     return "--" + field_name.lower().replace("_", "-")
 
 
+class BackgroundWeightAction(argparse.Action):
+    """Record an explicit background weight for all classifier heads."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        """Save the selected weight and its explicit origin."""
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "explicit_background_weight", True)
+
+
+class ExplicitBooleanOptionalAction(argparse.BooleanOptionalAction):
+    """Record when a caller selects either side of a boolean option."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        """Save the selected value and mark its command-line origin."""
+        super().__call__(parser, namespace, values, option_string)
+        setattr(namespace, "explicit_use_crf", True)
+
+
 def add_config_options(
     parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup,
     config: BertPytorchConfig
@@ -49,6 +67,17 @@ def add_config_options(
     *,
     exclude: tuple[str, ...] = (),
 ) -> None:
+    """Add options for config fields that are not excluded.
+
+    Args:
+        exclude: Field names that must not become command-line options.
+    """
+    if isinstance(config, LayoutLMConfig) and "BACKGROUND_WEIGHT" not in exclude:
+        parser.set_defaults(
+            explicit_background_weight="BACKGROUND_WEIGHT" in config.model_fields_set
+        )
+    if isinstance(config, LayoutLMConfig):
+        parser.set_defaults(explicit_use_crf=False)
     for name, field in type(config).model_fields.items():
         if name in exclude:
             continue
@@ -57,7 +86,11 @@ def add_config_options(
             parser.add_argument(
                 option_name(name),
                 dest=name,
-                action=argparse.BooleanOptionalAction,
+                action=(
+                    ExplicitBooleanOptionalAction
+                    if name == "USE_CRF" and isinstance(config, LayoutLMConfig)
+                    else argparse.BooleanOptionalAction
+                ),
                 help=field.description,
                 default=default,
             )
@@ -74,6 +107,9 @@ def add_config_options(
             parser.add_argument(
                 option_name(name),
                 dest=name,
+                action=BackgroundWeightAction
+                if name == "BACKGROUND_WEIGHT"
+                else "store",
                 type=type(default),
                 choices=list(type(default)) if isinstance(default, StrEnum) else None,
                 help=field.description,
@@ -124,9 +160,16 @@ def layoutlm_params(args: argparse.Namespace) -> LayoutLMTrainingParams:
         _env_file=None,
         **{name: getattr(args, name) for name in LayoutLMConfig.model_fields},
     )
-    return LayoutLMTrainingParams(
-        **{name.lower(): getattr(config, name) for name in LayoutLMConfig.model_fields}
+    values = {
+        name.lower(): getattr(config, name) for name in LayoutLMConfig.model_fields
+    }
+    values["explicit_background_weight"] = getattr(
+        args, "explicit_background_weight", False
     )
+    values["explicit_use_crf"] = getattr(args, "explicit_use_crf", False)
+    if not values["explicit_background_weight"]:
+        values["background_weight"] = None
+    return LayoutLMTrainingParams(**values)
 
 
 def train_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
@@ -227,6 +270,8 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
             fields=schema.field_to_entity,
             min_coverage=args.MIN_WORD_COVERAGE,
             classifier_mode=args.CLASSIFIER_MODE,
+            grouped_schema_version=schema.grouped_schema_version,
+            injected_auxiliary_fields=schema.injected_auxiliary_fields,
         )
     output = Path(args.OUTPUT_PATH).expanduser().resolve()
     path = InvoicePreprocess(

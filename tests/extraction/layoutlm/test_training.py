@@ -15,8 +15,10 @@ from transformers import LayoutLMv3Config
 from app.aggregates.layoutlm.params import LayoutLMScheduler
 from app.extraction.batches import token_loss
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
-from app.extraction.layoutlm.metrics import EpochMetrics
+from app.extraction.layoutlm.head_layout import ClassifierMode
+from app.extraction.layoutlm.metrics import CheckpointMetric, EpochMetrics
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
+from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.layoutlm.training import OCRInvoiceTraining
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.layoutlm import training as training_module
@@ -102,6 +104,7 @@ def make_trainer(tmp_path, epochs=1):
         scheduler=LambdaLR(optimizer, lr_lambda=lambda _: 1.0),
         schema=schema,
         epochs=epochs,
+        checkpoint_metric=CheckpointMetric.ENTITY_F1,
         artifacts=LayoutLMArtifacts(
             tmp_path / "reports", checkpoint_path=tmp_path / "weights" / "best.pt"
         ),
@@ -528,3 +531,239 @@ def test_layoutlm_training_rejects_invalid_optimization_weights(
             artifacts=artifacts,
             **kwargs,
         )
+
+
+def test_document_hybrid_checkpoint_score_and_fallback(tmp_path):
+    trainer = make_trainer(tmp_path)
+    result = trainer.make_evaluator().evaluate(trainer.val_loader, epoch=1)
+    documents = {
+        "occurrences": {"candidate_recall": 0.7},
+        "normalized_document_accuracy": 0.2,
+    }
+    result = replace(
+        result,
+        entity_f1=0.8,
+        document_metrics=documents,
+        checkpoint_metric=CheckpointMetric.DOCUMENT_HYBRID,
+    )
+    assert result.score == pytest.approx(0.65 * 0.8 + 0.2 * 0.7 + 0.15 * 0.2)
+    assert replace(result, document_metrics=None).score == 0.8
+    assert replace(result, checkpoint_metric=CheckpointMetric.ENTITY_F1).score == 0.8
+
+
+def test_hybrid_checkpoint_saves_entity_f1_and_selection_score(tmp_path, monkeypatch):
+    trainer = make_trainer(tmp_path, epochs=2)
+    trainer.early_stopping_patience = 1
+    trainer.checkpoint_metric = CheckpointMetric.DOCUMENT_HYBRID
+    validation = trainer.eval_one_epoch(1)
+    documents = deepcopy(validation.document_metrics)
+    documents["occurrences"]["candidate_recall"] = 0.7
+    documents["normalized_document_accuracy"] = 0.2
+    result = replace(
+        validation,
+        entity_f1=0.8,
+        document_metrics=documents,
+        checkpoint_metric=CheckpointMetric.DOCUMENT_HYBRID,
+    )
+    monkeypatch.setattr(trainer, "eval_one_epoch", lambda epoch: result)
+    monkeypatch.setattr(trainer, "train_one_epoch", lambda epoch: result.word_metrics)
+    logger = Mock()
+    monkeypatch.setattr("app.extraction.training.logger", logger)
+    trainer.train()
+
+    checkpoint = torch.load(trainer.artifacts.checkpoint_path, weights_only=True)
+    assert checkpoint["val_entity_f1"] == 0.8
+    assert checkpoint["val_selection_score"] == pytest.approx(result.score)
+    calls = [call.kwargs for call in logger.info.call_args_list]
+    assert any(
+        call.get("val_f1") == 0.8 and call.get("val_selection_score") == result.score
+        for call in calls
+    )
+    assert any(
+        call.get("best_val_f1") == 0.8
+        and call.get("best_val_selection_score") == result.score
+        for call in calls
+    )
+
+
+def test_per_head_background_weights_change_only_the_matching_head():
+    logits = torch.tensor([[[[1.0, 0.0], [1.0, 0.0]], [[1.0, 0.0], [1.0, 0.0]]]])
+    labels = torch.tensor([[[0, 1], [0, 1]]])
+    criteria = nn.ModuleList(
+        [
+            nn.CrossEntropyLoss(weight=torch.tensor([weight, 1.0]))
+            for weight in (0.45, 0.6)
+        ]
+    )
+    loss = token_loss(logits, labels, criteria, "Training")
+    expected = sum(
+        criterion(logits[0, index], labels[0, index])
+        for index, criterion in enumerate(criteria)
+    )
+    assert loss == pytest.approx(expected.item())
+
+
+def test_single_classifier_with_one_head_weight_uses_scalar_loss(
+    tmp_path, monkeypatch, layout_backbone
+):
+    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    model = LayoutLMFieldExtractor(
+        model_name="local-tiny",
+        num_labels=schema.num_labels,
+        id2label=schema.id2label,
+        label2id=schema.label2id,
+        classifier_mode=ClassifierMode.SINGLE,
+    )
+    captured = []
+    real_trainer = training_module.OCRInvoiceTraining
+
+    def capture_trainer(*args, **kwargs):
+        trainer = real_trainer(*args, **kwargs)
+        captured.append(trainer)
+        return trainer
+
+    monkeypatch.setattr(training_module, "OCRInvoiceTraining", capture_trainer)
+    monkeypatch.setattr(training_module.TrainingRun, "run", lambda self: None)
+    loader = DataLoader(TinyPageDataset(), batch_size=1)
+    LayoutLMTraining(
+        model=model,
+        schema=schema,
+        device=torch.device("cpu"),
+        epochs=1,
+        learning_rate=1e-4,
+        weight_decay=0.0,
+        warmup_ratio=0.0,
+        artifacts=LayoutLMArtifacts(tmp_path),
+        head_background_weights=(0.6,),
+    ).train({"train": loader, "val": loader})
+    criterion = captured[0].criterion
+    assert isinstance(criterion, nn.CrossEntropyLoss)
+    logits = torch.tensor([[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]])
+    labels = torch.tensor([[0, 1]])
+    assert token_loss(logits, labels, criterion, "Training") == criterion(
+        logits.reshape(-1, 3), labels.reshape(-1)
+    )
+
+
+@pytest.mark.parametrize(
+    "background_weight,head_weights,explicit,expected",
+    [
+        (None, None, False, [0.45, 0.60, 0.45]),
+        (0.45, None, False, [0.45, 0.45, 0.45]),
+        (0.45, None, True, [0.45, 0.45, 0.45]),
+        (0.45, (0.45, 0.45, 0.45), False, [0.45, 0.45, 0.45]),
+        (0.6, None, False, [0.6, 0.6, 0.6]),
+    ],
+)
+def test_grouped_training_configures_head_background_weights(
+    tmp_path,
+    monkeypatch,
+    layout_backbone,
+    background_weight,
+    head_weights,
+    explicit,
+    expected,
+):
+    schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+    model = LayoutLMFieldExtractor(
+        model_name="local-tiny",
+        num_labels=schema.num_labels,
+        id2label=schema.id2label,
+        label2id=schema.label2id,
+        classifier_mode=ClassifierMode.GROUPED,
+    )
+    captured = []
+    real_trainer = training_module.OCRInvoiceTraining
+
+    def capture_trainer(*args, **kwargs):
+        trainer = real_trainer(*args, **kwargs)
+        captured.append(trainer)
+        return trainer
+
+    monkeypatch.setattr(training_module, "OCRInvoiceTraining", capture_trainer)
+    monkeypatch.setattr(training_module.TrainingRun, "run", lambda self: None)
+    loader = DataLoader(TinyPageDataset(), batch_size=1)
+    LayoutLMTraining(
+        model=model,
+        schema=schema,
+        device=torch.device("cpu"),
+        epochs=1,
+        learning_rate=1e-4,
+        weight_decay=0.0,
+        warmup_ratio=0.0,
+        artifacts=LayoutLMArtifacts(tmp_path),
+        background_weight=background_weight,
+        head_background_weights=head_weights,
+        explicit_background_weight=explicit,
+    ).train({"train": loader, "val": loader})
+    criterion = captured[0].criterion
+    actual = (
+        [item.weight[0].item() for item in criterion]
+        if isinstance(criterion, nn.ModuleList)
+        else [criterion.weight[0].item()] * 3
+    )
+    assert actual == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "mode", [ClassifierMode.SINGLE, ClassifierMode.INDEPENDENT, ClassifierMode.GROUPED]
+)
+def test_legacy_checkpoint_uses_weights_for_its_present_heads(
+    tmp_path, monkeypatch, layout_backbone, mode
+):
+    from app.extraction.layoutlm.checkpoint import (
+        LayoutLMCheckpoint,
+        LayoutLMCheckpointLoader,
+    )
+
+    schema = InvoiceLabelSchema(
+        {"custom.address": "CUSTOMER_OTHER_ADDRESS"}, grouped_schema_version=1
+    )
+    model = LayoutLMFieldExtractor(
+        model_name="local-tiny",
+        grouped_schema_version=1,
+        num_labels=schema.num_labels,
+        id2label=schema.id2label,
+        label2id=schema.label2id,
+        classifier_mode=mode,
+    )
+    artifacts = LayoutLMArtifacts(tmp_path)
+    LayoutLMCheckpoint(
+        artifacts,
+        model.backbone.config,
+        schema,
+        list(schema.field_to_entity),
+        3,
+        classifier_mode=mode,
+    ).save(model.state_dict(), epoch=1, score=0.5)
+    model, _, _ = LayoutLMCheckpointLoader(artifacts, torch.device("cpu")).load(
+        artifacts.load_checkpoint()
+    )
+    captured = []
+    real_trainer = training_module.OCRInvoiceTraining
+
+    def capture_trainer(*args, **kwargs):
+        trainer = real_trainer(*args, **kwargs)
+        captured.append(trainer)
+        return trainer
+
+    monkeypatch.setattr(training_module, "OCRInvoiceTraining", capture_trainer)
+    monkeypatch.setattr(training_module.TrainingRun, "run", lambda self: None)
+    loader = DataLoader(TinyPageDataset(), batch_size=1)
+    LayoutLMTraining(
+        model=model,
+        schema=schema,
+        device=torch.device("cpu"),
+        epochs=1,
+        learning_rate=1e-4,
+        weight_decay=0.0,
+        warmup_ratio=0.0,
+        artifacts=artifacts,
+    ).train({"train": loader, "val": loader})
+    criterion = captured[0].criterion
+    if isinstance(criterion, nn.ModuleList):
+        assert len(criterion) == 1
+        criterion = criterion[0]
+    assert criterion.weight[0].item() == pytest.approx(
+        0.45 if mode == ClassifierMode.GROUPED else 0.6
+    )

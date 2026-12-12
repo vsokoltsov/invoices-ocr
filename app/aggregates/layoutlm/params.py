@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from app.extraction.layoutlm.head_layout import ClassifierMode
+from app.extraction.layoutlm.metrics import CheckpointMetric
 
 
 class LayoutLMDevice(StrEnum):
@@ -50,9 +51,14 @@ class LayoutLMTrainingParams:
     early_stopping_patience: int = 3
     classifier_mode: ClassifierMode = ClassifierMode.GROUPED
     classifier_lr_multiplier: float = 2.5
-    background_weight: float = 0.60
+    background_weight: float | None = None
+    head_background_weights: tuple[float, ...] | None = None
+    explicit_background_weight: bool = False
+    checkpoint_metric: CheckpointMetric = CheckpointMetric.DOCUMENT_HYBRID
     classifier_dropout: float = 0.20
     bbox_jitter: int = 8
+    use_crf: bool = True
+    explicit_use_crf: bool = False
     lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
     window_stride: int = 128
     use_official_split: bool = True
@@ -78,10 +84,19 @@ class LayoutLMTrainingParams:
             raise ValueError("early_stopping_patience must be at least zero")
         if not self.classifier_lr_multiplier > 0:
             raise ValueError("classifier_lr_multiplier must be positive")
-        if not 0 < self.background_weight <= 1:
+        if self.background_weight is not None and not 0 < self.background_weight <= 1:
             raise ValueError(
                 "background_weight must be greater than zero and at most one"
             )
+        if self.head_background_weights is not None and any(
+            not 0 < weight <= 1 for weight in self.head_background_weights
+        ):
+            raise ValueError(
+                "head_background_weights must be greater than zero and at most one"
+            )
+        object.__setattr__(
+            self, "checkpoint_metric", CheckpointMetric(self.checkpoint_metric)
+        )
         if self.window_stride < 0:
             raise ValueError("window_stride must be at least zero")
         if not 0 <= self.classifier_dropout < 1:

@@ -12,7 +12,10 @@ from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
 )
-from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS
+from app.extraction.layoutlm.supervision import (
+    AUXILIARY_AMOUNT_FIELDS,
+    AUXILIARY_GROUPED_FIELDS,
+)
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.preprocess import DecodeDocuments, PreprocessStatistics
 
@@ -48,7 +51,13 @@ class ModelPreparation(PreprocessStatistics):
         version = {
             ClassifierMode.SINGLE: 1,
             ClassifierMode.INDEPENDENT: 2,
-            ClassifierMode.GROUPED: 4
+            ClassifierMode.GROUPED: 5
+            if layout.schema.grouped_schema_version == 2
+            and all(
+                self.preprocessor.field_to_entity.get(field) == entity
+                for field, entity in AUXILIARY_GROUPED_FIELDS.items()
+            )
+            else 4
             if all(
                 self.preprocessor.field_to_entity.get(field) == entity
                 for field, entity in AUXILIARY_AMOUNT_FIELDS.items()
@@ -64,7 +73,19 @@ class ModelPreparation(PreprocessStatistics):
             "min_coverage": self.preprocessor.min_coverage,
             "classifier": layout.classifier_id,
             **(
-                {"head_groups": [list(group) for group in layout.groups]}
+                {
+                    "head_groups": [list(group) for group in layout.groups],
+                    "grouped_schema_version": layout.schema.grouped_schema_version,
+                    **(
+                        {
+                            "injected_auxiliary_fields": sorted(
+                                layout.schema.injected_auxiliary_fields
+                            )
+                        }
+                        if layout.schema.injected_auxiliary_fields is not None
+                        else {}
+                    ),
+                }
                 if layout.mode == ClassifierMode.GROUPED
                 else {}
             ),
@@ -89,21 +110,36 @@ class ModelPreparation(PreprocessStatistics):
     @staticmethod
     def _matches_public_schema_cache(stored: dict, expected: dict) -> bool:
         """Check whether a cache differs only by added auxiliary labels."""
+        if "grouped_schema_version" not in expected:
+            return False
+        auxiliary = (
+            AUXILIARY_AMOUNT_FIELDS
+            if expected["grouped_schema_version"] == 1
+            else AUXILIARY_GROUPED_FIELDS
+        )
+        stored_fields = stored.get("fields", {})
         if any(
             expected["fields"].get(field) != entity
-            for field, entity in AUXILIARY_AMOUNT_FIELDS.items()
+            for field, entity in stored_fields.items()
         ):
             return False
-        public_fields = {
-            field: entity
-            for field, entity in expected["fields"].items()
-            if field not in AUXILIARY_AMOUNT_FIELDS
-        }
-        public_schema = InvoiceLabelSchema(public_fields)
-        if (
-            stored.get("fields") != public_fields
-            or stored.get("labels") != public_schema.label2id
+        missing_fields = set(expected["fields"]) - set(stored_fields)
+        injected = expected.get("injected_auxiliary_fields")
+        if injected is None:
+            injected = {
+                field
+                for field, entity in auxiliary.items()
+                if field in missing_fields and expected["fields"][field] == entity
+            }
+        if any(
+            field not in auxiliary or expected["fields"].get(field) != auxiliary[field]
+            for field in injected
         ):
+            return False
+        if not missing_fields or not missing_fields <= set(injected):
+            return False
+        stored_schema = InvoiceLabelSchema(stored_fields)
+        if stored.get("labels") != stored_schema.label2id:
             return False
         ignored = {
             "classifier",
@@ -112,6 +148,8 @@ class ModelPreparation(PreprocessStatistics):
             "fields",
             "labels",
             "reading_order",
+            "grouped_schema_version",
+            "injected_auxiliary_fields",
         }
         return {key: value for key, value in stored.items() if key not in ignored} == {
             key: value for key, value in expected.items() if key not in ignored
@@ -209,11 +247,24 @@ class ModelPreparation(PreprocessStatistics):
                     **stored_config,
                 }
                 mode = ClassifierMode.from_classifier_id(stored_config["classifier"])
+                if (
+                    mode == ClassifierMode.GROUPED
+                    and "grouped_schema_version" not in stored_config
+                ):
+                    expected_without_schema_version = {
+                        key: value
+                        for key, value in expected.items()
+                        if key != "grouped_schema_version"
+                        and (key != "reading_order" or key in stored_config)
+                    }
+                    if stored_config == expected_without_schema_version:
+                        return None
                 architecture_keys = {
                     "classifier",
                     "version",
                     "head_groups",
                     "reading_order",
+                    "grouped_schema_version",
                 }
                 if self._matches_public_schema_cache(stored_config, expected):
                     print(

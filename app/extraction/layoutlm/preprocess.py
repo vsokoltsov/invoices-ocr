@@ -6,7 +6,10 @@ import numpy as np
 import pandas as pd
 
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
-from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS
+from app.extraction.layoutlm.supervision import (
+    AUXILIARY_AMOUNT_FIELDS,
+    AUXILIARY_GROUPED_FIELDS,
+)
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.preprocess import DataFramePipeline, DecodeDocuments, DocumentStep
 
@@ -73,6 +76,7 @@ class CollectAnnotations(DocumentStep):
     """
 
     fields: Mapping[str, str]
+    auxiliary_fields: frozenset[str] = frozenset()
     output_column = "annotations"
 
     def process(self, row: pd.Series) -> list[dict]:
@@ -106,8 +110,8 @@ class CollectAnnotations(DocumentStep):
                 annotations.append(
                     {
                         "field": entity,
-                        "optional": field in AUXILIARY_AMOUNT_FIELDS,
-                        "priority": int(field in AUXILIARY_AMOUNT_FIELDS),
+                        "optional": field in self.auxiliary_fields,
+                        "priority": int(field in self.auxiliary_fields),
                         "page": page,
                         "box": BoxGeometry.validate_box(box),
                     }
@@ -397,6 +401,8 @@ class InvoicePreprocessor(BoxGeometry):
         min_coverage: float = 0.5,
         independent_fields: bool = False,
         classifier_mode: ClassifierMode | None = None,
+        grouped_schema_version: int = 2,
+        injected_auxiliary_fields: frozenset[str] | None = None,
     ) -> None:
         """Configure field selection and word matching.
 
@@ -405,13 +411,22 @@ class InvoicePreprocessor(BoxGeometry):
             label2id: Optional BIO label IDs; None uses the field schema.
             min_coverage: Required annotation coverage of each OCR word.
             independent_fields: Keep overlapping membership across field heads.
+            classifier_mode: Head layout. When set, it overrides independent_fields.
+                None selects the layout from independent_fields.
+            grouped_schema_version: Version that determines grouped head membership
+                and the auxiliary field paths inferred from the schema.
+            injected_auxiliary_fields: Auxiliary field paths used in grouped
+                supervision. None infers them from the schema. An empty set
+                marks no fields as auxiliary.
 
         Raises:
             ValueError: Coverage or label mappings are invalid.
         """
         if not 0 < min_coverage <= 1:
             raise ValueError("min_coverage must be greater than zero and at most one")
-        schema = InvoiceLabelSchema(dict(fields))
+        schema = InvoiceLabelSchema(
+            dict(fields), grouped_schema_version, injected_auxiliary_fields
+        )
         self.field_to_entity = schema.field_to_entity
         self.label2id = dict(schema.label2id if label2id is None else label2id)
         if set(schema.labels) - self.label2id.keys():
@@ -420,6 +435,7 @@ class InvoicePreprocessor(BoxGeometry):
             classifier_mode, independent_fields
         )
         self.layout = FieldHeadLayout.from_schema(schema, self.classifier_mode)
+        self.grouped_schema_version = grouped_schema_version
         self.independent_fields = self.layout.is_multi_head
         if self.independent_fields and self.label2id != schema.label2id:
             raise ValueError("Field heads require canonical BIO label IDs")
@@ -434,7 +450,20 @@ class InvoicePreprocessor(BoxGeometry):
         return DataFramePipeline(
             (
                 DecodeDocuments(),
-                CollectAnnotations(self.field_to_entity),
+                CollectAnnotations(
+                    self.field_to_entity,
+                    self.layout.schema.injected_auxiliary_fields
+                    if self.classifier_mode == ClassifierMode.GROUPED
+                    and self.layout.schema.injected_auxiliary_fields is not None
+                    else frozenset(
+                        field
+                        for field, entity in AUXILIARY_GROUPED_FIELDS.items()
+                        if self.field_to_entity.get(field) == entity
+                    )
+                    if self.classifier_mode == ClassifierMode.GROUPED
+                    and self.grouped_schema_version == 2
+                    else frozenset(AUXILIARY_AMOUNT_FIELDS),
+                ),
                 AssignWords(
                     self.min_coverage,
                     classifier_mode=self.classifier_mode,

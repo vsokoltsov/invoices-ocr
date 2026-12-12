@@ -19,6 +19,8 @@ class InvoiceLabelSchema:
     """
 
     field_to_entity: dict[str, str] = field(default_factory=lambda: FIELD_TO_ENTITY)
+    grouped_schema_version: int = 2
+    injected_auxiliary_fields: frozenset[str] | None = None
 
     entity_to_field: dict[str, str] = field(init=False)
     labels: tuple[str, ...] = field(init=False)

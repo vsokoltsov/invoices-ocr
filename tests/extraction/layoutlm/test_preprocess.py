@@ -6,10 +6,162 @@ import pandas as pd
 import pytest
 
 from app.extraction.enums import FIELD_TO_ENTITY
-from app.extraction.layoutlm.head_layout import ClassifierMode
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.preprocess import AssignWords, InvoicePreprocessor
-from app.extraction.layoutlm.supervision import grouped_training_schema
+from app.extraction.layoutlm.supervision import (
+    AUXILIARY_AMOUNT_FIELDS,
+    AUXILIARY_GROUPED_FIELDS,
+    grouped_training_schema,
+    public_label_ids,
+    public_schema,
+)
 from app.extraction.schema import InvoiceLabelSchema
+
+
+def test_legacy_public_schema_keeps_custom_expanded_field():
+    schema = InvoiceLabelSchema(
+        {"other_fields.order_id": "ORDER_ID", **AUXILIARY_AMOUNT_FIELDS},
+        grouped_schema_version=1,
+    )
+    visible = public_schema(schema, grouped=True)
+    assert visible.grouped_schema_version == 1
+    assert public_schema(visible, grouped=True).field_to_entity == {
+        "other_fields.order_id": "ORDER_ID"
+    }
+    assert public_label_ids(schema, grouped=True)[schema.label2id["B-ORDER_ID"]] == 1
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_grouped_schema_adds_auxiliary_fields_for_version(version):
+    public = InvoiceLabelSchema({"subtotal.total": "TOTAL"}, version)
+    auxiliary = AUXILIARY_AMOUNT_FIELDS if version == 1 else AUXILIARY_GROUPED_FIELDS
+
+    expanded = grouped_training_schema(public)
+
+    assert expanded.grouped_schema_version == version
+    assert expanded.field_to_entity == {**public.field_to_entity, **auxiliary}
+    assert expanded.injected_auxiliary_fields == frozenset(auxiliary)
+    assert (
+        public_schema(expanded, grouped=True).field_to_entity == public.field_to_entity
+    )
+
+
+def test_grouped_schema_keeps_custom_auxiliary_path():
+    schema = InvoiceLabelSchema({"other_fields.order_id": "PUBLIC_CUSTOM_ID"})
+
+    expanded = grouped_training_schema(schema)
+    visible = public_schema(expanded, grouped=True)
+
+    assert expanded.field_to_entity["other_fields.order_id"] == "PUBLIC_CUSTOM_ID"
+    assert visible.field_to_entity == schema.field_to_entity
+    assert (
+        public_label_ids(expanded, grouped=True)[
+            expanded.label2id["B-PUBLIC_CUSTOM_ID"]
+        ]
+        == visible.label2id["B-PUBLIC_CUSTOM_ID"]
+    )
+
+
+def test_grouped_schema_keeps_custom_entity_name():
+    schema = InvoiceLabelSchema({"custom.order_id": "ORDER_ID"})
+
+    expanded = grouped_training_schema(schema)
+
+    assert "other_fields.order_id" not in expanded.field_to_entity
+    assert (
+        public_schema(expanded, grouped=True).field_to_entity == schema.field_to_entity
+    )
+
+
+def test_grouped_explicit_auxiliary_field_is_public_and_required(document_row):
+    schema = grouped_training_schema(
+        InvoiceLabelSchema({"other_fields.order_id": "ORDER_ID"})
+    )
+    data = json.loads(document_row.json_data)
+    data["other_fields"] = {"order_id": {"pages": [0], "bbox": [[0.8, 0.8, 0.9, 0.9]]}}
+    document_row.json_data = json.dumps(data)
+    processor = InvoicePreprocessor(
+        schema.field_to_entity,
+        classifier_mode=ClassifierMode.GROUPED,
+        injected_auxiliary_fields=schema.injected_auxiliary_fields,
+    )
+
+    records, rejected = processor.run(pd.DataFrame([vars(document_row)]))
+
+    assert public_schema(schema, grouped=True).field_to_entity == {
+        "other_fields.order_id": "ORDER_ID"
+    }
+    assert public_label_ids(schema, grouped=True)[schema.label2id["B-ORDER_ID"]] == 1
+    assert not records
+    assert "annotation_without_assigned_words" in rejected.reason.iloc[0]
+
+
+@pytest.mark.parametrize("field", ["amount_due", "amount_total_net"])
+@pytest.mark.parametrize("version", [1, 2])
+def test_grouped_custom_amount_optional_by_version(field, version, document_row):
+    data = json.loads(document_row.json_data)
+    data["other_fields"] = {field: {"pages": [0], "bbox": [[0.8, 0.8, 0.9, 0.9]]}}
+    document_row.json_data = json.dumps(data)
+    processor = InvoicePreprocessor(
+        {f"other_fields.{field}": "CUSTOM_AMOUNT"},
+        classifier_mode=ClassifierMode.GROUPED,
+        grouped_schema_version=version,
+    )
+
+    records, rejected = processor.run(pd.DataFrame([vars(document_row)]))
+
+    assert bool(records) == (version == 1)
+    assert rejected.empty == (version == 1)
+
+
+@pytest.mark.parametrize("mode", list(ClassifierMode))
+@pytest.mark.parametrize("version", [1, 2])
+def test_optional_annotations_follow_mode_and_schema(mode, version, document_row):
+    data = json.loads(document_row.json_data)
+    data["other_fields"] = {
+        name: {"pages": [0], "bbox": [[0.8, 0.8, 0.9, 0.9]]}
+        for name in ("amount_due", "amount_total_net", "order_id")
+    }
+    document_row.json_data = json.dumps(data)
+    schema = InvoiceLabelSchema(
+        {**AUXILIARY_AMOUNT_FIELDS, "other_fields.order_id": "ORDER_ID"}, version
+    )
+    processor = InvoicePreprocessor(
+        schema.field_to_entity, classifier_mode=mode, grouped_schema_version=version
+    )
+    records, rejected = processor.run(pd.DataFrame([vars(document_row)]))
+    assert bool(records) == (mode == ClassifierMode.GROUPED and version == 2)
+    assert rejected.empty == bool(records)
+
+
+@pytest.mark.parametrize("mode", list(ClassifierMode))
+def test_amount_annotations_are_optional_in_all_modes(mode, document_row):
+    data = json.loads(document_row.json_data)
+    data["other_fields"] = {
+        name: {"pages": [0], "bbox": [[0.8, 0.8, 0.9, 0.9]]}
+        for name in ("amount_due", "amount_total_net")
+    }
+    document_row.json_data = json.dumps(data)
+    processor = InvoicePreprocessor(AUXILIARY_AMOUNT_FIELDS, classifier_mode=mode)
+    records, rejected = processor.run(pd.DataFrame([vars(document_row)]))
+    assert records
+    assert rejected.empty
+
+
+def test_grouped_custom_entity_on_auxiliary_path_is_required(document_row):
+    data = json.loads(document_row.json_data)
+    data["other_fields"] = {"order_id": {"pages": [0], "bbox": [[0.8, 0.8, 0.9, 0.9]]}}
+    document_row.json_data = json.dumps(data)
+    processor = InvoicePreprocessor(
+        {"other_fields.order_id": "PUBLIC_CUSTOM_ID"},
+        classifier_mode=ClassifierMode.GROUPED,
+    )
+
+    records, rejected = processor.run(pd.DataFrame([vars(document_row)]))
+
+    assert not records
+    assert len(rejected) == 1
+    assert "annotation_without_assigned_words" in rejected.reason.iloc[0]
 
 
 def test_preparation_orders_words_normalizes_boxes_and_keeps_pages(document_row):
@@ -120,6 +272,70 @@ def test_main_total_annotation_owns_words_shared_with_auxiliary_amounts():
 
     assert pages[0][0]["owners_by_head"][0] == 1
     assert matched == {1}
+
+
+def test_public_field_owns_word_shared_with_auxiliary_field_in_another_head():
+    schema = grouped_training_schema(
+        InvoiceLabelSchema({"invoice.seller_name": "SELLER_NAME"})
+    )
+    layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
+    row = pd.Series(
+        {
+            "json_data": {"metadata": {"page_count": 1}},
+            "text_with_boxes": [
+                {"text": "Seller", "start": 0, "page": 0, "bbox": [0.1, 0.1, 0.2, 0.2]}
+            ],
+            "annotations": [
+                {
+                    "field": "ORDER_ID",
+                    "optional": True,
+                    "page": 0,
+                    "box": [0.1, 0.1, 0.2, 0.2],
+                },
+                {
+                    "field": "SELLER_NAME",
+                    "optional": False,
+                    "page": 0,
+                    "box": [0.1, 0.1, 0.16, 0.2],
+                },
+            ],
+        }
+    )
+
+    pages, matched = AssignWords(
+        0.5, classifier_mode=ClassifierMode.GROUPED, layout=layout
+    ).process(row)
+
+    assert pages[0][0]["owners_by_head"] == {layout.head_for_entity("SELLER_NAME"): 1}
+    assert matched == {1}
+
+
+def test_independent_custom_auxiliary_path_keeps_shared_word(document_row):
+    data = json.loads(document_row.json_data)
+    annotation = {
+        "source_values": ["Seller"],
+        "pages": [0],
+        "bbox": [[0.1, 0.1, 0.2, 0.2]],
+    }
+    data["invoice"] = {"seller_name": annotation}
+    data["other_fields"] = {"customer_other_name": annotation}
+    document_row.json_data = json.dumps(data)
+    document_row.text_with_boxes = [
+        {"text": "Seller", "start": 0, "page": 0, "bbox": [0.1, 0.1, 0.2, 0.2]}
+    ]
+    schema = InvoiceLabelSchema(
+        {
+            "invoice.seller_name": "SELLER_NAME",
+            "other_fields.customer_other_name": "CUSTOMER_OTHER_NAME",
+        }
+    )
+    pages = InvoicePreprocessor(
+        schema.field_to_entity, classifier_mode=ClassifierMode.INDEPENDENT
+    ).prepare_document(document_row)
+    assert pages[0]["labels"] == [
+        [schema.label2id["B-SELLER_NAME"]],
+        [schema.label2id["B-CUSTOMER_OTHER_NAME"]],
+    ]
 
 
 def test_custom_mapping_defines_selected_fields_and_labels(document_row):
@@ -266,3 +482,23 @@ def test_unassigned_nested_annotation_is_reported_as_rejected(document_row):
     assert records == []
     assert rejected.document_id.tolist() == [document_row.document_id]
     assert "superseded_by_nested_annotation: SELLER_ADDRESS" in rejected.iloc[0].reason
+
+
+@pytest.mark.parametrize(
+    "field,head",
+    [
+        (
+            field,
+            0 if field.endswith("_name") else 1 if field.endswith("_address") else 2,
+        )
+        for field in AUXILIARY_GROUPED_FIELDS
+    ],
+)
+def test_grouped_auxiliary_fields_use_their_head_and_map_to_public_o(field, head):
+    schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+    layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
+    entity = AUXILIARY_GROUPED_FIELDS[field]
+    assert layout.head_for_field(field) == head
+    assert field not in public_schema(schema, grouped=True).field_to_entity
+    assert public_label_ids(schema, grouped=True)[schema.label2id[f"B-{entity}"]] == 0
+    assert public_label_ids(schema, grouped=True)[schema.label2id[f"I-{entity}"]] == 0

@@ -989,7 +989,7 @@ def test_min_selection_confidence_rejects_invalid_thresholds(threshold: float) -
         )
 
 
-def test_prediction_contract_v3_documents_selection_rules_and_confidence_floor() -> (
+def test_prediction_contract_v4_documents_selection_rules_and_confidence_floor() -> (
     None
 ):
     schema = InvoiceLabelSchema(
@@ -1020,14 +1020,20 @@ def test_prediction_contract_v3_documents_selection_rules_and_confidence_floor()
         words, pages, epoch=1
     )
     contract = payload["prediction_contract"]
-    assert contract["version"] == 3
-    assert contract["min_selection_confidence"] == pytest.approx(0.45)
+    assert contract["version"] == 4
+    assert "strict ordered subsequence" in contract["selection"]
+    assert "different page" in contract["selection"]
+    assert "at least the shorter confidence minus 0.15" in contract["selection"]
+    assert contract["decoder"] is None
+    assert contract["min_selection_confidence"] == pytest.approx(0.0)
     assert "remit" in contract["seller_address_selection"].lower()
     assert "single date" in contract["invoice_date_selection"].lower()
     assert "min_selection_confidence" in contract["total_selection"]
-    assert payload["documents"][0]["predicted_json"]["subtotal"]["total"] is None
-    assert fields.loc[fields.field.eq("subtotal.total"), "status"].iloc[0] == "absent"
-    assert metrics["exact_document_accuracy"] == 1.0
+    assert payload["documents"][0]["predicted_json"]["subtotal"]["total"] == "400.00"
+    assert (
+        fields.loc[fields.field.eq("subtotal.total"), "status"].iloc[0] == "unexpected"
+    )
+    assert metrics["exact_document_accuracy"] == 0.0
 
     unfiltered, unfiltered_fields, _ = DocumentJSONInspector(
         schema, min_selection_confidence=0.0
@@ -1039,3 +1045,69 @@ def test_prediction_contract_v3_documents_selection_rules_and_confidence_floor()
         ].iloc[0]
         == "unexpected"
     )
+
+
+@pytest.mark.parametrize("decoder", ["grouped_bio_crf", "token_argmax"])
+def test_prediction_contract_records_decoder_when_known(decoder: str) -> None:
+    """Record each decoder mode in the prediction contract."""
+    schema = InvoiceLabelSchema({"invoice.seller_name": "SELLER_NAME"})
+    words = pd.DataFrame(
+        columns=pd.Index(
+            [
+                "document_id",
+                "page",
+                "word_index",
+                "text",
+                "bbox",
+                "predicted_label",
+                "confidence",
+            ]
+        )
+    )
+    pages = [{"document_id": "doc", "page": 0, "reference_json": {}}]
+
+    payload, _, _ = DocumentJSONInspector(schema, decoder=decoder).inspect(
+        words, pages, epoch=1
+    )
+
+    assert payload["prediction_contract"]["decoder"] == decoder
+
+
+@pytest.mark.parametrize(
+    "pages,expected",
+    [
+        ((0, 1), "Rua Brasil Bloco A 10"),
+        ((0, 0), "Rua Brasil 10"),
+    ],
+    ids=["cross-page-subsequence", "same-page-candidates-stay-distinct"],
+)
+def test_party_subset_selection_is_cross_page_and_uses_subsequence(
+    pages: tuple[int, int], expected: str
+) -> None:
+    schema = InvoiceLabelSchema({"invoice.client_name": "CLIENT_NAME"})
+    candidates = [
+        {
+            "document_id": "doc",
+            "page": pages[0],
+            "start": 0,
+            "end": 3,
+            "label": "invoice.client_name",
+            "text": "Rua Brasil 10",
+            "confidence": 0.90,
+            "bbox": [0, 0, 30, 10],
+        },
+        {
+            "document_id": "doc",
+            "page": pages[1],
+            "start": 0,
+            "end": 5,
+            "label": "invoice.client_name",
+            "text": "Rua Brasil Bloco A 10",
+            "confidence": 0.80,
+            "bbox": [0, 0, 50, 10],
+        },
+    ]
+
+    result = InvoiceJSONBuilder(schema, join_address_fragments=True).build(candidates)
+
+    assert result["invoice"]["client_name"] == expected

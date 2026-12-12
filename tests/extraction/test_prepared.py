@@ -3,15 +3,24 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pytest
+from transformers import LayoutLMv3Config
 
 from app.config import Settings
 from app.datasets.docile.loader import DocileDatasetLoader
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
+from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.checkpoint import (
+    LayoutLMCheckpoint,
+    LayoutLMCheckpointLoader,
+)
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
 )
-from app.extraction.layoutlm.supervision import grouped_training_schema
+from app.extraction.layoutlm.supervision import (
+    AUXILIARY_AMOUNT_FIELDS,
+    grouped_training_schema,
+)
 from app.extraction.prepared import ModelPreparation
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.bert.preprocess import BertPreprocess
@@ -54,6 +63,8 @@ def test_cli_exports_model_records_and_rejections_then_training_reuses_them(
         preprocessor = LayoutLMPreprocessor(
             schema.field_to_entity,
             classifier_mode=settings.LAYOUTLM.CLASSIFIER_MODE,
+            grouped_schema_version=schema.grouped_schema_version,
+            injected_auxiliary_fields=schema.injected_auxiliary_fields,
         )
         step = LayoutLMPreprocess(preprocessor, Mock())
     exported = pd.read_parquet(output)
@@ -62,6 +73,12 @@ def test_cli_exports_model_records_and_rejections_then_training_reuses_them(
         configuration = json.loads(exported.prepared_records.iloc[0])["configuration"]
         assert "other_fields.amount_total_net" in configuration["fields"]
         assert "other_fields.amount_due" in configuration["fields"]
+        assert configuration["fields"] == schema.field_to_entity
+        assert configuration["grouped_schema_version"] == schema.grouped_schema_version
+        assert schema.injected_auxiliary_fields is not None
+        assert configuration["injected_auxiliary_fields"] == sorted(
+            schema.injected_auxiliary_fields
+        )
     assert "doc-0" not in set(exported.document_id)
     expected, rejected = preprocessor.run(exported)
     assert len(rejected) == 0
@@ -148,6 +165,59 @@ def test_grouped_training_rebuilds_public_only_cache(old_mode):
     assert current.load(frame) is None
 
 
+@pytest.mark.parametrize("metadata", [True, False])
+def test_grouped_training_rebuilds_public_cache_with_auxiliary_entity_alias(metadata):
+    public = InvoiceLabelSchema({"invoice.purchase_order": "ORDER_ID"})
+    expanded = grouped_training_schema(public)
+    assert "other_fields.order_id" not in expanded.field_to_entity
+    old = ModelPreparation(
+        "layoutlm", LayoutLMPreprocessor(public.field_to_entity)
+    ).configuration
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "prepared_records": [json.dumps({"configuration": old, "records": []})],
+        }
+    )
+    current = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            expanded.field_to_entity,
+            classifier_mode=ClassifierMode.GROUPED,
+            grouped_schema_version=expanded.grouped_schema_version,
+            injected_auxiliary_fields=expanded.injected_auxiliary_fields
+            if metadata
+            else None,
+        ),
+    )
+
+    assert current.load(frame) is None
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_grouped_training_rebuilds_legacy_cache_for_one_auxiliary_field(version):
+    public = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    old = ModelPreparation(
+        "layoutlm", LayoutLMPreprocessor(public.field_to_entity)
+    ).configuration
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "prepared_records": [json.dumps({"configuration": old, "records": []})],
+        }
+    )
+    current = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            {**public.field_to_entity, "other_fields.amount_due": "AMOUNT_DUE"},
+            classifier_mode=ClassifierMode.GROUPED,
+            grouped_schema_version=version,
+        ),
+    )
+
+    assert current.load(frame) is None
+
+
 def test_grouped_v3_cache_reuses_matching_schema():
     schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
     layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
@@ -179,6 +249,109 @@ def test_grouped_v3_cache_reuses_matching_schema():
     assert loaded[0]["label2id"] == schema.label2id
 
 
+def test_legacy_grouped_rebuilds_public_only_cache():
+    public = InvoiceLabelSchema({"subtotal.total": "TOTAL"}, 1)
+    old = ModelPreparation(
+        "layoutlm", LayoutLMPreprocessor(public.field_to_entity)
+    ).configuration
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "prepared_records": [json.dumps({"configuration": old, "records": []})],
+        }
+    )
+    current = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            {**public.field_to_entity, **AUXILIARY_AMOUNT_FIELDS},
+            classifier_mode=ClassifierMode.GROUPED,
+            grouped_schema_version=1,
+        ),
+    )
+    assert current.configuration["version"] == 4
+    assert current.load(frame) is None
+
+
+def test_grouped_partial_cache_rejects_other_supervision_version():
+    fields = {"subtotal.total": "TOTAL", "other_fields.order_id": "ORDER_ID"}
+    legacy = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            fields, classifier_mode=ClassifierMode.GROUPED, grouped_schema_version=1
+        ),
+    )
+    current = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            fields, classifier_mode=ClassifierMode.GROUPED, grouped_schema_version=2
+        ),
+    )
+    assert legacy.configuration["head_groups"] == current.configuration["head_groups"]
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "prepared_records": [
+                json.dumps(
+                    {
+                        "configuration": legacy.configuration,
+                        "records": [{"document_id": "doc"}],
+                    }
+                )
+            ],
+        }
+    )
+    with pytest.raises(ValueError, match="Prepared model settings differ"):
+        current.load(frame)
+
+
+def test_grouped_v4_cache_reuses_matching_legacy_checkpoint(tmp_path):
+    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL", **AUXILIARY_AMOUNT_FIELDS})
+    artifacts = LayoutLMArtifacts(tmp_path)
+    LayoutLMCheckpoint(
+        artifacts,
+        LayoutLMv3Config(),
+        schema,
+        list(schema.field_to_entity),
+        8,
+        classifier_mode=ClassifierMode.GROUPED,
+    ).save({}, epoch=1, score=0.5)
+    restored_schema = LayoutLMCheckpointLoader.schema(artifacts.load_checkpoint())
+    step = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            restored_schema.field_to_entity, classifier_mode=ClassifierMode.GROUPED
+        ),
+    )
+    configuration = step.configuration
+    assert configuration["version"] == 4
+    page = {
+        "document_id": "doc",
+        "labels": [[0]],
+        "head_groups": configuration["head_groups"],
+    }
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "pdf_path": ["invoice.pdf"],
+            "prepared_records": [
+                json.dumps({"configuration": configuration, "records": [page]})
+            ],
+        }
+    )
+
+    loaded = step.load(frame)
+    assert loaded is not None
+    assert loaded[0]["label2id"] == schema.label2id
+    expanded = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            grouped_training_schema(schema).field_to_entity,
+            classifier_mode=ClassifierMode.GROUPED,
+        ),
+    )
+    assert expanded.configuration["version"] == 5
+
+
 def test_prepared_cache_rebuilds_when_reading_order_contract_is_missing():
     schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
     step = ModelPreparation("layoutlm", LayoutLMPreprocessor(schema.field_to_entity))
@@ -195,6 +368,30 @@ def test_prepared_cache_rebuilds_when_reading_order_contract_is_missing():
                         "records": [{"document_id": "doc"}],
                     }
                 )
+            ],
+        }
+    )
+
+    assert step.load(frame) is None
+
+
+def test_legacy_grouped_v4_cache_rebuilds_without_both_contracts():
+    fields = {"subtotal.total": "TOTAL", **AUXILIARY_AMOUNT_FIELDS}
+    step = ModelPreparation(
+        "layoutlm",
+        LayoutLMPreprocessor(
+            fields, classifier_mode=ClassifierMode.GROUPED, grouped_schema_version=1
+        ),
+    )
+    old_configuration = dict(step.configuration)
+    assert old_configuration["version"] == 4
+    del old_configuration["reading_order"]
+    del old_configuration["grouped_schema_version"]
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "prepared_records": [
+                json.dumps({"configuration": old_configuration, "records": []})
             ],
         }
     )

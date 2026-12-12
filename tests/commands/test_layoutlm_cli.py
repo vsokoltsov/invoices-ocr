@@ -79,6 +79,7 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             "4",
             "--lr-scheduler",
             "linear",
+            "--no-use-crf",
             "--window-stride",
             "24",
             "--no-use-official-split",
@@ -107,11 +108,14 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             classifier_mode=ClassifierMode.INDEPENDENT,
             classifier_lr_multiplier=3,
             background_weight=0.5,
+            explicit_background_weight=True,
             classifier_dropout=0.1,
             bbox_jitter=4,
             lr_scheduler=LayoutLMScheduler.LINEAR,
+            use_crf=False,
             window_stride=24,
             use_official_split=False,
+            explicit_use_crf=True,
         )
     )
     pipeline.run.assert_called_once_with()
@@ -134,6 +138,11 @@ def test_config_uses_dotenv_then_environment_then_cli(tmp_path, monkeypatch):
     parser = cli.build_parser(settings)
     assert parser.parse_args(["train", "layoutlm"]).BATCH_SIZE == 4
     assert parser.parse_args(["train", "layoutlm", "--batch-size", "2"]).BATCH_SIZE == 2
+    assert parser.parse_args(["train", "layoutlm"]).USE_CRF is True
+    assert parser.parse_args(["train", "layoutlm"]).explicit_use_crf is False
+    explicit = parser.parse_args(["train", "layoutlm", "--no-use-crf"])
+    assert explicit.USE_CRF is False
+    assert explicit.explicit_use_crf is True
 
 
 def test_layoutlm_help_does_not_run_pipeline(settings, monkeypatch, capsys):
@@ -243,7 +252,7 @@ def test_grouped_classifier_defaults_apply_to_training_and_preprocess(settings):
     params = cli.layoutlm_params(parser.parse_args(["train", "layoutlm"]))
     assert params.classifier_mode == ClassifierMode.GROUPED
     assert params.classifier_lr_multiplier == 2.5
-    assert params.background_weight == 0.60
+    assert params.background_weight is None
     assert params.classifier_dropout == 0.20
     assert params.bbox_jitter == 8
     assert params.lr_scheduler == "cosine"
@@ -254,3 +263,21 @@ def test_grouped_classifier_defaults_apply_to_training_and_preprocess(settings):
     assert args.CLASSIFIER_MODE == ClassifierMode.GROUPED
     args = parser.parse_args(["preprocess", "layoutlm", "--classifier-mode", "single"])
     assert args.CLASSIFIER_MODE == ClassifierMode.SINGLE
+
+
+def test_explicit_default_background_weight_applies_to_every_head(settings):
+    parser = cli.build_parser(settings)
+    params = cli.layoutlm_params(
+        parser.parse_args(["train", "layoutlm", "--background-weight", "0.45"])
+    )
+    assert params.explicit_background_weight
+    assert params.head_background_weights is None
+
+
+def test_environment_background_weight_marks_explicit_override(monkeypatch):
+    monkeypatch.setenv("LAYOUTLM_BACKGROUND_WEIGHT", "0.45")
+    settings = Settings(_env_file=None)
+    parser = cli.build_parser(settings)
+    params = cli.layoutlm_params(parser.parse_args(["train", "layoutlm"]))
+    assert params.background_weight == 0.45
+    assert params.explicit_background_weight

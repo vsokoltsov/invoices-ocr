@@ -18,10 +18,23 @@ class FieldWindow:
 
     @classmethod
     def from_batch(
-        cls, logits: torch.Tensor, targets: torch.Tensor
+        cls,
+        logits: torch.Tensor,
+        targets: torch.Tensor,
+        predictions: torch.Tensor | None = None,
     ) -> Iterator["FieldWindow"]:
-        """Yield CPU sequences for independent heads or a single-head checkpoint."""
-        confidence, predictions = logits.detach().softmax(dim=-1).max(dim=-1)
+        """Yield CPU sequences for independent heads or a single-head checkpoint.
+
+        Args:
+            predictions: Optional decoded global label IDs. None uses argmax.
+                Confidence is the softmax probability of the selected label.
+        """
+        probabilities = logits.detach().softmax(dim=-1)
+        if predictions is None:
+            confidence, predictions = probabilities.max(dim=-1)
+        else:
+            predictions = predictions.to(logits.device)
+            confidence = probabilities.gather(-1, predictions.unsqueeze(-1)).squeeze(-1)
         targets, predictions, confidence = (
             targets.detach().cpu(),
             predictions.cpu(),

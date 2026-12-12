@@ -63,6 +63,12 @@ class TrainingCallback:
         """
         pass
 
+    def on_selected(
+        self, epoch: int, validation: ValidationResult, state: dict[str, torch.Tensor]
+    ) -> None:
+        """Handle selected weights with their validation result."""
+        self.on_best(epoch, float(validation.score), state)
+
     def on_initial(self, epoch: int, validation: ValidationResult) -> None:
         """Handle validation of loaded weights before optimizer updates."""
         pass
@@ -234,7 +240,13 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
             inputs = self.batch_adapter(batch, self.device)
             self.optimizer.zero_grad(set_to_none=True)
             logits = self.model(**inputs)
-            loss = token_loss(logits, labels, self.criterion, "Training")
+            loss = token_loss(
+                logits,
+                labels,
+                self.criterion,
+                "Training",
+                crf=getattr(self.model, "crf", None),
+            )
             loss.backward()
             nn.utils.clip_grad_norm_(
                 self.model.parameters(), max_norm=1.0, error_if_nonfinite=True
@@ -275,6 +287,7 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         """
         self.model.to(self.device)
         best_score = -math.inf
+        best_f1 = -math.inf
         best_loss = math.inf
         best_state = None
         best_epoch = self.start_epoch
@@ -287,15 +300,17 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
             if not math.isfinite(baseline.score):
                 raise FloatingPointError("Initial validation score is not finite")
             best_score = float(baseline.score)
+            best_f1 = baseline.scalars.get("entity_f1", best_score)
             best_loss = float(baseline.loss)
             best_state = self.snapshot()
             for callback in callbacks:
-                callback.on_best(self.start_epoch, best_score, best_state)
+                callback.on_selected(self.start_epoch, baseline, best_state)
                 callback.on_initial(self.start_epoch, baseline)
             logger.info(
                 "Initial checkpoint validated",
                 epoch=self.start_epoch,
-                val_f1=best_score,
+                val_f1=best_f1,
+                val_selection_score=best_score,
             )
         end_epoch = self.start_epoch + self.epochs
         progress = tqdm(
@@ -322,7 +337,8 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
                 epoch=f"{epoch}/{end_epoch}",
                 train_loss=training.loss,
                 val_loss=validation.loss,
-                val_f1=validation.score,
+                val_f1=validation.scalars.get("entity_f1", validation.score),
+                val_selection_score=validation.score,
             )
             score_improved = validation.score > best_score
             stale_epochs = 0 if score_improved else stale_epochs + 1
@@ -334,12 +350,13 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
             )
             if score_improved or tied_loss_improved:
                 best_score = float(validation.score)
+                best_f1 = validation.scalars.get("entity_f1", best_score)
                 best_loss = float(validation.loss)
                 best_epoch = epoch
                 # Clone to keep subsequent optimizer updates out of this snapshot.
                 best_state = self.snapshot()
                 for callback in callbacks:
-                    callback.on_best(epoch, best_score, best_state)
+                    callback.on_selected(epoch, validation, best_state)
             # Persist improved weights before diagnostics or history can fail.
             history_frame = pd.DataFrame(history)
             for callback in callbacks:
@@ -354,7 +371,8 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
                     epochs_without_improvement=stale_epochs,
                     patience=self.early_stopping_patience,
                     best_epoch=best_epoch,
-                    best_val_f1=best_score,
+                    best_val_f1=best_f1,
+                    best_val_selection_score=best_score,
                 )
                 break
         if best_state is not None:

@@ -135,6 +135,17 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         )
 
     @property
+    def effective_use_crf(self) -> bool:
+        """Resolve explicit CLI choice or preserve the source checkpoint mode."""
+        if self.initial_checkpoint is None or self.params.explicit_use_crf:
+            return bool(
+                self.params.use_crf and self.classifier_mode == ClassifierMode.GROUPED
+            )
+        config = self.initial_checkpoint.get("model_config", {})
+        saved = self.initial_checkpoint.get("use_crf", config.get("use_crf", False))
+        return bool(saved and self.classifier_mode == ClassifierMode.GROUPED)
+
+    @property
     def independent_fields(self) -> bool:
         """Return whether the classifier has a head dimension."""
         return self.classifier_mode != ClassifierMode.SINGLE
@@ -204,6 +215,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 "field_to_entity": self.schema.field_to_entity,
                 "classifier_mode": self.classifier_mode,
                 "classifier": self.classifier_mode.classifier_id,
+                "use_crf": self.effective_use_crf,
                 "address_gap_ratio": None,
                 "address_gap_ratios": AddressReconstructor().gap_ratios,
                 "reading_order": "xy-cut-v2",
@@ -222,6 +234,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         """Initialize training weights only when the training task needs them."""
         if self.initial_loader is not None:
             model = self.initial_loader.load(self.initial_checkpoint)[0]
+            model.configure_crf(self.effective_use_crf)
             model.dropout.p = self.params.classifier_dropout
             model.bbox_jitter = self.params.bbox_jitter
             return model
@@ -233,6 +246,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             classifier_mode=self.classifier_mode,
             classifier_dropout=self.params.classifier_dropout,
             bbox_jitter=self.params.bbox_jitter,
+            use_crf=self.effective_use_crf,
         ).to(self.device)
 
     @cached_property
@@ -244,6 +258,8 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 label2id=self.schema.label2id,
                 min_coverage=self.params.min_word_coverage,
                 classifier_mode=self.classifier_mode,
+                grouped_schema_version=self.schema.grouped_schema_version,
+                injected_auxiliary_fields=self.schema.injected_auxiliary_fields,
             ),
             self.artifacts,
             overfit=self.params.overfit,
@@ -294,6 +310,9 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             early_stopping_patience=self.params.early_stopping_patience,
             classifier_lr_multiplier=self.params.classifier_lr_multiplier,
             background_weight=self.params.background_weight,
+            head_background_weights=self.params.head_background_weights,
+            explicit_background_weight=self.params.explicit_background_weight,
+            checkpoint_metric=self.params.checkpoint_metric,
             lr_scheduler=self.params.lr_scheduler,
             inspector=inspector,
             debugger=LayoutLMModelDebugger(

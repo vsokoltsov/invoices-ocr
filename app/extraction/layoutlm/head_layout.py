@@ -62,8 +62,21 @@ class FieldHeadLayout:
         elif mode == ClassifierMode.INDEPENDENT:
             groups = tuple((entity,) for entity in entities)
         else:
-            names = {"CLIENT_NAME", "SELLER_NAME"}
-            addresses = {"CLIENT_ADDRESS", "SELLER_ADDRESS"}
+            names = {
+                "CLIENT_NAME",
+                "SELLER_NAME",
+                "CUSTOMER_OTHER_NAME",
+                "CUSTOMER_DELIVERY_NAME",
+            }
+            addresses = {
+                "CLIENT_ADDRESS",
+                "SELLER_ADDRESS",
+                "CUSTOMER_OTHER_ADDRESS",
+                "CUSTOMER_DELIVERY_ADDRESS",
+            }
+            if schema.grouped_schema_version == 1:
+                names = {"CLIENT_NAME", "SELLER_NAME"}
+                addresses = {"CLIENT_ADDRESS", "SELLER_ADDRESS"}
             groups = tuple(
                 group
                 for group in (
@@ -91,6 +104,30 @@ class FieldHeadLayout:
     def num_heads(self) -> int:
         """Return the number of active heads."""
         return len(self.groups)
+
+    @property
+    def party_head_indices(self) -> tuple[int, ...]:
+        """Return heads that contain party labels for this schema version."""
+        party_entities = {
+            "CLIENT_NAME",
+            "SELLER_NAME",
+            "CLIENT_ADDRESS",
+            "SELLER_ADDRESS",
+        }
+        if self.schema.grouped_schema_version >= 2:
+            party_entities.update(
+                {
+                    "CUSTOMER_OTHER_NAME",
+                    "CUSTOMER_DELIVERY_NAME",
+                    "CUSTOMER_OTHER_ADDRESS",
+                    "CUSTOMER_DELIVERY_ADDRESS",
+                }
+            )
+        return tuple(
+            index
+            for index, group in enumerate(self.groups)
+            if party_entities.intersection(group)
+        )
 
     @property
     def head_names(self) -> tuple[str, ...]:

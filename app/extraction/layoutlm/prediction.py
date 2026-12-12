@@ -389,6 +389,37 @@ class InvoiceJSONBuilder:
         """Penalize date-range strings relative to standalone invoice dates."""
         return span["confidence"] - (0.20 if cls._is_date_range(span["text"]) else 0.0)
 
+    @staticmethod
+    def _prefer_fuller_party_spans(candidates: list[dict]) -> list[dict]:
+        """Drop cross-page spans that are token subsequences of fuller spans."""
+        tokens = [re.findall(r"\w+", span["text"].casefold()) for span in candidates]
+        keep = [True] * len(candidates)
+        for short_index, short_tokens in enumerate(tokens):
+            if not short_tokens:
+                continue
+            for full_index, full_tokens in enumerate(tokens):
+                if (
+                    short_index == full_index
+                    or candidates[short_index]["page"] == candidates[full_index]["page"]
+                    or len(short_tokens) >= len(full_tokens)
+                ):
+                    continue
+                short_position = 0
+                for token in full_tokens:
+                    if token == short_tokens[short_position]:
+                        short_position += 1
+                        if short_position == len(short_tokens):
+                            break
+                contained = short_position == len(short_tokens)
+                if (
+                    contained
+                    and candidates[full_index]["confidence"]
+                    >= candidates[short_index]["confidence"] - 0.15
+                ):
+                    keep[short_index] = False
+                    break
+        return [span for index, span in enumerate(candidates) if keep[index]]
+
     def build(
         self, entities: list[dict], context_words: list[dict] | None = None
     ) -> dict:
@@ -422,6 +453,13 @@ class InvoiceJSONBuilder:
                         for span in candidates
                         if span["confidence"] >= self.min_selection_confidence
                     ]
+                if field in {
+                    "invoice.client_name",
+                    "invoice.client_address",
+                    "invoice.seller_name",
+                    "invoice.seller_address",
+                }:
+                    candidates = self._prefer_fuller_party_spans(candidates)
                 if (
                     candidates
                     and self.join_address_fragments
