@@ -233,7 +233,7 @@ class LayoutLMConfig(BaseSettings):
         description="Classifier learning rate relative to the backbone rate.",
     )
     BACKGROUND_WEIGHT: float = Field(
-        default=0.45, gt=0, le=1, description="Loss weight for the background label."
+        default=0.60, gt=0, le=1, description="Loss weight for the background label."
     )
     CHECKPOINT_METRIC: CheckpointMetric = Field(
         default=CheckpointMetric.DOCUMENT_HYBRID,

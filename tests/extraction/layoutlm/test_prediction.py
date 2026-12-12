@@ -989,7 +989,7 @@ def test_min_selection_confidence_rejects_invalid_thresholds(threshold: float) -
         )
 
 
-def test_prediction_contract_v4_documents_selection_rules_and_confidence_floor() -> (
+def test_prediction_contract_v5_documents_selection_rules_and_confidence_floor() -> (
     None
 ):
     schema = InvoiceLabelSchema(
@@ -1020,12 +1020,12 @@ def test_prediction_contract_v4_documents_selection_rules_and_confidence_floor()
         words, pages, epoch=1
     )
     contract = payload["prediction_contract"]
-    assert contract["version"] == 4
+    assert contract["version"] == 5
     assert "strict ordered subsequence" in contract["selection"]
     assert "different page" in contract["selection"]
     assert "at least the shorter confidence minus 0.15" in contract["selection"]
     assert contract["decoder"] is None
-    assert contract["min_selection_confidence"] == pytest.approx(0.0)
+    assert contract["min_selection_confidence"] == pytest.approx(0.35)
     assert "remit" in contract["seller_address_selection"].lower()
     assert "single date" in contract["invoice_date_selection"].lower()
     assert "min_selection_confidence" in contract["total_selection"]

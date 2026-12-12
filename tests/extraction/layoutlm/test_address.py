@@ -600,3 +600,68 @@ def test_name_association_supports_same_line_without_duplicate_source_words():
     result = AddressNameAssociator().associate([name, address])
     assert result[1]["text"] == "Acme Main St"
     assert len(result[1]["source_words"]) == 2
+
+
+def test_reconstruct_blocks_duplicate_header_fragment_merge_but_keeps_single_span():
+    upper_header = {
+        "document_id": "doc",
+        "page": 0,
+        "label": "invoice.client_address",
+        "text": "Katz Media Group",
+        "bbox": [100, 100, 220, 110],
+        "start": 0,
+        "end": 1,
+        "confidence": 0.7,
+        "source_words": [
+            {
+                "word_index": 0,
+                "text": "Katz Media Group",
+                "bbox": [100, 100, 220, 110],
+                "confidence": 0.7,
+            }
+        ],
+    }
+    lower_block = {
+        "document_id": "doc",
+        "page": 0,
+        "label": "invoice.client_address",
+        "text": "Katz Media Group\n125 West 55th Street",
+        "bbox": [100, 125, 250, 150],
+        "start": 2,
+        "end": 4,
+        "confidence": 0.9,
+        "source_words": [
+            {
+                "word_index": 2,
+                "text": "Katz Media Group",
+                "bbox": [100, 125, 220, 135],
+                "confidence": 0.9,
+            },
+            {
+                "word_index": 3,
+                "text": "125 West 55th Street",
+                "bbox": [100, 140, 250, 150],
+                "confidence": 0.9,
+            },
+        ],
+    }
+    reconstructed = AddressReconstructor().reconstruct([upper_header, lower_block])
+    assert [span["text"] for span in reconstructed] == [
+        "Katz Media Group",
+        "Katz Media Group\n125 West 55th Street",
+    ]
+
+    # Single contiguous multi-line span with repeated lines remains intact.
+    single_span = {
+        "document_id": "doc2",
+        "page": 0,
+        "label": "invoice.client_address",
+        "text": "PHILIP MORRIS\nPHILIP MORRIS\n120 PARK AVE",
+        "bbox": [100, 100, 240, 145],
+        "start": 0,
+        "end": 3,
+        "confidence": 0.95,
+    }
+    assert AddressReconstructor().reconstruct([single_span])[0]["text"] == (
+        "PHILIP MORRIS\nPHILIP MORRIS\n120 PARK AVE"
+    )

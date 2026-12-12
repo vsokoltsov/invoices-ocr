@@ -39,7 +39,7 @@ class DocumentJSONInspector:
     join_address_fragments: bool = False
     address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
-    min_selection_confidence: float = 0.0
+    min_selection_confidence: float = 0.35
     decoder: str | None = None
 
     def __post_init__(self) -> None:
@@ -240,7 +240,7 @@ class DocumentJSONInspector:
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 4,
+                "version": 5,
                 "decoder": self.decoder,
                 "reading_order": "xy-cut-v2",
                 "min_selection_confidence": self.min_selection_confidence,
@@ -291,7 +291,10 @@ class DocumentJSONInspector:
                 "address_name_association": "disabled; membership predicted by separate classifier heads"
                 if multi_head
                 else "same document, page, and role; name above or to the left; mutually nearest pair with distance advantage greater than 0.5 OCR word heights; maximum block height 12 word heights",
-                "confidence": "mean word probability; not calibrated",
+                "confidence": (
+                    "mean CRF word marginal probability when CRF is active; "
+                    "else mean word softmax probability"
+                ),
                 "page_base": 0,
                 "bbox": "normalized [left, top, right, bottom], range 0 to 1",
                 "text_normalization": "collapse whitespace only",

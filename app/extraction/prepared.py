@@ -113,9 +113,9 @@ class ModelPreparation(PreprocessStatistics):
         if "grouped_schema_version" not in expected:
             return False
         auxiliary = (
-            AUXILIARY_AMOUNT_FIELDS
-            if expected["grouped_schema_version"] == 1
-            else AUXILIARY_GROUPED_FIELDS
+            AUXILIARY_GROUPED_FIELDS
+            if expected["grouped_schema_version"] == 2
+            else AUXILIARY_AMOUNT_FIELDS
         )
         stored_fields = stored.get("fields", {})
         if any(
@@ -154,6 +154,63 @@ class ModelPreparation(PreprocessStatistics):
         return {key: value for key, value in stored.items() if key not in ignored} == {
             key: value for key, value in expected.items() if key not in ignored
         }
+
+    @staticmethod
+    def _matches_legacy_grouped_cache(stored: dict, expected: dict) -> bool:
+        """Check whether older grouped labels can be rebuilt from the same fields."""
+        grouped = ClassifierMode.GROUPED.classifier_id
+        version = stored.get("grouped_schema_version", 1)
+        if (
+            stored.get("classifier") != grouped
+            or expected.get("classifier") != grouped
+            or type(version) is not int
+            or version not in (1, 2)
+            or expected.get("grouped_schema_version") != 3
+        ):
+            return False
+
+        def public_fields(config: dict, auxiliary: dict[str, str]) -> dict | None:
+            """Exclude auxiliary fields only when their metadata matches the schema."""
+            fields = config.get("fields")
+            if not isinstance(fields, dict):
+                return None
+            if config.get("labels") != InvoiceLabelSchema(fields).label2id:
+                return None
+            injected = config.get("injected_auxiliary_fields")
+            if injected is None:
+                injected = [
+                    key
+                    for key, entity in auxiliary.items()
+                    if fields.get(key) == entity
+                ]
+            if not isinstance(injected, list) or any(
+                not isinstance(key, str)
+                or key not in auxiliary
+                or fields.get(key) != auxiliary[key]
+                for key in injected
+            ):
+                return None
+            return {key: value for key, value in fields.items() if key not in injected}
+
+        auxiliary = (
+            AUXILIARY_GROUPED_FIELDS if version == 2 else AUXILIARY_AMOUNT_FIELDS
+        )
+        legacy_fields = public_fields(stored, auxiliary)
+        if legacy_fields is None or legacy_fields != public_fields(
+            expected, AUXILIARY_AMOUNT_FIELDS
+        ):
+            return False
+        schema_keys = {
+            "version",
+            "fields",
+            "labels",
+            "head_groups",
+            "grouped_schema_version",
+            "injected_auxiliary_fields",
+        }
+        return {
+            key: value for key, value in stored.items() if key not in schema_keys
+        } == {key: value for key, value in expected.items() if key not in schema_keys}
 
     def __call__(self, frame: pd.DataFrame) -> pd.DataFrame:
         """Prepare documents, report rejections, and return accepted documents.
@@ -266,7 +323,9 @@ class ModelPreparation(PreprocessStatistics):
                     "reading_order",
                     "grouped_schema_version",
                 }
-                if self._matches_public_schema_cache(stored_config, expected):
+                if self._matches_public_schema_cache(
+                    stored_config, expected
+                ) or self._matches_legacy_grouped_cache(stored_config, expected):
                     print(
                         f"[preprocess] Rebuilding {self.preprocessor.classifier_mode} "
                         "labels from annotations.",

@@ -14,6 +14,7 @@ from transformers import LayoutLMv3Config
 
 from app.aggregates.layoutlm.params import LayoutLMScheduler
 from app.extraction.batches import token_loss
+from app.extraction.enums import FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.metrics import CheckpointMetric, EpochMetrics
@@ -648,7 +649,7 @@ def test_single_classifier_with_one_head_weight_uses_scalar_loss(
 @pytest.mark.parametrize(
     "background_weight,head_weights,explicit,expected",
     [
-        (None, None, False, [0.45, 0.60, 0.45]),
+        (None, None, False, [0.60, 0.60, 0.60]),
         (0.45, None, False, [0.45, 0.45, 0.45]),
         (0.45, None, True, [0.45, 0.45, 0.45]),
         (0.45, (0.45, 0.45, 0.45), False, [0.45, 0.45, 0.45]),
@@ -664,7 +665,7 @@ def test_grouped_training_configures_head_background_weights(
     explicit,
     expected,
 ):
-    schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+    schema = grouped_training_schema(InvoiceLabelSchema(FIELD_TO_ENTITY))
     model = LayoutLMFieldExtractor(
         model_name="local-tiny",
         num_labels=schema.num_labels,
@@ -689,7 +690,7 @@ def test_grouped_training_configures_head_background_weights(
         device=torch.device("cpu"),
         epochs=1,
         learning_rate=1e-4,
-        weight_decay=0.0,
+        weight_decay=0.02,
         warmup_ratio=0.0,
         artifacts=LayoutLMArtifacts(tmp_path),
         background_weight=background_weight,
@@ -703,6 +704,29 @@ def test_grouped_training_configures_head_background_weights(
         else [criterion.weight[0].item()] * 3
     )
     assert actual == pytest.approx(expected)
+
+    if background_weight is None and head_weights is None:
+        groups_by_parameter = {
+            id(parameter): group
+            for group in captured[0].optimizer.param_groups
+            for parameter in group["params"]
+        }
+        checked = set()
+        for name, parameter in model.named_parameters():
+            if name.startswith("crf.transitions."):
+                decay = 0.0
+                checked.add("crf")
+            elif name.startswith("party_adapter.projection.") and name.endswith(
+                ".weight"
+            ):
+                decay = 0.02
+                checked.add("adapter")
+            else:
+                continue
+            group = groups_by_parameter[id(parameter)]
+            assert group["initial_lr"] == pytest.approx(1e-4 * 2.5)
+            assert group["weight_decay"] == pytest.approx(decay)
+        assert checked == {"crf", "adapter"}
 
 
 @pytest.mark.parametrize(
@@ -764,6 +788,4 @@ def test_legacy_checkpoint_uses_weights_for_its_present_heads(
     if isinstance(criterion, nn.ModuleList):
         assert len(criterion) == 1
         criterion = criterion[0]
-    assert criterion.weight[0].item() == pytest.approx(
-        0.45 if mode == ClassifierMode.GROUPED else 0.6
-    )
+    assert criterion.weight[0].item() == pytest.approx(0.6)

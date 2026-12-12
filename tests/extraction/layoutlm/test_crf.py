@@ -50,7 +50,9 @@ def test_grouped_crf_nll_matches_enumerated_valid_sequences():
     path_scores = torch.stack(
         [local[range(3), list(path)].sum() for path in valid_paths]
     )
-    expected = torch.logsumexp(path_scores, dim=0) - local[range(3), [0, 1, 2]].sum()
+    expected = (
+        torch.logsumexp(path_scores, dim=0) - local[range(3), [0, 1, 2]].sum()
+    ) / 3.0
 
     torch.testing.assert_close(actual, expected)
     actual.backward()
@@ -90,7 +92,9 @@ def test_grouped_crf_weights_each_gold_token_conditional_loss():
     )
 
     torch.testing.assert_close(all_one, unweighted)
-    torch.testing.assert_close(weighted, token_losses[0] * 0.5 + token_losses[1])
+    torch.testing.assert_close(
+        weighted, (token_losses[0] * 0.5 + token_losses[1]) / 2.0
+    )
     assert float(weighted.detach()) != pytest.approx(float(unweighted.detach()) * 0.75)
 
 
@@ -247,3 +251,50 @@ def test_grouped_crf_rejects_invalid_sequences(bad_labels, message):
     emissions = torch.zeros(1, 1, 3, 4)
     with pytest.raises(ValueError, match=message):
         crf.negative_log_likelihood(emissions, bad_labels)
+
+
+def test_grouped_crf_marginals_match_enumerated_valid_sequences():
+    crf = GroupedBIOCRF(
+        [[0, 1, 2], [0, 3, 4]],
+        {0: "O", 1: "B-NAME", 2: "I-NAME", 3: "B-ADDRESS", 4: "I-ADDRESS"},
+    )
+    with torch.no_grad():
+        crf.transitions[0].copy_(
+            torch.tensor([[0.2, 0.1, -0.5], [-0.1, 0.0, 0.4], [0.3, -0.2, 0.5]])
+        )
+    emissions = torch.randn(1, 2, 5, 5)
+    # Positions 1, 3, 4 are first subtokens (position 2 is a continuation subtoken).
+    word_ids = torch.tensor([[-1, 0, 0, 1, 2]])
+    marginals = crf.marginals(emissions, word_ids)
+
+    # Non-first-subtoken positions contain zeros.
+    assert torch.all(marginals[0, :, [0, 2], :] == 0)
+
+    local_em = emissions[0, 0, [1, 3, 4]][:, [0, 1, 2]]
+    trans = crf._scores(0)
+    valid_paths = [
+        path
+        for path in product(range(3), repeat=3)
+        if path[0] != 2
+        and all(
+            not (next_tag == 2 and previous == 0)
+            for previous, next_tag in zip(path, path[1:])
+        )
+    ]
+    path_scores = torch.stack(
+        [
+            local_em[range(3), list(path)].sum()
+            + trans[path[0], path[1]]
+            + trans[path[1], path[2]]
+            for path in valid_paths
+        ]
+    )
+    path_probs = path_scores.softmax(dim=0)
+    expected = torch.zeros((3, 3))
+    for path, prob in zip(valid_paths, path_probs):
+        for pos, tag in enumerate(path):
+            expected[pos, tag] += prob
+
+    actual = marginals[0, 0, [1, 3, 4]][:, [0, 1, 2]]
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(actual.sum(dim=-1), torch.ones(3))

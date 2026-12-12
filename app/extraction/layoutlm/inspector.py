@@ -201,13 +201,18 @@ class EntityErrorInspector:
                 if crf is not None
                 else logits.argmax(dim=-1)
             )
+            probabilities = (
+                crf.marginals(logits, batch["word_ids"]) if crf is not None else None
+            )
             mapped_guesses = map_public_labels(guesses, lookup, metrics.ignore_index)
             mapped_labels = map_public_labels(labels, lookup, metrics.ignore_index)
             metrics.update(logits, mapped_labels, loss, predictions=mapped_guesses)
             mapped_labels_cpu = mapped_labels.cpu()
             mapped_guesses_cpu = mapped_guesses.cpu()
             batch_word_ids = batch["word_ids"].cpu()
-            for window in FieldWindow.from_batch(logits, labels, predictions=guesses):
+            for window in FieldWindow.from_batch(
+                logits, labels, predictions=guesses, probabilities=probabilities
+            ):
                 index = window.batch_index
                 valid = window.targets != metrics.ignore_index
                 if not valid.any():

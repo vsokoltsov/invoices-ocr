@@ -2,6 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
+from transformers import LayoutLMv3Config
 
 from app.aggregates.layoutlm.params import (
     LayoutLMDevice,
@@ -9,7 +10,15 @@ from app.aggregates.layoutlm.params import (
     LayoutLMTrainingParams,
 )
 from app.config import LayoutLMConfig, Settings
+from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.checkpoint import LayoutLMCheckpoint
 from app.extraction.layoutlm.head_layout import ClassifierMode
+from app.extraction.layoutlm.supervision import (
+    AUXILIARY_AMOUNT_FIELDS,
+    AUXILIARY_GROUPED_FIELDS,
+    grouped_training_schema,
+)
+from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.layoutlm import pipeline as layoutlm_pipeline
 from commands import cli
 
@@ -281,3 +290,60 @@ def test_environment_background_weight_marks_explicit_override(monkeypatch):
     params = cli.layoutlm_params(parser.parse_args(["train", "layoutlm"]))
     assert params.background_weight == 0.45
     assert params.explicit_background_weight
+
+
+def test_preprocess_layoutlm_uses_only_amount_auxiliary_fields(
+    settings, monkeypatch, tmp_path
+):
+    runner = Mock()
+    runner.return_value.run.return_value = tmp_path / "prepared.parquet"
+    monkeypatch.setattr(cli, "InvoicePreprocess", runner)
+    args = cli.build_parser(settings).parse_args(["preprocess", "layoutlm"])
+    args.handler(args, settings)
+    configuration = runner.call_args.kwargs["model_step"].configuration
+    assert configuration["grouped_schema_version"] == 3
+    assert set(configuration["injected_auxiliary_fields"]) == set(
+        AUXILIARY_AMOUNT_FIELDS
+    )
+    assert set(AUXILIARY_GROUPED_FIELDS) - set(AUXILIARY_AMOUNT_FIELDS) == set(
+        AUXILIARY_GROUPED_FIELDS
+    ) - set(configuration["fields"])
+
+
+def test_train_layoutlm_uses_grouped_v2_schema_from_initial_checkpoint(
+    settings, monkeypatch, tmp_path
+):
+    legacy = grouped_training_schema(InvoiceLabelSchema(grouped_schema_version=2))
+    artifacts = LayoutLMArtifacts(tmp_path)
+    LayoutLMCheckpoint(
+        artifacts,
+        LayoutLMv3Config(),
+        legacy,
+        list(legacy.field_to_entity),
+        settings.LAYOUTLM.MAX_LENGTH_TOKENS,
+        classifier_mode=ClassifierMode.GROUPED,
+    ).save({}, epoch=1, score=0.5)
+    prepared = []
+
+    def capture_preprocessor(pipeline):
+        """Inspect the page preprocessor without running training."""
+        prepared.append(pipeline.preprocess_step.preprocessor)
+
+    monkeypatch.setattr(
+        layoutlm_pipeline.LayoutLMTrainingPipeline, "run", capture_preprocessor
+    )
+    args = cli.build_parser(settings).parse_args(
+        [
+            "train",
+            "layoutlm",
+            "--initial-checkpoint",
+            str(artifacts.checkpoint_path),
+            "--device",
+            "cpu",
+        ]
+    )
+    args.handler(args, settings)
+    assert len(prepared) == 1
+    assert prepared[0].grouped_schema_version == 2
+    assert prepared[0].field_to_entity == legacy.field_to_entity
+    assert legacy.injected_auxiliary_fields == frozenset(AUXILIARY_GROUPED_FIELDS)

@@ -31,10 +31,10 @@ def test_legacy_public_schema_keeps_custom_expanded_field():
     assert public_label_ids(schema, grouped=True)[schema.label2id["B-ORDER_ID"]] == 1
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_grouped_schema_adds_auxiliary_fields_for_version(version):
     public = InvoiceLabelSchema({"subtotal.total": "TOTAL"}, version)
-    auxiliary = AUXILIARY_AMOUNT_FIELDS if version == 1 else AUXILIARY_GROUPED_FIELDS
+    auxiliary = AUXILIARY_GROUPED_FIELDS if version == 2 else AUXILIARY_AMOUNT_FIELDS
 
     expanded = grouped_training_schema(public)
 
@@ -485,17 +485,24 @@ def test_unassigned_nested_annotation_is_reported_as_rejected(document_row):
 
 
 @pytest.mark.parametrize(
-    "field,head",
+    "version,field,head",
     [
         (
+            version,
             field,
             0 if field.endswith("_name") else 1 if field.endswith("_address") else 2,
         )
-        for field in AUXILIARY_GROUPED_FIELDS
+        for version, fields in (
+            (2, AUXILIARY_GROUPED_FIELDS),
+            (3, AUXILIARY_AMOUNT_FIELDS),
+        )
+        for field in fields
     ],
 )
-def test_grouped_auxiliary_fields_use_their_head_and_map_to_public_o(field, head):
-    schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
+def test_grouped_auxiliary_fields_use_their_head_and_map_to_public_o(
+    version, field, head
+):
+    schema = grouped_training_schema(InvoiceLabelSchema(FIELD_TO_ENTITY, version))
     layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
     entity = AUXILIARY_GROUPED_FIELDS[field]
     assert layout.head_for_field(field) == head

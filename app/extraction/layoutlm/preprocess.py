@@ -401,7 +401,7 @@ class InvoicePreprocessor(BoxGeometry):
         min_coverage: float = 0.5,
         independent_fields: bool = False,
         classifier_mode: ClassifierMode | None = None,
-        grouped_schema_version: int = 2,
+        grouped_schema_version: int = 3,
         injected_auxiliary_fields: frozenset[str] | None = None,
     ) -> None:
         """Configure field selection and word matching.

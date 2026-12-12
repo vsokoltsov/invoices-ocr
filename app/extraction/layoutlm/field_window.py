@@ -22,19 +22,26 @@ class FieldWindow:
         logits: torch.Tensor,
         targets: torch.Tensor,
         predictions: torch.Tensor | None = None,
+        probabilities: torch.Tensor | None = None,
     ) -> Iterator["FieldWindow"]:
         """Yield CPU sequences for independent heads or a single-head checkpoint.
 
         Args:
             predictions: Optional decoded global label IDs. None uses argmax.
-                Confidence is the softmax probability of the selected label.
+                Confidence is the probability of the selected label.
+            probabilities: Optional precomputed token posteriors (such as CRF
+                marginals). None uses token softmax over logits.
         """
-        probabilities = logits.detach().softmax(dim=-1)
+        probs = (
+            logits.detach().softmax(dim=-1)
+            if probabilities is None
+            else probabilities.detach().to(logits.device)
+        )
         if predictions is None:
-            confidence, predictions = probabilities.max(dim=-1)
+            confidence, predictions = probs.max(dim=-1)
         else:
             predictions = predictions.to(logits.device)
-            confidence = probabilities.gather(-1, predictions.unsqueeze(-1)).squeeze(-1)
+            confidence = probs.gather(-1, predictions.unsqueeze(-1)).squeeze(-1)
         targets, predictions, confidence = (
             targets.detach().cpu(),
             predictions.cpu(),

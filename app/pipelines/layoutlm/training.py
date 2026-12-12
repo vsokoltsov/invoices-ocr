@@ -94,9 +94,9 @@ class LayoutLMTraining:
         groups = defaultdict(list)
         for name, parameter in self.model.named_parameters():
             if parameter.requires_grad:
-                groups[name.startswith("classifier."), parameter.ndim >= 2].append(
-                    parameter
-                )
+                is_head = name.startswith(("classifier.", "party_adapter.", "crf."))
+                use_decay = parameter.ndim >= 2 and not name.startswith("crf.")
+                groups[is_head, use_decay].append(parameter)
         optimizer = torch.optim.AdamW(
             [
                 {
@@ -124,9 +124,7 @@ class LayoutLMTraining:
         )
         background_weight = self.background_weight
         if background_weight is None:
-            background_weight = (
-                0.45 if self.model.classifier_mode == ClassifierMode.GROUPED else 0.60
-            )
+            background_weight = 0.60
         weights = None
         if background_weight != 1.0:
             weights = torch.tensor(
@@ -142,18 +140,7 @@ class LayoutLMTraining:
             and self.background_weight is None
             and self.model.classifier_mode == ClassifierMode.GROUPED
         ):
-            address_entities = {
-                "CLIENT_ADDRESS",
-                "SELLER_ADDRESS",
-                "CUSTOMER_OTHER_ADDRESS",
-                "CUSTOMER_DELIVERY_ADDRESS",
-            }
-            if self.schema.grouped_schema_version == 1:
-                address_entities = {"CLIENT_ADDRESS", "SELLER_ADDRESS"}
-            head_weights = tuple(
-                0.60 if address_entities.intersection(group) else 0.45
-                for group in self.model.layout.groups
-            )
+            head_weights = tuple(0.60 for _ in self.model.layout.groups)
         if head_weights is not None:
             head_count = len(self.model.layout.groups)
             if len(head_weights) != head_count or any(

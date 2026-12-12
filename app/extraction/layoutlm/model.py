@@ -40,7 +40,7 @@ class LayoutLMFieldExtractor(nn.Module):
         classifier_mode: ClassifierMode | None = None,
         classifier_dropout: float | None = None,
         bbox_jitter: int = 0,
-        grouped_schema_version: int = 2,
+        grouped_schema_version: int = 3,
         use_party_adapter: bool | None = None,
         use_crf: bool | None = None,
     ) -> None:

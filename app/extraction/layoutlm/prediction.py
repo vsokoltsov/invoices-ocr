@@ -213,7 +213,7 @@ class InvoiceJSONBuilder:
     address_gap_ratio: float | None = None
     address_name_gap_ratio: float = 2.0
     grouped: bool = False
-    min_selection_confidence: float = 0.0
+    min_selection_confidence: float = 0.35
 
     _REMITTANCE_CUE = re.compile(
         r"\b(?:remit\s+to|send\s+payment|pay\s+to|lockbox)\b", re.IGNORECASE

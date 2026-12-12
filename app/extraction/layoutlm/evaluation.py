@@ -101,6 +101,9 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             if crf is not None
             else logits.argmax(dim=-1)
         )
+        probabilities = (
+            crf.marginals(logits, batch["word_ids"]) if crf is not None else None
+        )
         mapped_predictions = map_public_labels(
             predictions, self._label_lookup, self.ignore_index
         )
@@ -118,7 +121,9 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         collect_diag = self.collect_diagnostics or self.inspection_artifacts is not None
         mapped_targets_cpu = mapped_targets.cpu() if collect_diag else None
         mapped_predictions_cpu = mapped_predictions.cpu() if collect_diag else None
-        for window in FieldWindow.from_batch(logits, labels, predictions=predictions):
+        for window in FieldWindow.from_batch(
+            logits, labels, predictions=predictions, probabilities=probabilities
+        ):
             page = self._pages[int(batch["page_index"][window.batch_index])]
             valid = window.targets != self.ignore_index
             word_ids = batch_word_ids[window.batch_index][valid].tolist()

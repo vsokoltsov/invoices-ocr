@@ -305,7 +305,9 @@ def test_grouped_partial_cache_rejects_other_supervision_version():
 
 
 def test_grouped_v4_cache_reuses_matching_legacy_checkpoint(tmp_path):
-    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL", **AUXILIARY_AMOUNT_FIELDS})
+    schema = InvoiceLabelSchema(
+        {"subtotal.total": "TOTAL", **AUXILIARY_AMOUNT_FIELDS}, grouped_schema_version=1
+    )
     artifacts = LayoutLMArtifacts(tmp_path)
     LayoutLMCheckpoint(
         artifacts,
@@ -319,7 +321,9 @@ def test_grouped_v4_cache_reuses_matching_legacy_checkpoint(tmp_path):
     step = ModelPreparation(
         "layoutlm",
         LayoutLMPreprocessor(
-            restored_schema.field_to_entity, classifier_mode=ClassifierMode.GROUPED
+            restored_schema.field_to_entity,
+            classifier_mode=ClassifierMode.GROUPED,
+            grouped_schema_version=restored_schema.grouped_schema_version,
         ),
     )
     configuration = step.configuration
@@ -342,14 +346,70 @@ def test_grouped_v4_cache_reuses_matching_legacy_checkpoint(tmp_path):
     loaded = step.load(frame)
     assert loaded is not None
     assert loaded[0]["label2id"] == schema.label2id
+    expanded_schema = grouped_training_schema(
+        InvoiceLabelSchema({"subtotal.total": "TOTAL"}, grouped_schema_version=2)
+    )
     expanded = ModelPreparation(
         "layoutlm",
         LayoutLMPreprocessor(
-            grouped_training_schema(schema).field_to_entity,
+            expanded_schema.field_to_entity,
             classifier_mode=ClassifierMode.GROUPED,
+            grouped_schema_version=expanded_schema.grouped_schema_version,
         ),
     )
     assert expanded.configuration["version"] == 5
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize(
+    "metadata,collision", [(True, False), (False, False), (True, True), (False, True)]
+)
+def test_v3_rebuilds_older_grouped_cache_only_when_public_fields_match(
+    version, metadata, collision
+):
+    fields = {"subtotal.total": "TOTAL"}
+    if collision:
+        fields["other_fields.customer_id"] = "CUSTOMER_ID"
+    legacy = grouped_training_schema(InvoiceLabelSchema(fields, version))
+    current = grouped_training_schema(InvoiceLabelSchema(fields))
+    steps = [
+        ModelPreparation(
+            "layoutlm",
+            LayoutLMPreprocessor(
+                schema.field_to_entity,
+                classifier_mode=ClassifierMode.GROUPED,
+                grouped_schema_version=schema.grouped_schema_version,
+                injected_auxiliary_fields=schema.injected_auxiliary_fields,
+            ),
+        )
+        for schema in (legacy, current)
+    ]
+    old, new = steps
+    configuration = old.configuration
+    # Without metadata the legacy reader uses exact built-in auxiliary mappings.
+    if not metadata:
+        configuration.pop("injected_auxiliary_fields")
+
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc"],
+            "prepared_records": [
+                json.dumps({"configuration": configuration, "records": []})
+            ],
+        }
+    )
+    if version == 2 and collision and not metadata:
+        with pytest.raises(ValueError, match="settings differ"):
+            new.load(frame)
+    else:
+        assert new.load(frame) is None
+
+    configuration["min_coverage"] = 0.7
+    frame.at[0, "prepared_records"] = json.dumps(
+        {"configuration": configuration, "records": []}
+    )
+    with pytest.raises(ValueError, match="settings differ"):
+        new.load(frame)
 
 
 def test_prepared_cache_rebuilds_when_reading_order_contract_is_missing():

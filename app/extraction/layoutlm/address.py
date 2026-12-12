@@ -8,7 +8,7 @@ from statistics import median
 
 _STOP_CONTEXT_WORD = re.compile(
     r"^(?:bill|ship|sold|remit|mail|pay|send|phone|tel|telephone|fax|"
-    r"email|e-mail|www\.|http|invoice|purchase|order)\b",
+    r"email|e-mail|www\.|http|invoice|purchase|order|agency|advertiser|client|customer)\b",
     re.IGNORECASE,
 )
 
@@ -143,6 +143,30 @@ class AddressReconstructor:
                 "http",
             )
         ):
+            return True
+        group_words = [
+            word for member in group for word in member.get("source_words", [member])
+        ]
+        span_words = list(span.get("source_words", [span]))
+        group_lines = {
+            " ".join(
+                " ".join(str(word["text"]).split())
+                for word in line
+                if str(word.get("text", "")).strip()
+            ).lower()
+            for line in AddressReconstructor.group_lines(group_words)
+            if any(str(word.get("text", "")).strip() for word in line)
+        }
+        span_lines = [
+            " ".join(
+                " ".join(str(word["text"]).split())
+                for word in line
+                if str(word.get("text", "")).strip()
+            ).lower()
+            for line in AddressReconstructor.group_lines(span_words)
+            if any(str(word.get("text", "")).strip() for word in line)
+        ]
+        if span_lines and span_lines[0] in group_lines:
             return True
         if not re.match(r"^p\.?\s*o\.?\s*box\b", text):
             return False

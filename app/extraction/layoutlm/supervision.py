@@ -28,9 +28,9 @@ def grouped_training_schema(schema: InvoiceLabelSchema) -> InvoiceLabelSchema:
     fields = dict(schema.field_to_entity)
     injected = set(schema.injected_auxiliary_fields or ())
     auxiliary = (
-        AUXILIARY_AMOUNT_FIELDS
-        if schema.grouped_schema_version == 1
-        else AUXILIARY_GROUPED_FIELDS
+        AUXILIARY_GROUPED_FIELDS
+        if schema.grouped_schema_version == 2
+        else AUXILIARY_AMOUNT_FIELDS
     )
     for path, entity in auxiliary.items():
         if path not in fields and entity not in fields.values():
@@ -48,9 +48,9 @@ def public_schema(
     if not grouped:
         return schema
     auxiliary = (
-        AUXILIARY_AMOUNT_FIELDS
-        if schema.grouped_schema_version == 1
-        else AUXILIARY_GROUPED_FIELDS
+        AUXILIARY_GROUPED_FIELDS
+        if schema.grouped_schema_version == 2
+        else AUXILIARY_AMOUNT_FIELDS
     )
     injected = schema.injected_auxiliary_fields
     fields = (

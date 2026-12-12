@@ -74,7 +74,7 @@ class FieldHeadLayout:
                 "CUSTOMER_OTHER_ADDRESS",
                 "CUSTOMER_DELIVERY_ADDRESS",
             }
-            if schema.grouped_schema_version == 1:
+            if schema.grouped_schema_version != 2:
                 names = {"CLIENT_NAME", "SELLER_NAME"}
                 addresses = {"CLIENT_ADDRESS", "SELLER_ADDRESS"}
             groups = tuple(
@@ -114,7 +114,7 @@ class FieldHeadLayout:
             "CLIENT_ADDRESS",
             "SELLER_ADDRESS",
         }
-        if self.schema.grouped_schema_version >= 2:
+        if self.schema.grouped_schema_version == 2:
             party_entities.update(
                 {
                     "CUSTOMER_OTHER_NAME",
