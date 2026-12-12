@@ -1,9 +1,17 @@
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 
 import torch
 from torch import nn
 
 from app.extraction.layoutlm.crf import GroupedBIOCRF
+
+
+def autocast_context(device: torch.device) -> AbstractContextManager[None]:
+    """Return bf16 autocast on supported CUDA devices, or a no-op context."""
+    if device.type == "cuda" and torch.cuda.is_bf16_supported():
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    return nullcontext()
 
 
 @dataclass(frozen=True)
@@ -56,6 +64,8 @@ def token_loss(
     Raises:
         FloatingPointError: The computed loss is NaN or infinite.
     """
+    if logits.dtype != torch.float32:
+        logits = logits.float()
     if crf is not None:
         criteria = (
             list(criterion)

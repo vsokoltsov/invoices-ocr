@@ -57,6 +57,7 @@ class DataLoaders(ABC):
             "shuffle": training,
             "num_workers": self.num_workers,
             "pin_memory": self.device.type == "cuda",
+            "persistent_workers": self.num_workers > 0,
             "collate_fn": self.collate_fn,
         }
         if training and self.random_seed is not None:

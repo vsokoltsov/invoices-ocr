@@ -25,12 +25,16 @@ class TrainingHookDebugger:
         optimizer: torch.optim.Optimizer,
         artifacts: LayoutLMArtifacts,
         epoch: int,
+        log_every: int = 25,
     ) -> None:
         """Select tensors to monitor without attaching hooks yet."""
+        if log_every < 1:
+            raise ValueError("log_every must be positive")
         self.model = model
         self.optimizer = optimizer
         self.artifacts = artifacts
         self.epoch = epoch
+        self.log_every = log_every
         self.step = 0
         self.handles = []
         self.snapshots = {}
@@ -72,8 +76,12 @@ class TrainingHookDebugger:
             "shape": list(value.shape),
         }
 
+    def _should_record(self) -> bool:
+        """Return whether the current step is sampled for hook statistics."""
+        return self.step <= 1 or self.step % self.log_every == 0
+
     def record(self, event: str, **values: Any) -> None:
-        """Flush one event so training failures retain preceding records."""
+        """Append one event to the hook stream."""
         if self.stream is None:
             raise RuntimeError("Training debug hooks are not active")
         self.stream.write(
@@ -83,7 +91,6 @@ class TrainingHookDebugger:
             )
             + "\n"
         )
-        self.stream.flush()
 
     def forward_start(self, module: torch.nn.Module, args: tuple) -> None:
         """Number training forwards within the current epoch."""
@@ -93,18 +100,24 @@ class TrainingHookDebugger:
         self, name: str, module: torch.nn.Module, args: tuple, output: Any
     ) -> None:
         """Record tensor statistics without retaining the forward graph."""
+        if not self._should_record():
+            return
         value = output[0] if isinstance(output, tuple) else output
         if isinstance(value, torch.Tensor):
             self.record("activation", name=name, **self.statistics(value))
 
     def gradient(self, name: str, gradient: torch.Tensor) -> None:
         """Observe gradients before clipping without changing their values."""
+        if not self._should_record():
+            return
         self.record("gradient_before_clipping", name=name, **self.statistics(gradient))
 
     def before_step(
         self, optimizer: torch.optim.Optimizer, args: tuple, kwargs: dict
     ) -> None:
         """Check optimizer gradients after clipping and snapshot selected weights."""
+        if not self._should_record():
+            return
         self.record(
             "optimizer",
             learning_rates=[group["lr"] for group in optimizer.param_groups],
@@ -132,6 +145,8 @@ class TrainingHookDebugger:
         self, optimizer: torch.optim.Optimizer, args: tuple, kwargs: dict
     ) -> None:
         """Measure optimizer updates and release the weight snapshots."""
+        if not self.snapshots:
+            return
         for name, before in self.snapshots.items():
             self.record(
                 "weight_update",
@@ -139,6 +154,8 @@ class TrainingHookDebugger:
                 **self.statistics(self.parameters[name].detach() - before),
             )
         self.snapshots.clear()
+        if self.stream is not None:
+            self.stream.flush()
 
     def __enter__(self) -> Self:
         """Attach temporary hooks and append to the shared event stream."""

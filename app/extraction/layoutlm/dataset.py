@@ -1,3 +1,5 @@
+from collections import OrderedDict
+
 import torch
 from torch.utils.data import Dataset
 from tqdm.auto import tqdm
@@ -54,6 +56,8 @@ class InvoiceDataset(Dataset):
         self.max_length = max_length
         self.image_processor = image_processor
         self.converter = converter
+        self._pixel_cache: OrderedDict[int, torch.Tensor] = OrderedDict()
+        self._pixel_cache_size = 64
         first_page = pages[0] if pages else {}
         mode = ClassifierMode.from_page(first_page)
         field_order = first_page.get("field_order")
@@ -232,9 +236,7 @@ class InvoiceDataset(Dataset):
                 if end == len(pieces):
                     break
                 rewind = end
-                overlap = min(
-                    window_stride, capacity // 2, capacity - len(pieces[end])
-                )
+                overlap = min(window_stride, capacity // 2, capacity - len(pieces[end]))
                 while rewind > start + 1 and len(pieces[rewind - 1]) <= overlap:
                     rewind -= 1
                     overlap -= len(pieces[rewind])
@@ -291,10 +293,18 @@ class InvoiceDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         """Return one token window with its page image loaded on demand."""
         sample = self.samples[index]
-        page = self.pages[int(sample["page_index"])]
-        image = self.converter.load_page_image(page).convert("RGB")
-        pixel_values = self.image_processor(
-            images=image,
-            return_tensors="pt",
-        )["pixel_values"][0]
+        page_index = int(sample["page_index"])
+        pixel_values = self._pixel_cache.get(page_index)
+        if pixel_values is not None:
+            self._pixel_cache.move_to_end(page_index)
+        else:
+            page = self.pages[page_index]
+            image = self.converter.load_page_image(page).convert("RGB")
+            pixel_values = self.image_processor(
+                images=image,
+                return_tensors="pt",
+            )["pixel_values"][0]
+            self._pixel_cache[page_index] = pixel_values
+            if len(self._pixel_cache) > self._pixel_cache_size:
+                self._pixel_cache.popitem(last=False)
         return {**sample, "pixel_values": pixel_values}

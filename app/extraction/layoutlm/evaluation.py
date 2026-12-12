@@ -33,10 +33,15 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
     schema: InvoiceLabelSchema
     inspection_artifacts: LayoutLMArtifacts | None = None
     checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
+    collect_diagnostics: bool = False
     _words: list[dict] = field(default_factory=list, init=False, repr=False)
+    _diagnostic_words: list[dict] = field(default_factory=list, init=False, repr=False)
+    _diagnostic_errors: list[dict] = field(default_factory=list, init=False, repr=False)
+    _window_index: int = field(default=0, init=False, repr=False)
     _pages: list[dict] = field(default_factory=list, init=False, repr=False)
     _grouped: bool = field(default=False, init=False, repr=False)
     _label_lookup: torch.Tensor | None = field(default=None, init=False, repr=False)
+    _label_lookup_cpu: list[int] = field(default_factory=list, init=False, repr=False)
     _metric_schema: InvoiceLabelSchema | None = field(
         default=None, init=False, repr=False
     )
@@ -53,12 +58,16 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         public_schema, lookup = public_label_lookup(self.schema, grouped=self._grouped)
         self._metric_schema = public_schema
         self._label_lookup = lookup.to(self.device)
+        self._label_lookup_cpu = lookup.tolist()
         if self.metrics.id2label != public_schema.id2label:
             self.metrics = WindowMetrics(
                 public_schema.id2label, self.metrics.ignore_index
             )
         self.metrics.reset()
         self._words.clear()
+        self._diagnostic_words.clear()
+        self._diagnostic_errors.clear()
+        self._window_index = 0
 
     def update(
         self,
@@ -78,6 +87,7 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             )
             self._metric_schema = metric_schema
             self._label_lookup = lookup.to(labels.device)
+            self._label_lookup_cpu = lookup.tolist()
         metric_schema = self._metric_schema
         assert metric_schema is not None
         assert self._label_lookup is not None
@@ -103,12 +113,22 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         layout = FieldHeadLayout.from_schema(
             self.schema, ClassifierMode.from_page(self._pages[0] if self._pages else {})
         )
+        batch_word_ids = batch["word_ids"].cpu()
+        label_lookup_cpu = self._label_lookup_cpu
+        collect_diag = self.collect_diagnostics or self.inspection_artifacts is not None
+        mapped_targets_cpu = mapped_targets.cpu() if collect_diag else None
+        mapped_predictions_cpu = mapped_predictions.cpu() if collect_diag else None
         for window in FieldWindow.from_batch(logits, labels, predictions=predictions):
             page = self._pages[int(batch["page_index"][window.batch_index])]
             valid = window.targets != self.ignore_index
-            word_ids = batch["word_ids"][window.batch_index].cpu()[valid].tolist()
+            word_ids = batch_word_ids[window.batch_index][valid].tolist()
             guesses = window.predictions[valid].tolist()
             scores = window.confidence[valid].tolist()
+            report_columns = layout.report_columns(window.head_index)
+            predicted_names = [
+                metric_schema.id2label.get(label_lookup_cpu[guess], "O")
+                for guess in guesses
+            ]
             self._words.extend(
                 {
                     "document_id": page["document_id"],
@@ -116,14 +136,49 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
                     "word_index": word_id,
                     "text": page["words"][word_id],
                     "bbox": page["boxes"][word_id],
-                    "predicted_label": metric_schema.id2label.get(
-                        int(self._label_lookup[guess]), "O"
-                    ),
+                    "predicted_label": predicted_name,
                     "confidence": score,
-                    **layout.report_columns(window.head_index),
+                    **report_columns,
                 }
-                for word_id, guess, score in zip(word_ids, guesses, scores, strict=True)
+                for word_id, predicted_name, score in zip(
+                    word_ids, predicted_names, scores, strict=True
+                )
             )
+            if collect_diag and word_ids:
+                assert mapped_targets_cpu is not None
+                assert mapped_predictions_cpu is not None
+                target_labels = mapped_targets_cpu[window.batch_index]
+                predicted_labels = mapped_predictions_cpu[window.batch_index]
+                if window.head_index is not None:
+                    target_labels = target_labels[window.head_index]
+                    predicted_labels = predicted_labels[window.head_index]
+                actual = [
+                    metric_schema.id2label.get(value, "O")
+                    for value in target_labels[valid].tolist()
+                ]
+                predicted = [
+                    metric_schema.id2label.get(value, "O")
+                    for value in predicted_labels[valid].tolist()
+                ]
+                metadata = {
+                    "document_id": page["document_id"],
+                    "page": page["page"],
+                    "window_index": self._window_index + window.batch_index,
+                    **report_columns,
+                }
+                self._diagnostic_words.extend(
+                    {**metadata, **row}
+                    for row in EntityErrorInspector._word_rows(
+                        page, word_ids, actual, predicted, scores
+                    )
+                )
+                self._diagnostic_errors.extend(
+                    {**metadata, **row}
+                    for row in EntityErrorInspector._entity_errors(
+                        actual, predicted, word_ids, page
+                    )
+                )
+        self._window_index += len(labels)
 
     def compute(self, loader: DataLoader) -> ValidationMetricsResult:
         """Combine window metrics with document metrics from decoded words."""
@@ -143,6 +198,23 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             result, document_metrics=documents, checkpoint_metric=self.checkpoint_metric
         )
 
+    @property
+    def has_diagnostics(self) -> bool:
+        """Return whether diagnostic word and error rows were collected."""
+        return bool(self._diagnostic_words)
+
+    @property
+    def collected_diagnostics(
+        self,
+    ) -> tuple[WindowMetrics, list[dict], list[dict], list[dict]]:
+        """Return metrics, word rows, error rows, and pages from this pass."""
+        return (
+            self.metrics,
+            self._diagnostic_words,
+            self._diagnostic_errors,
+            self._pages,
+        )
+
     def evaluate(self, loader: DataLoader, epoch: int) -> ValidationMetricsResult:
         """Score windows and documents; optionally export detailed inspection.
 
@@ -151,8 +223,8 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             epoch: Saved checkpoint epoch used in inspection records.
 
         Returns:
-            Strict BIO scores and document scores. Detailed inspection remains
-            optional and uses a separate inference pass.
+            Strict BIO scores and document scores. Detailed inspection reuses
+            the single evaluation pass without running the model twice.
         """
         self._pages = cast(InvoiceDataset, loader.dataset).pages
         self._grouped = (
@@ -161,7 +233,12 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         )
         result = super().evaluate(loader, epoch)
         if self.inspection_artifacts is not None:
-            EntityErrorInspector(self.model, self.schema, self.device).run(
-                loader, self.inspection_artifacts, epoch=epoch
+            EntityErrorInspector(self.model, self.schema, self.device).save_collected(
+                self.metrics,
+                self._diagnostic_words,
+                self._diagnostic_errors,
+                self._pages,
+                self.inspection_artifacts,
+                epoch=epoch,
             )
         return result

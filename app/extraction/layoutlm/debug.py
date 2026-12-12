@@ -131,11 +131,14 @@ class LayoutLMModelDebugger:
         self.model.eval()
         try:
             for window_index in range(len(dataset)):
-                sample = dataset[window_index]
-                page = dataset.pages[int(sample["page_index"])]
-                targets = sample["labels"] if head is None else sample["labels"][head]
+                # Inspect cached token metadata before loading page images from disk.
+                raw_sample = dataset.samples[window_index]
+                page = dataset.pages[int(raw_sample["page_index"])]
+                targets = (
+                    raw_sample["labels"] if head is None else raw_sample["labels"][head]
+                )
                 selected = []
-                for position, word_id in enumerate(sample["word_ids"].tolist()):
+                for position, word_id in enumerate(raw_sample["word_ids"].tolist()):
                     if word_id < 0:
                         continue
                     text = page["words"][word_id]
@@ -150,6 +153,7 @@ class LayoutLMModelDebugger:
                         selected.append((position, word_id))
                 if not selected:
                     continue
+                sample = dataset[window_index]
                 inputs = adapter(
                     {key: value.unsqueeze(0) for key, value in sample.items()},
                     self.device,

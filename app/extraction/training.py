@@ -10,7 +10,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from app.extraction.batches import token_loss
+from app.extraction.batches import autocast_context, token_loss
 from app.extraction.protocols import (
     BatchAdapter,
     Checkpoint,
@@ -239,7 +239,8 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
                 continue
             inputs = self.batch_adapter(batch, self.device)
             self.optimizer.zero_grad(set_to_none=True)
-            logits = self.model(**inputs)
+            with autocast_context(self.device):
+                logits = self.model(**inputs)
             loss = token_loss(
                 logits,
                 labels,

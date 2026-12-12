@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import cast
 
 import pandas as pd
@@ -63,6 +64,7 @@ class DiagnosticsWriter(TrainingCallback):
     inspector: EntityErrorInspector
     artifacts: LayoutLMArtifacts
     loader: DataLoader
+    evaluator_provider: Callable[[], LayoutLMEvaluation | None] | None = None
 
     def on_epoch(self, epoch: int, validation: ValidationResult, history: pd.DataFrame):
         """Save reports for the completed epoch.
@@ -72,6 +74,24 @@ class DiagnosticsWriter(TrainingCallback):
             validation: Completed evaluation; unused by this callback.
             history: Saved training history; unused by this callback.
         """
+        evaluator = (
+            self.evaluator_provider() if self.evaluator_provider is not None else None
+        )
+        if (
+            isinstance(self.inspector, EntityErrorInspector)
+            and evaluator is not None
+            and evaluator.has_diagnostics
+        ):
+            metrics, words, errors, pages = evaluator.collected_diagnostics
+            self.inspector.save_collected(
+                metrics,
+                words,
+                errors,
+                pages,
+                self.artifacts.diagnostics(),
+                epoch=epoch,
+            )
+            return
         self.inspector.run(
             self.loader, artifacts=self.artifacts.diagnostics(), epoch=epoch
         )
@@ -127,6 +147,9 @@ class OCRInvoiceTraining(
     inspector: EntityErrorInspector | None = None
     debugger: LayoutLMModelDebugger | None = None
     checkpoint_metric: CheckpointMetric = CheckpointMetric.DOCUMENT_HYBRID
+    _last_evaluator: LayoutLMEvaluation | None = field(
+        default=None, init=False, repr=False
+    )
 
     batch_adapter = TensorBatchAdapter(
         ("input_ids", "attention_mask", "bbox", "pixel_values")
@@ -171,14 +194,20 @@ class OCRInvoiceTraining(
         Returns:
             Evaluator sharing this model, schema, and unweighted token loss.
         """
-        return LayoutLMEvaluation(
+        evaluator = LayoutLMEvaluation(
             model=self.model,
             metrics=WindowMetrics(self.schema.id2label, self.metrics.ignore_index),
             schema=self.schema,
             device=self.device,
             criterion=nn.CrossEntropyLoss(ignore_index=self.metrics.ignore_index),
             checkpoint_metric=self.checkpoint_metric,
+            collect_diagnostics=(
+                self.inspector is not None
+                and self.artifacts.diagnostics_dir is not None
+            ),
         )
+        self._last_evaluator = evaluator
+        return evaluator
 
     def train_one_epoch(self, epoch: int) -> EpochMetricsResult:
         """Run the shared optimizer loop with optional temporary PyTorch hooks."""
@@ -216,6 +245,11 @@ class OCRInvoiceTraining(
         if self.inspector is not None and self.artifacts.diagnostics_dir is not None:
             return (
                 *callbacks,
-                DiagnosticsWriter(self.inspector, self.artifacts, self.val_loader),
+                DiagnosticsWriter(
+                    self.inspector,
+                    self.artifacts,
+                    self.val_loader,
+                    evaluator_provider=lambda: self._last_evaluator,
+                ),
             )
         return callbacks

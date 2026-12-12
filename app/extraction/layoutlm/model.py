@@ -135,6 +135,24 @@ class LayoutLMFieldExtractor(nn.Module):
             if self.use_party_adapter
             else None
         )
+        self._head_splits: tuple[int, ...] = ()
+        self._head_slices: tuple[tuple[int, int], ...] = ()
+        if self.independent_fields:
+            offset = 0
+            splits: list[int] = []
+            slices: list[tuple[int, int]] = []
+            for head in range(self.layout.num_heads):
+                ids = self.layout.label_ids_for_head(head)
+                self.register_buffer(
+                    f"_head_label_ids_{head}",
+                    torch.tensor(ids, dtype=torch.long),
+                    persistent=False,
+                )
+                splits.append(len(ids))
+                slices.append((offset, offset + len(ids)))
+                offset += len(ids)
+            self._head_splits = tuple(splits)
+            self._head_slices = tuple(slices)
         self.crf = (
             GroupedBIOCRF(
                 [
@@ -173,35 +191,22 @@ class LayoutLMFieldExtractor(nn.Module):
         scores = self.classifier(self.dropout(text_hidden))
         if not self.independent_fields:
             return scores
-        label_ids = [
-            self.layout.label_ids_for_head(head)
-            for head in range(self.layout.num_heads)
-        ]
-        local_scores = scores.split([len(ids) for ids in label_ids], dim=-1)
+        local_scores = scores.split(self._head_splits, dim=-1)
         party_hidden = (
             self.dropout(self.party_adapter(text_hidden))
             if self.party_adapter is not None
             else None
         )
         heads = []
-        for head_index, (local, ids) in enumerate(
-            zip(local_scores, label_ids, strict=True)
-        ):
+        for head_index, local in enumerate(local_scores):
             if party_hidden is not None and head_index in self.party_head_indices:
+                start, end = self._head_slices[head_index]
                 local = nn.functional.linear(
                     party_hidden,
-                    self.classifier.weight[
-                        sum(map(len, label_ids[:head_index])) : sum(
-                            map(len, label_ids[: head_index + 1])
-                        )
-                    ],
-                    self.classifier.bias[
-                        sum(map(len, label_ids[:head_index])) : sum(
-                            map(len, label_ids[: head_index + 1])
-                        )
-                    ],
+                    self.classifier.weight[start:end],
+                    self.classifier.bias[start:end],
                 )
-            indices = torch.tensor(ids, device=scores.device).expand_as(local)
+            indices = self.get_buffer(f"_head_label_ids_{head_index}").expand_as(local)
             logits = local.new_full(
                 (*local.shape[:-1], self.num_labels), torch.finfo(local.dtype).min
             )

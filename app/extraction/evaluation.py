@@ -7,7 +7,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from app.extraction.batches import token_loss
+from app.extraction.batches import autocast_context, token_loss
 from app.extraction.protocols import BatchAdapter, LossResult
 
 ResultT = TypeVar("ResultT", bound=LossResult)
@@ -103,7 +103,10 @@ class TokenClassificationEvaluation(ABC, Generic[ResultT]):
                 continue
             supervised_tokens += count
             inputs = self.batch_adapter(batch, self.device)
-            logits = self.model(**inputs)
+            with autocast_context(self.device):
+                logits = self.model(**inputs)
+            if logits.dtype != torch.float32:
+                logits = logits.float()
             loss = token_loss(
                 logits,
                 labels,

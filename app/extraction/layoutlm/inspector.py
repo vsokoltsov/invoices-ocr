@@ -11,7 +11,7 @@ import torch
 from seqeval.scheme import IOB2, Entities
 from torch.utils.data import DataLoader
 
-from app.extraction.batches import TensorBatchAdapter, token_loss
+from app.extraction.batches import TensorBatchAdapter, autocast_context, token_loss
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
@@ -95,7 +95,8 @@ class EntityErrorInspector:
             f"I-{label[2:]}",
         }
 
-    def _word_rows(self, page, word_ids, actual, predicted, confidence) -> list[dict]:
+    @classmethod
+    def _word_rows(cls, page, word_ids, actual, predicted, confidence) -> list[dict]:
         """Keep one row per supervised OCR word with raw prediction labels."""
         rows = []
         previous = "O"
@@ -111,16 +112,17 @@ class EntityErrorInspector:
                     "predicted_label": guess,
                     "confidence": probability,
                     "correct": gold == guess,
-                    "invalid_bio": self._invalid_transition(guess, previous),
+                    "invalid_bio": cls._invalid_transition(guess, previous),
                 }
             )
             previous = guess
         return rows
 
-    def _entity_errors(self, actual, predicted, word_ids, page) -> list[dict]:
+    @classmethod
+    def _entity_errors(cls, actual, predicted, word_ids, page) -> list[dict]:
         """Separate strict span errors into boundary, field, and missing/extra cases."""
-        gold = self._entities(actual, word_ids, page)
-        guessed = self._entities(predicted, word_ids, page)
+        gold = cls._entities(actual, word_ids, page)
+        guessed = cls._entities(predicted, word_ids, page)
         errors = []
         for status, source, reference in (
             ("false_positive", guessed, gold),
@@ -182,7 +184,10 @@ class EntityErrorInspector:
             if not (labels != metrics.ignore_index).any():
                 window_index += len(labels)
                 continue
-            logits = self.model(**self.batch_adapter(batch, self.device))
+            with autocast_context(self.device):
+                logits = self.model(**self.batch_adapter(batch, self.device))
+            if logits.dtype != torch.float32:
+                logits = logits.float()
             loss = token_loss(
                 logits,
                 labels,
@@ -199,15 +204,18 @@ class EntityErrorInspector:
             mapped_guesses = map_public_labels(guesses, lookup, metrics.ignore_index)
             mapped_labels = map_public_labels(labels, lookup, metrics.ignore_index)
             metrics.update(logits, mapped_labels, loss, predictions=mapped_guesses)
+            mapped_labels_cpu = mapped_labels.cpu()
+            mapped_guesses_cpu = mapped_guesses.cpu()
+            batch_word_ids = batch["word_ids"].cpu()
             for window in FieldWindow.from_batch(logits, labels, predictions=guesses):
                 index = window.batch_index
                 valid = window.targets != metrics.ignore_index
                 if not valid.any():
                     continue
                 page = dataset.pages[int(batch["page_index"][index])]
-                word_ids = batch["word_ids"][index][valid].tolist()
-                target_labels = mapped_labels[index]
-                predicted_labels = mapped_guesses[index]
+                word_ids = batch_word_ids[index][valid].tolist()
+                target_labels = mapped_labels_cpu[index]
+                predicted_labels = mapped_guesses_cpu[index]
                 if window.head_index is not None:
                     target_labels = target_labels[window.head_index]
                     predicted_labels = predicted_labels[window.head_index]
@@ -266,6 +274,22 @@ class EntityErrorInspector:
                 metrics, words, errors = self._collect(loader)
         finally:
             self.model.train(was_training)
+        dataset = cast(InvoiceDataset, loader.dataset)
+        return self.save_collected(
+            metrics, words, errors, dataset.pages, artifacts, epoch=epoch
+        )
+
+    def save_collected(
+        self,
+        metrics: WindowMetrics,
+        words: list[dict],
+        errors: list[dict],
+        pages: list[dict],
+        artifacts: LayoutLMArtifacts,
+        *,
+        epoch: int,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Save diagnostics from already-collected metrics, words, and errors."""
         result = metrics.compute()
         report = pd.DataFrame(result.entity_report).T.assign(epoch=epoch)
         error_frame = (
@@ -278,9 +302,8 @@ class EntityErrorInspector:
             .assign(epoch=epoch)
         )
         word_frame = pd.DataFrame(words).assign(epoch=epoch)
-        dataset = cast(InvoiceDataset, loader.dataset)
         grouped = (
-            ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {})
+            ClassifierMode.from_page(pages[0] if pages else {})
             == ClassifierMode.GROUPED
         )
         metrics_schema, _ = public_label_lookup(self.label_schema, grouped=grouped)
@@ -289,7 +312,7 @@ class EntityErrorInspector:
         )
         document_metrics = DocumentJSONInspector(metrics_schema, decoder=decoder).save(
             word_frame,
-            dataset.pages,
+            pages,
             artifacts,
             epoch=epoch,
         )
@@ -334,7 +357,7 @@ class EntityErrorInspector:
         reports.csv("metrics.csv", pd.DataFrame([summary]))
         if self.converter is not None:
             images = ErrorPageRenderer(self.converter, self.max_visualizations).save(
-                cast(InvoiceDataset, loader.dataset).pages,
+                pages,
                 word_frame,
                 error_frame,
                 reports.visualizations,
