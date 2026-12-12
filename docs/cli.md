@@ -351,7 +351,7 @@ uv run python -m commands.cli train layoutlm \
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
 | `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
 | `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
-| `--background-weight` | Override the `O` loss weight for every head. Grouped runs default to `(0.45, 0.60, 0.45)` for name, address, and core/monetary heads. |
+| `--background-weight` | Override the `O` loss weight for every head. Defaults to `0.60` (`(0.60, 0.60, 0.60)` across grouped heads). |
 | `--checkpoint-metric` | Checkpoint score: `entity_f1` or `document_hybrid` (default: `document_hybrid`). The hybrid score uses entity F1, candidate recall, and normalized document accuracy. |
 | `--use-crf` / `--no-use-crf` | Enable or disable the grouped BIO CRF loss and decoder. New grouped runs enable it by default. Continued runs use the saved mode unless an explicit flag overrides it. |
 | `--window-stride` | Maximum token pieces shared by adjacent windows (default: `128`). |
@@ -363,6 +363,12 @@ uv run python -m commands.cli train layoutlm \
 The hybrid checkpoint score is `0.65 * entity_f1 + 0.20 * candidate_recall +
 0.15 * normalized_document_accuracy`. It uses entity F1 when document metrics
 are unavailable. Early stopping uses the selected score.
+
+New grouped runs and grouped preprocessing use label schema v3. This schema
+adds only `other_fields.amount_total_net` and `other_fields.amount_due` as
+auxiliary labels. When the input Parquet has an older grouped schema with
+matching public fields and preprocessing settings, training preparation rebuilds
+the labels from the stored annotations.
 
 ### Continue LayoutLM training
 
@@ -383,7 +389,9 @@ uv run --env-file .env python -m commands.cli pipeline layoutlm \
   --random-seed 42
 ```
 
-The saved classifier, field order, and backbone weights are restored. The saved
+The saved classifier, label schema, field order, and backbone weights are restored.
+Training preparation reuses cached labels when the prepared settings match the
+restored schema, including an older grouped schema. The saved
 processor is used when it is next to the checkpoint; otherwise the saved
 backbone name supplies the processor. The configured window length must match
 the checkpoint. The optimizer and schedule are new because `best.pt` contains
@@ -528,7 +536,9 @@ the same page word use the highest confidence. An orphan I-tag starts a span.
 An I-tag can continue across adjacent windows on the same page. A B-tag always
 starts another span, including at a window boundary. Spans never cross pages.
 Scalar fields use the candidate with the highest mean word confidence at or above
-`min_selection_confidence` (default `0.0` in `prediction_contract` v4). For
+`min_selection_confidence` (default `0.35` in `prediction_contract` v5). When CRF
+decoding is active, word confidence is the exact CRF token marginal posterior;
+otherwise it is the token softmax probability. For
 party names and addresses on different pages, selection removes a shorter span
 when its tokens are a strict ordered subsequence of a fuller span and the fuller
 span's confidence is at least the shorter span's confidence minus `0.15`.
