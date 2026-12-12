@@ -168,6 +168,9 @@ uv run --env-file .env python -m commands.cli datasets upload docile-images \
 
 uv run --env-file .env python -m commands.cli datasets download clearml \
   --dataset-id "$IMAGES_ID" --destination-path ./data/docile-bundle
+
+uv run --env-file .env python -m commands.cli datasets download clearml \
+  --dataset-id "$RAW_ID" --destination-path ./data/raw/docile-clearml
 ```
 
 | Command or option | Meaning |
@@ -187,6 +190,8 @@ Uploads print finalized IDs. Set `RAW_ID`, `PREPROCESSED_ID`, and `IMAGES_ID`
 to the corresponding IDs. Downloads print the destination directory; SDK progress
 logs can also appear. Upload commands store existing files without running
 preprocessing. Preprocessing continues to read and write local Parquet files.
+The download command gets the finalized dataset by ID and uses ClearML's writable
+local-copy method. See [ClearML dataset access](https://clear.ml/docs/latest/docs/clearml_data/clearml_data_sdk/#accessing-datasets).
 
 A child download includes inherited files: `raw.parquet`, `pdfs/`, optionally
 `preprocessed.parquet`, and `images/`. Uploaded Parquet copies store relative PDF
@@ -282,9 +287,9 @@ its own file path. The default trains invoice fields.
 ## Train LayoutLMv3
 
 The command runs `LayoutLMTrainingPipeline(params).run()` from
-`app/pipelines/layoutlm/pipeline.py`. It splits documents randomly into 80/10/10
-partitions, prepares page labels, builds image/text windows, trains, restores the
-best validation-entity-F1 checkpoint, and evaluates the held-out test split.
+`app/pipelines/layoutlm/pipeline.py`. It splits documents, prepares page labels,
+builds image/text windows, trains, restores the checkpoint selected by the
+configured validation score, and evaluates the held-out test split.
 Evaluation reloads the checkpoint from disk. After evaluation succeeds, the
 publication step uploads the model and run artifacts to ClearML and the pipeline
 returns the ClearML model ID. Configure ClearML credentials before running it.
@@ -292,8 +297,8 @@ It saves `history.csv`, `test_metrics.json`, `config.json`, `split_manifest.csv`
 per-split rejection CSVs, and tokenizer/image-processor settings under
 `--output-dir`. The checkpoint and image cache use their own configured paths.
 
-The random document split does not enforce template separation or preserve
-DocILE's official split assignments. Use the same saved document membership
+The default uses the official DocILE partitions when they are available and
+groups validation documents by vendor. Use the same saved document membership
 when comparing experiments. To list options:
 
 ```sh
@@ -330,9 +335,9 @@ uv run python -m commands.cli train layoutlm \
 | `--model-name` | Initial Hugging Face LayoutLMv3 checkpoint. |
 | `--output-dir` | Directory for history and reports. |
 | `--diagnostic-dir` | Optional per-epoch validation diagnostics. Empty disables inspection (default). |
-| `--checkpoint-path` | Best-validation-F1 checkpoint file; independent of `--output-dir`. |
+| `--checkpoint-path` | Best-validation checkpoint file; independent of `--output-dir`. |
 | `--initial-checkpoint` | Existing LayoutLM `best.pt` weights. Empty starts from the pretrained backbone. The optimizer and learning-rate schedule start fresh. |
-| `--early-stopping-patience` | Stop after this many epochs without a higher validation entity F1. Zero disables early stopping. Tied scores count as no improvement. |
+| `--early-stopping-patience` | Stop after this many epochs without a higher validation selection score. Zero disables early stopping. Tied scores count as no improvement. |
 | `--images-path` | Directory for cached PDF page images. |
 | `--num-epoch` | Maximum epochs for this run. With `--initial-checkpoint`, these are additional epochs. |
 | `--batch-size` | Token windows per training or evaluation batch. |
@@ -346,12 +351,18 @@ uv run python -m commands.cli train layoutlm \
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
 | `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
 | `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
-| `--background-weight` | Cross-entropy loss weight for the `O` background label (default: `0.6`). |
+| `--background-weight` | Override the `O` loss weight for every head. Grouped runs default to `(0.45, 0.60, 0.45)` for name, address, and core/monetary heads. |
+| `--checkpoint-metric` | Checkpoint score: `entity_f1` or `document_hybrid` (default: `document_hybrid`). The hybrid score uses entity F1, candidate recall, and normalized document accuracy. |
+| `--use-crf` / `--no-use-crf` | Enable or disable the grouped BIO CRF loss and decoder. New grouped runs enable it by default. Continued runs use the saved mode unless an explicit flag overrides it. |
 | `--window-stride` | Maximum token pieces shared by adjacent windows (default: `128`). |
 | `--use-official-split` / `--no-use-official-split` | Use official DocILE partitions and vendor-grouped validation when available (default: enabled). |
 | `--classifier-dropout` | Dropout probability before the classifier head (default: `0.2`). |
 | `--bbox-jitter` | Training-only uniform `0..1000` box jitter in grid units; `0` disables jitter (default: `8`). |
 | `--lr-scheduler` | Learning-rate decay schedule after warmup: `cosine` (default) or `linear`. |
+
+The hybrid checkpoint score is `0.65 * entity_f1 + 0.20 * candidate_recall +
+0.15 * normalized_document_accuracy`. It uses entity F1 when document metrics
+are unavailable. Early stopping uses the selected score.
 
 ### Continue LayoutLM training
 
@@ -516,7 +527,21 @@ from all evaluated pages and windows of each document. Repeated predictions for
 the same page word use the highest confidence. An orphan I-tag starts a span.
 An I-tag can continue across adjacent windows on the same page. A B-tag always
 starts another span, including at a window boundary. Spans never cross pages.
-Scalar fields use the candidate with the highest mean word confidence at or above `min_selection_confidence` (`0.45` in `prediction_contract` v3). `subtotal.total` uses `TotalSelector` value clustering and nearby cue scoring. `invoice.seller_address` deprioritizes remittance/lockbox `P.O. Box` candidates when a physical street address exists, and `invoice.invoice_date` deprioritizes date-range strings when a single date exists. Address fragments group by page and field using `address_gap_ratios`. All candidates remain in the JSON file so you can inspect that decision. Gold labels never select predicted values.
+Scalar fields use the candidate with the highest mean word confidence at or above
+`min_selection_confidence` (default `0.0` in `prediction_contract` v4). For
+party names and addresses on different pages, selection removes a shorter span
+when its tokens are a strict ordered subsequence of a fuller span and the fuller
+span's confidence is at least the shorter span's confidence minus `0.15`.
+`subtotal.total` uses `TotalSelector` value clustering and nearby cue scoring.
+`invoice.seller_address` deprioritizes remittance/lockbox `P.O. Box` candidates
+when a physical street address exists, and `invoice.invoice_date` deprioritizes
+date-range strings when a single date exists. Address fragments group by page and
+field using `address_gap_ratios`. All candidates remain in the JSON file so you
+can inspect that decision. Gold labels never select predicted values.
+
+The prediction contract records the decoder as `grouped_bio_crf` or
+`token_argmax`. It records `null` when the decoder is unknown, such as a manual
+inspection without model metadata.
 
 `reference_json` is the source document's `json_data`, including annotations and
 unmodeled fields. `reference_values` contains the configured fields' canonical
@@ -687,14 +712,6 @@ uv run python -m commands.cli debug bert \
 | `--checkpoint-dir` | Saved model, tokenizer, label schema, and evaluation inputs. |
 | `--output-dir` | Report directory; must be outside the checkpoint directory. |
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
-| `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
-| `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
-| `--background-weight` | Cross-entropy loss weight for the `O` background label (default: `0.6`). |
-| `--window-stride` | Maximum token pieces shared by adjacent windows (default: `128`). |
-| `--use-official-split` / `--no-use-official-split` | Use official DocILE partitions and vendor-grouped validation when available (default: enabled). |
-| `--classifier-dropout` | Dropout probability before the classifier head (default: `0.2`). |
-| `--bbox-jitter` | Training-only uniform `0..1000` box jitter in grid units; `0` disables jitter (default: `8`). |
-| `--lr-scheduler` | Learning-rate decay schedule after warmup: `cosine` (default) or `linear`. |
 | `--split` | `validation` (default) or `test`. |
 | `--dataset-path` | Original prepared DocILE dataset, needed to rebuild test inputs if the checkpoint has no saved test records; otherwise leave empty. |
 | `--random-seed` | Original training split seed when rebuilding test inputs. |

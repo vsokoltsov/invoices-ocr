@@ -44,6 +44,9 @@ and training details.
 See the [metrics guide](docs/metrics.md) for score definitions and illustrated
 examples of how to interpret model results.
 
+See [definitions of done](docs/definitions_of_done.md) for the acceptance
+thresholds and stopping criteria across BERT, LayoutLMv3, and mT5.
+
 See [preprocessing](docs/preprocessing.md) for the shared and model-specific
 PipeFunc steps and the download-to-training workflow.
 

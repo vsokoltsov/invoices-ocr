@@ -764,9 +764,3 @@ Full report and diagnostic plots: [layoutlmv3-base_2026-12-07.md](../reports/lay
 | Spatial occurrence F1 / Fuzzy occurrence F1 | 78.59% / 69.72% | **79.12% / 70.52%** | **+0.53 / +0.80 pp** |
 | Layer-2 selection errors / `extra` span FPs | 84 / 640 | **59 / 493** | **-25 / -147** |
 | Complete-document Normalized JSON accuracy | **18.37%** (val ep 6: 23.08%) | 17.75% (val ep 5: **24.70%**, ep 8: 19.64%) | -0.62 pp |
-
-#### Remaining issues and next steps
-
-1. **Missing fields (`92 -> 135`) and distractor hallucinations**: `background_weight=0.60` plus `min_selection_confidence=0.45` increased missing `client_name` (`17 -> 36`) and `subtotal.total` (`11 -> 26`), while `unexpected` predictions remained high-confidence (`median 0.87–0.99`), with `14 / 29` (`48.3%`) unexpected `invoice_number` values matching unsupervised `other_fields.order_id`. Next: add auxiliary supervision for `order_id`, `customer_id`, `amount_paid`, and `customer_other_name/address`, use per-head `O` weights, and remove the raw `0.45` confidence floor on totals.
-2. **Checkpoint metric mismatch**: Validation normalized document accuracy peaked at **epoch 5 (`24.70%`)** before falling to `19.64%` at epoch 8 while span-level `validation_entity_f1` kept rising. Next: include document/occurrence quality in checkpoint selection.
-3. **`235` `CLIENT` <-> `SELLER` swaps and truncated multi-page spans**: Add completeness-aware cross-page candidate clustering and document-level party-role anchor/consistency scoring.
