@@ -1,6 +1,7 @@
 """Compare decoded document values with their source DocILE values."""
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass
 
 import pandas as pd
@@ -14,7 +15,7 @@ from app.extraction.layoutlm.occurrence import (
 )
 from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanDecoder
 from app.extraction.layoutlm.reports import EpochReports
-from app.extraction.layoutlm.supervision import public_schema
+from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS, public_schema
 from app.extraction.layoutlm.total import TotalSelector
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -33,6 +34,8 @@ class DocumentJSONInspector:
         min_selection_confidence: Minimum candidate confidence required for
             document field selection. Zero disables confidence filtering.
         decoder: Prediction decoder used by the model, or None when unknown.
+        o_bias: Per-head O emission bias subtracted during grouped CRF decoding,
+            or None when unset.
     """
 
     schema: InvoiceLabelSchema
@@ -41,6 +44,7 @@ class DocumentJSONInspector:
     address_name_gap_ratio: float = 2.0
     min_selection_confidence: float = 0.35
     decoder: str | None = None
+    o_bias: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         """Validate the configured selection confidence threshold."""
@@ -62,6 +66,33 @@ class DocumentJSONInspector:
             )
             result.setdefault(group, {})[key] = value
         return result
+
+    @staticmethod
+    def _auxiliary_spans(words: pd.DataFrame) -> dict[tuple, list[dict]]:
+        """Index high-confidence monetary word predictions by document and page."""
+        spans = defaultdict(list)
+        for entity in AUXILIARY_AMOUNT_FIELDS.values():
+            column = entity.lower()
+            if column not in words:
+                continue
+            keys = ["document_id", "page", "word_index"]
+            selected = (
+                words.loc[words[column].ge(0.5), [*keys, "bbox", column]]
+                .sort_values(column, ascending=False, kind="stable")
+                .drop_duplicates(keys)
+                .sort_values(keys)
+            )
+            for word in selected.to_dict("records"):
+                box = word["bbox"]
+                spans[word["document_id"], word["page"]].append(
+                    {
+                        "entity": entity,
+                        "confidence": word[column],
+                        "page": word["page"],
+                        "bbox": json.loads(box) if isinstance(box, str) else list(box),
+                    }
+                )
+        return spans
 
     def inspect(
         self,
@@ -121,6 +152,12 @@ class DocumentJSONInspector:
             for span in LayoutLMSpanDecoder(self.schema).decode(words)
             if span["label"] in output_schema.field_to_entity
         ]
+        auxiliary = self._auxiliary_spans(words)
+        for span in candidates:
+            if span["label"] == "subtotal.total":
+                span["auxiliary_spans"] = auxiliary.get(
+                    (span["document_id"], span["page"]), []
+                )
         documents, comparisons, occurrence_results = [], [], []
         for document_id, source in references.items():
             context_words = [
@@ -240,45 +277,37 @@ class DocumentJSONInspector:
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 5,
+                "version": 6,
                 "decoder": self.decoder,
+                "o_bias": self.o_bias,
                 "reading_order": "xy-cut-v2",
                 "min_selection_confidence": self.min_selection_confidence,
                 "selection": (
-                    "Require candidate confidence at least min_selection_confidence; "
-                    "highest mean word confidence wins with reading order breaking "
-                    "ties; aligned role names add 0.05; seller remittance/P.O. Box-only "
-                    "candidates lose 0.10 when a street candidate exists; date ranges "
-                    "lose 0.20 when a single-date candidate exists; remove a shorter "
-                    "party span when its tokens are a strict ordered subsequence of "
-                    "a fuller span on a different page and the fuller confidence is "
+                    "Apply min_selection_confidence. Join adjacent party-name lines "
+                    "when the role and left edges agree and the gap is clear. "
+                    "Prefer clean text among near-tied, similar party spans. "
+                    "Remove a shorter party span when its tokens are a strict ordered subsequence "
+                    "of a fuller span on a different page and the fuller confidence is "
                     "at least the shorter confidence minus 0.15."
                 ),
                 "seller_address_selection": (
-                    "When multiple invoice.seller_address candidates exist and at "
-                    "least one has a street line without remittance cues, subtract "
-                    "0.10 from candidates whose text or immediate upper OCR context "
-                    "contains remit to, send payment, pay to, or lockbox, or whose "
-                    "text is P.O. Box-only without a street line."
+                    "Prefer blocks aligned with the seller name or in the upper letterhead "
+                    "zone over detached blocks in the bottom third of the page."
                 ),
                 "invoice_date_selection": (
-                    "When multiple invoice.invoice_date candidates exist and at least "
-                    "one is a single date, subtract 0.20 from candidates matching a "
-                    "date range or a trailing hyphen."
+                    "Prefer a single date over a numeric date range."
                 ),
                 "total_selection": (
-                    "Join nearby currency and amount spans on the same line. Skip "
-                    "candidates without digits. Group equal amounts and attach truncated "
-                    "amounts by prefix. Reject clusters whose maximum candidate "
-                    "confidence is below min_selection_confidence. Score Gross and "
-                    "Grand Total cues as positive, and Net, Subtotal, Remittance, "
-                    "Balance Due, and Aged cues as negative. Treat plain Amount as "
-                    "neutral. Keep candidates with confidence at least "
-                    "max(0.55, best amount confidence minus 0.20), or candidates that "
-                    "repeat across pages. Rank clusters by mean confidence, repeat "
-                    "support, nearby OCR total wording, page, and lower-page position. "
-                    "Keep the selected OCR surface form and prefer complete amounts "
-                    "within its cluster."
+                    "Group equal amounts and apply min_selection_confidence. Penalize "
+                    "candidates on a row with high AMOUNT_NET probability. Rank clusters "
+                    "using repeated occurrences, confidence, and page position. "
+                    "Prefer complete amounts and three-letter currency codes."
+                ),
+                "auxiliary_spans": (
+                    "Monetary head OCR words with AMOUNT_NET or AMOUNT_DUE probability "
+                    "at least 0.5. Probability is the sum of B and I marginals. "
+                    "Candidate entities and their auxiliary words use OCR coordinates "
+                    "from 0 to 1000."
                 ),
                 "join_address_fragments": self.join_address_fragments,
                 "classifier": classifier.classifier_id,
@@ -286,7 +315,7 @@ class DocumentJSONInspector:
                 "address_gap_ratios": AddressReconstructor(
                     self.address_gap_ratio
                 ).gap_ratios,
-                "address_grouping": "same document, page, and address field; aligned gaps in median OCR word heights; maximum block height 12 word heights; stop at intervening OCR lines and fresh headers",
+                "address_grouping": "same document, page, and address field; aligned gaps in median OCR word heights; maximum block height 12 word heights; stop at intervening OCR lines and duplicate first lines",
                 "address_name_gap_ratio": name_gap,
                 "address_name_association": "disabled; membership predicted by separate classifier heads"
                 if multi_head

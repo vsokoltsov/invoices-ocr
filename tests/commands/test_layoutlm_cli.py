@@ -89,6 +89,12 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             "--lr-scheduler",
             "linear",
             "--no-use-crf",
+            "--o-bias",
+            "0.2",
+            "-0.1",
+            "0.4",
+            "--min-selection-confidence",
+            "0.45",
             "--window-stride",
             "24",
             "--no-use-official-split",
@@ -122,6 +128,8 @@ def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch)
             bbox_jitter=4,
             lr_scheduler=LayoutLMScheduler.LINEAR,
             use_crf=False,
+            o_bias=(0.2, -0.1, 0.4),
+            min_selection_confidence=0.45,
             window_stride=24,
             use_official_split=False,
             explicit_use_crf=True,
@@ -188,6 +196,9 @@ def test_layoutlm_help_does_not_run_pipeline(settings, monkeypatch, capsys):
         ("--classifier-dropout", "1"),
         ("--bbox-jitter", "-1"),
         ("--window-stride", "-1"),
+        ("--min-selection-confidence", "-0.1"),
+        ("--min-selection-confidence", "1.1"),
+        ("--min-selection-confidence", "nan"),
     ],
 )
 def test_invalid_training_values_fail_before_pipeline(
@@ -268,6 +279,8 @@ def test_grouped_classifier_defaults_apply_to_training_and_preprocess(settings):
     assert params.early_stopping_patience == 3
     assert params.window_stride == 128
     assert params.use_official_split is True
+    assert params.o_bias is None
+    assert params.min_selection_confidence == pytest.approx(0.35)
     args = parser.parse_args(["preprocess", "layoutlm"])
     assert args.CLASSIFIER_MODE == ClassifierMode.GROUPED
     args = parser.parse_args(["preprocess", "layoutlm", "--classifier-mode", "single"])
@@ -347,3 +360,29 @@ def test_train_layoutlm_uses_grouped_v2_schema_from_initial_checkpoint(
     assert prepared[0].grouped_schema_version == 2
     assert prepared[0].field_to_entity == legacy.field_to_entity
     assert legacy.injected_auxiliary_fields == frozenset(AUXILIARY_GROUPED_FIELDS)
+
+
+def test_train_layoutlm_parses_o_bias_and_min_selection_confidence(settings):
+    parser = cli.build_parser(settings)
+    args = parser.parse_args(
+        [
+            "train",
+            "layoutlm",
+            "--o-bias",
+            "0",
+            "0",
+            "0",
+            "--min-selection-confidence",
+            "0.35",
+        ]
+    )
+    params = cli.layoutlm_params(args)
+    assert params.o_bias == (0.0, 0.0, 0.0)
+    assert params.min_selection_confidence == pytest.approx(0.35)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["train", "layoutlm", "--o-bias", "0", "0"])
+
+    bad_args = parser.parse_args(["train", "layoutlm", "--o-bias", "nan", "0", "0"])
+    with pytest.raises(ValidationError):
+        cli.layoutlm_params(bad_args)

@@ -122,10 +122,14 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         mapped_targets_cpu = mapped_targets.cpu() if collect_diag else None
         mapped_predictions_cpu = mapped_predictions.cpu() if collect_diag else None
         for window in FieldWindow.from_batch(
-            logits, labels, predictions=predictions, probabilities=probabilities
+            logits,
+            labels,
+            predictions=predictions,
+            probabilities=probabilities,
+            layout=layout,
         ):
             page = self._pages[int(batch["page_index"][window.batch_index])]
-            valid = window.targets != self.ignore_index
+            valid = batch_word_ids[window.batch_index] >= 0
             word_ids = batch_word_ids[window.batch_index][valid].tolist()
             guesses = window.predictions[valid].tolist()
             scores = window.confidence[valid].tolist()
@@ -134,6 +138,7 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
                 metric_schema.id2label.get(label_lookup_cpu[guess], "O")
                 for guess in guesses
             ]
+            auxiliary = window.word_scores(valid)
             self._words.extend(
                 {
                     "document_id": page["document_id"],
@@ -144,9 +149,10 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
                     "predicted_label": predicted_name,
                     "confidence": score,
                     **report_columns,
+                    **amount_scores,
                 }
-                for word_id, predicted_name, score in zip(
-                    word_ids, predicted_names, scores, strict=True
+                for word_id, predicted_name, score, amount_scores in zip(
+                    word_ids, predicted_names, scores, auxiliary, strict=True
                 )
             )
             if collect_diag and word_ids:
@@ -172,9 +178,13 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
                     **report_columns,
                 }
                 self._diagnostic_words.extend(
-                    {**metadata, **row}
-                    for row in EntityErrorInspector._word_rows(
-                        page, word_ids, actual, predicted, scores
+                    {**metadata, **row, **amount_scores}
+                    for row, amount_scores in zip(
+                        EntityErrorInspector._word_rows(
+                            page, word_ids, actual, predicted, scores
+                        ),
+                        auxiliary,
+                        strict=True,
                     )
                 )
                 self._diagnostic_errors.extend(
@@ -195,9 +205,14 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         decoder = (
             "grouped_bio_crf" if getattr(self.model, "crf", None) else "token_argmax"
         )
-        _, _, documents = DocumentJSONInspector(metric_schema, decoder=decoder).inspect(
-            pd.DataFrame(self._words), self._pages, epoch=0
-        )
+        _, _, documents = DocumentJSONInspector(
+            metric_schema,
+            decoder=decoder,
+            o_bias=getattr(getattr(self.model, "crf", None), "o_bias", None),
+            min_selection_confidence=getattr(
+                self.model, "min_selection_confidence", 0.35
+            ),
+        ).inspect(pd.DataFrame(self._words), self._pages, epoch=0)
         documents.pop("epoch")
         return replace(
             result, document_metrics=documents, checkpoint_metric=self.checkpoint_metric

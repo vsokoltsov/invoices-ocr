@@ -649,7 +649,7 @@ def test_single_classifier_with_one_head_weight_uses_scalar_loss(
 @pytest.mark.parametrize(
     "background_weight,head_weights,explicit,expected",
     [
-        (None, None, False, [0.60, 0.60, 0.60]),
+        (None, None, False, [0.52, 0.60, 0.52]),
         (0.45, None, False, [0.45, 0.45, 0.45]),
         (0.45, None, True, [0.45, 0.45, 0.45]),
         (0.45, (0.45, 0.45, 0.45), False, [0.45, 0.45, 0.45]),
@@ -714,17 +714,17 @@ def test_grouped_training_configures_head_background_weights(
         checked = set()
         for name, parameter in model.named_parameters():
             if name.startswith("crf.transitions."):
-                decay = 0.0
+                decay, multiplier = 0.0, 2.5
                 checked.add("crf")
             elif name.startswith("party_adapter.projection.") and name.endswith(
                 ".weight"
             ):
-                decay = 0.02
+                decay, multiplier = 0.02, 1.0
                 checked.add("adapter")
             else:
                 continue
             group = groups_by_parameter[id(parameter)]
-            assert group["initial_lr"] == pytest.approx(1e-4 * 2.5)
+            assert group["initial_lr"] == pytest.approx(1e-4 * multiplier)
             assert group["weight_decay"] == pytest.approx(decay)
         assert checked == {"crf", "adapter"}
 

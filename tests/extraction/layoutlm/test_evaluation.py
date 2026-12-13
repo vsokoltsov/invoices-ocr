@@ -2,6 +2,7 @@ import json
 import math
 from dataclasses import asdict
 
+import pandas as pd
 import pytest
 import torch
 from torch.utils.data import DataLoader, Dataset
@@ -9,6 +10,7 @@ from torch.utils.data import DataLoader, Dataset
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
+from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
@@ -21,12 +23,13 @@ from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.layoutlm.evaluate import EvaluateTraining
 
 
-def test_auxiliary_predictions_map_to_o_in_public_word_and_entity_metrics():
+def test_auxiliary_predictions_map_to_o_in_public_word_and_entity_metrics() -> None:
     schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
     evaluator = LayoutLMEvaluation(
         model=torch.nn.Identity(),
         metrics=WindowMetrics(schema.id2label),
         schema=schema,
+        collect_diagnostics=True,
         device=torch.device("cpu"),
         criterion=torch.nn.CrossEntropyLoss(),
     )
@@ -34,6 +37,7 @@ def test_auxiliary_predictions_map_to_o_in_public_word_and_entity_metrics():
         {
             "document_id": "doc",
             "page": 0,
+            "reference_json": {},
             "head_groups": [["TOTAL", "AMOUNT_NET", "AMOUNT_DUE"]],
             "words": ["20.00", "75.00"],
             "boxes": [[0, 0, 100, 100], [100, 0, 200, 100]],
@@ -57,6 +61,28 @@ def test_auxiliary_predictions_map_to_o_in_public_word_and_entity_metrics():
     assert result.word_metrics.bio_word_accuracy == 1.0
     assert result.entity_f1 == 1.0
     assert evaluator._words[0]["predicted_label"] == "O"
+    expected_net = (
+        logits[0, 0, 0]
+        .softmax(-1)[[schema.label2id["B-AMOUNT_NET"], schema.label2id["I-AMOUNT_NET"]]]
+        .sum()
+        .item()
+    )
+    assert expected_net > 0.99
+    inspector = DocumentJSONInspector(schema)
+    for rows in (evaluator._words, evaluator._diagnostic_words):
+        assert rows[0]["amount_net"] == pytest.approx(expected_net)
+        assert rows[0]["amount_due"] < 0.01
+        payload, _, _ = inspector.inspect(pd.DataFrame(rows), evaluator._pages, epoch=1)
+        document = payload["documents"][0]
+        assert document["predicted_json"] == {"subtotal": {"total": "75.00"}}
+        assert document["entities"][0]["auxiliary_spans"] == [
+            {
+                "entity": "AMOUNT_NET",
+                "confidence": pytest.approx(expected_net),
+                "page": 0,
+                "bbox": [0, 0, 100, 100],
+            }
+        ]
 
 
 def test_test_step_loads_saved_weights_without_live_trainer(

@@ -234,9 +234,16 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         """Initialize training weights only when the training task needs them."""
         if self.initial_loader is not None:
             model = self.initial_loader.load(self.initial_checkpoint)[0]
-            model.configure_crf(self.effective_use_crf)
+            model.configure_crf(
+                self.effective_use_crf,
+                o_bias=self.params.o_bias if self.params.o_bias is not None else None,
+            )
             model.dropout.p = self.params.classifier_dropout
             model.bbox_jitter = self.params.bbox_jitter
+            model.min_selection_confidence = self.params.min_selection_confidence
+            model.backbone.config.min_selection_confidence = (
+                self.params.min_selection_confidence
+            )
             return model
         return LayoutLMFieldExtractor(
             model_name=self.params.model_name,
@@ -247,6 +254,8 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             classifier_dropout=self.params.classifier_dropout,
             bbox_jitter=self.params.bbox_jitter,
             use_crf=self.effective_use_crf,
+            o_bias=self.params.o_bias,
+            min_selection_confidence=self.params.min_selection_confidence,
         ).to(self.device)
 
     @cached_property

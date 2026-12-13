@@ -94,7 +94,7 @@ class LayoutLMTraining:
         groups = defaultdict(list)
         for name, parameter in self.model.named_parameters():
             if parameter.requires_grad:
-                is_head = name.startswith(("classifier.", "party_adapter.", "crf."))
+                is_head = name.startswith(("classifier.", "crf."))
                 use_decay = parameter.ndim >= 2 and not name.startswith("crf.")
                 groups[is_head, use_decay].append(parameter)
         optimizer = torch.optim.AdamW(
@@ -140,7 +140,10 @@ class LayoutLMTraining:
             and self.background_weight is None
             and self.model.classifier_mode == ClassifierMode.GROUPED
         ):
-            head_weights = tuple(0.60 for _ in self.model.layout.groups)
+            head_weights = tuple(
+                0.60 if any(entity.endswith("_ADDRESS") for entity in group) else 0.52
+                for group in self.model.layout.groups
+            )
         if head_weights is not None:
             head_count = len(self.model.layout.groups)
             if len(head_weights) != head_count or any(

@@ -1,16 +1,9 @@
 """Join nearby address spans without using reference annotations."""
 
 import math
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from statistics import median
-
-_STOP_CONTEXT_WORD = re.compile(
-    r"^(?:bill|ship|sold|remit|mail|pay|send|phone|tel|telephone|fax|"
-    r"email|e-mail|www\.|http|invoice|purchase|order|agency|advertiser|client|customer)\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -98,7 +91,7 @@ class AddressReconstructor:
         same_line: bool,
         context_words: list[dict],
     ) -> bool:
-        """Keep new address blocks and contact details on separate lines."""
+        """Keep new address blocks on separate lines."""
         if same_line:
             return False
         group_box = AddressReconstructor._box(group)
@@ -111,37 +104,14 @@ class AddressReconstructor:
             upper = lower = 0
         left = min(group_box[0], span_box[0])
         right = max(group_box[2], span_box[2])
-        height = AddressReconstructor._height([*group, span])
         if any(
             word.get("page", span["page"]) == span["page"]
             and upper < (word["bbox"][1] + word["bbox"][3]) / 2 < lower
             and min(right, word["bbox"][2]) >= max(left, word["bbox"][0])
-            and abs(word["bbox"][0] - left) <= 2 * height
-            and _STOP_CONTEXT_WORD.search(str(word.get("text", "")).strip())
+            and word.get("document_id", span.get("document_id"))
+            == span.get("document_id")
             for word in context_words
             if upper < lower
-        ):
-            return True
-        text = span["text"].strip().lower()
-        if text.startswith(
-            (
-                "remit to",
-                "bill to",
-                "ship to",
-                "sold to",
-                "mail to",
-                "pay to",
-                "send payment to",
-                "phone",
-                "tel:",
-                "tel ",
-                "telephone",
-                "fax",
-                "email",
-                "e-mail",
-                "www.",
-                "http",
-            )
         ):
             return True
         group_words = [
@@ -166,16 +136,7 @@ class AddressReconstructor:
             for line in AddressReconstructor.group_lines(span_words)
             if any(str(word.get("text", "")).strip() for word in line)
         ]
-        if span_lines and span_lines[0] in group_lines:
-            return True
-        if not re.match(r"^p\.?\s*o\.?\s*box\b", text):
-            return False
-        block = "\n".join(member["text"] for member in group)
-        return bool(
-            re.search(
-                r"\b(?:\d{5}(?:-\d{4})?|p\.?\s*o\.?\s*box)\b", block, re.IGNORECASE
-            )
-        )
+        return bool(span_lines and span_lines[0] in group_lines)
 
     @staticmethod
     def group_lines(words: Iterable[dict]) -> list[list[dict]]:

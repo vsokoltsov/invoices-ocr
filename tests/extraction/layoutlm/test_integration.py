@@ -2,6 +2,7 @@ import math
 from unittest.mock import Mock
 
 import pandas as pd
+import pytest
 import torch
 from torch import nn
 from torch.optim.lr_scheduler import LambdaLR
@@ -104,8 +105,12 @@ def test_grouped_checkpoint_restores_auxiliary_schema(tmp_path, layout_backbone)
         schema.label2id,
         encoder=layout_backbone,
         classifier_mode=ClassifierMode.GROUPED,
+        o_bias=(0.1,),
+        min_selection_confidence=0.45,
     )
     assert model.crf is not None
+    assert model.crf.o_bias == (0.1,)
+    assert model.min_selection_confidence == pytest.approx(0.45)
     with torch.no_grad():
         model.crf.transitions[0].fill_(0.25)
     artifacts = LayoutLMArtifacts(tmp_path / "grouped")
@@ -132,6 +137,9 @@ def test_grouped_checkpoint_restores_auxiliary_schema(tmp_path, layout_backbone)
     assert checkpoint["head_groups"] == [list(group) for group in model.layout.groups]
     assert restored.layout.groups == model.layout.groups
     assert restored.crf is not None
+    assert restored.o_bias == (0.1,)
+    assert restored.crf.o_bias == (0.1,)
+    assert restored.min_selection_confidence == pytest.approx(0.45)
     torch.testing.assert_close(restored.crf.transitions[0], model.crf.transitions[0])
 
 

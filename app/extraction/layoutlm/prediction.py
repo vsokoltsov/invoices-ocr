@@ -3,11 +3,14 @@
 import json
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import pandas as pd
 
 from app.extraction.layoutlm.address import AddressNameAssociator, AddressReconstructor
+from app.extraction.layoutlm.occurrence import FieldValueNormalizer
 from app.extraction.layoutlm.supervision import public_schema
 from app.extraction.layoutlm.total import TotalCandidateMerger, TotalSelector
 from app.extraction.schema import InvoiceLabelSchema
@@ -22,11 +25,6 @@ class LayoutLMSpanDecoder:
     """
 
     schema: InvoiceLabelSchema
-
-    _TOTAL_CONTEXT = re.compile(
-        r"\b(gross|grand|total|net|subtotal|remittance|balance|due|aged|amount)\b",
-        re.IGNORECASE,
-    )
 
     def decode(self, words: pd.DataFrame) -> list[dict]:
         """Return spans in document, page, and OCR reading order.
@@ -58,32 +56,15 @@ class LayoutLMSpanDecoder:
         if head_column in words:
             inference_columns.append(head_column)
         words = words.loc[:, inference_columns]
-        cue_words = {}
-        if not words.empty:
-            cue_columns = [
-                "document_id",
-                "page",
-                "word_index",
-                "text",
-                "bbox",
-                "confidence",
-            ]
-            cues = words.loc[:, cue_columns]
-            cues = cues.sort_values("confidence", ascending=False, kind="stable")
-            cues = cues.drop_duplicates(["document_id", "page", "word_index"])
-            for record in cues.to_dict("records"):
-                if self._TOTAL_CONTEXT.search(str(record["text"])):
-                    key = (record["document_id"], record["page"])
-                    cue_words.setdefault(key, []).append(record)
         if head_column in words:
             return [
                 span
                 for _, group in words.groupby(head_column, sort=False)
-                for span in self._decode(group, cue_words)
+                for span in self._decode(group)
             ]
-        return self._decode(words, cue_words)
+        return self._decode(words)
 
-    def _decode(self, words: pd.DataFrame, cue_words: dict) -> list[dict]:
+    def _decode(self, words: pd.DataFrame) -> list[dict]:
         """Decode one head without removing predictions from another head."""
         if words.empty:
             return []
@@ -146,50 +127,7 @@ class LayoutLMSpanDecoder:
             span["text"] = " ".join(span.pop("words"))
             scores = span.pop("scores")
             span["confidence"] = sum(scores) / len(scores)
-            if span["label"] == "subtotal.total":
-                self._add_total_context(span, cue_words)
         return spans
-
-    @classmethod
-    def _add_total_context(cls, span: dict, cue_words: dict) -> None:
-        """Score nearby OCR cues, with net and balance clues lowering the score."""
-        box = span["bbox"]
-        height = max(1, box[3] - box[1])
-        source_indexes = {word["word_index"] for word in span["source_words"]}
-        nearby = []
-        page_words = cue_words.get((span["document_id"], span["page"]), ())
-        for word in page_words:
-            if word["word_index"] in source_indexes:
-                continue
-            other = (
-                json.loads(word["bbox"])
-                if isinstance(word["bbox"], str)
-                else word["bbox"]
-            )
-            overlap = min(box[3], other[3]) - max(box[1], other[1])
-            horizontal_gap = max(0, box[0] - other[2], other[0] - box[2])
-            vertical_gap = max(0, box[1] - other[3], other[1] - box[3])
-            left = other[2] <= box[0] and overlap >= -height * 0.5
-            above = other[3] <= box[1] and horizontal_gap <= height * 2
-            if left and horizontal_gap <= height * 4:
-                nearby.append((horizontal_gap / height, word))
-            elif above and vertical_gap <= height * 3:
-                nearby.append((1 + vertical_gap / height, word))
-        nearest = sorted(nearby, key=lambda item: (item[0], item[1]["word_index"]))[:4]
-        texts = [str(word["text"]) for _, word in nearest]
-        words_text = " ".join(texts).lower()
-        if re.search(r"\b(net|subtotal|remittance|aged)\b", words_text) or (
-            "balance" in words_text and "due" in words_text
-        ):
-            score = -1.0
-        elif re.search(r"\b(gross|grand)\b", words_text) or re.search(
-            r"\btotal\b", words_text
-        ):
-            score = 1.0
-        else:
-            score = 0.0
-        span["total_context"] = texts
-        span["context_score"] = score / (1 + nearest[0][0]) if nearest else 0.0
 
 
 @dataclass
@@ -215,56 +153,8 @@ class InvoiceJSONBuilder:
     grouped: bool = False
     min_selection_confidence: float = 0.35
 
-    _REMITTANCE_CUE = re.compile(
-        r"\b(?:remit\s+to|send\s+payment|pay\s+to|lockbox)\b", re.IGNORECASE
-    )
-    _PO_BOX = re.compile(
-        r"\b(?:p[.,]?\s*[o0][.,]?\s*box|pobox|post\s+office\s+box)\b", re.IGNORECASE
-    )
-    _PO_BOX_CLAUSE = re.compile(
-        r"\b(?:p[.,]?\s*[o0i][.,]?\s*(?:box|br)|pobox|post\s+office\s+box)[.,]?[ \t]*[a-z0-9-]*",
-        re.IGNORECASE,
-    )
-    _CITY_PREFIX_ST = re.compile(
-        r"(?:(?:(?<=^)|(?<=[\n,]))[ \t]*st\.?[ \t]+|\bst\.[ \t]+)(?=[a-z]{2,})",
-        re.IGNORECASE,
-    )
-    _STATE_CODE_CT = re.compile(
-        r"(?i:,\s*ct\.?\b|\bct\.?\s+\d{5}(?:-\d{4})?\b)|(?<=[a-z])[ \t]+CT\b(?=[ \t]*(?:$|[\n,]))"
-    )
-    _STREET_SUFFIX = re.compile(
-        r"\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|"
-        r"ct|court|pl|place|pkwy|parkway|hwy|highway|cir|circle|ter|terrace|"
-        r"trl|trail|sq|square|broadway|pike|turnpike|tpke|aly|alley|fwy|freeway|"
-        r"rte|route|plaza|mall)\b",
-        re.IGNORECASE,
-    )
-    _NON_STREET_PREFIX = re.compile(
-        r"\b(?:suite|ste|apt|unit|floor|fl|bldg|rm|room|dept)\s*[#:]?\s*[a-z0-9-]+",
-        re.IGNORECASE,
-    )
-    _PHONE_PATTERN = re.compile(r"\b(?:\d{3}[-.\s])?\d{3}[-.\s]\d{4}\b")
-    _ZIP_PATTERN = re.compile(r"\b\d{5}(?:-\d{4})?\b")
-    _STREET_NUMBER_LINE = re.compile(
-        r"^\s*\d+[a-z]?\s+(?!box\b)[a-z]{2,}\b", re.IGNORECASE
-    )
-    _MONTH = (
-        r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
-        r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
-    )
-    _DATE_PART = (
-        rf"(?:\d{{1,4}}[/.]\d{{1,2}}(?:[/.]\d{{1,4}})?|"
-        rf"\d{{1,4}}-\d{{1,2}}-\d{{1,4}}|"
-        rf"\d{{1,2}}-{_MONTH}-\d{{2,4}}|"
-        rf"{_MONTH}\.?\s+\d{{1,2}}(?:,?\s+\d{{2,4}})?|"
-        rf"\d{{1,2}}\s+{_MONTH}\.?(?:,?\s+\d{{2,4}})?)"
-    )
-    _DATE_RANGE = re.compile(
-        rf"(?:{_DATE_PART}\s*(?:[-–—]|\bto\b|\bthru\b|\bthrough\b)\s*{_DATE_PART}|"
-        rf"{_MONTH}\.?\s+\d{{1,2}}\s*(?:[-–—]|\bto\b|\bthru\b|\bthrough\b)\s*\d{{1,2}}(?:,?\s+\d{{2,4}})?|"
-        rf"\d\s*[-–—]\s*$)",
-        re.IGNORECASE,
-    )
+    _DATE_PART = r"(?:\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?)"
+    _DATE_RANGE = re.compile(rf"(?<!\d){_DATE_PART}\s*[-–—/]\s*{_DATE_PART}(?!\d)")
 
     def __post_init__(self) -> None:
         """Check the address gaps and selection floor before building output."""
@@ -276,6 +166,7 @@ class InvoiceJSONBuilder:
         self, entities: list[dict], context_words: list[dict] | None = None
     ) -> list[dict]:
         """Use the same reconstructed spans for selection and occurrence scores."""
+        entities = self._join_names(entities, context_words or [])
         grouped = (
             entities
             if self.join_address_fragments
@@ -295,93 +186,103 @@ class InvoiceJSONBuilder:
         """Hide auxiliary fields only for grouped training heads."""
         return public_schema(self.schema, grouped=self.grouped).field_to_entity
 
-    @classmethod
-    def _has_street_line(cls, text: str) -> bool:
-        """Return whether the address contains a physical street line."""
-        cleaned = cls._PO_BOX_CLAUSE.sub(" ", text)
-        cleaned = cls._NON_STREET_PREFIX.sub(" ", cleaned)
-        cleaned = cls._STATE_CODE_CT.sub(" ", cleaned)
-        cleaned = cls._CITY_PREFIX_ST.sub(" ", cleaned)
-        cleaned = cls._PHONE_PATTERN.sub(" ", cleaned)
-        cleaned = cls._ZIP_PATTERN.sub(" ", cleaned)
-        if cls._STREET_SUFFIX.search(cleaned):
-            return True
-        return any(
-            cls._STREET_NUMBER_LINE.search(segment)
-            for segment in re.split(r"[\n,]", cleaned)
-        )
-
-    @classmethod
-    def _is_remittance_address(
-        cls, address: dict, context_words: list[dict] | None = None
-    ) -> bool:
-        """Identify lockbox, remittance, or P.O. Box-only seller addresses."""
-        text = address["text"]
-        if cls._REMITTANCE_CUE.search(text):
-            return True
-        if cls._PO_BOX.search(text) and not cls._has_street_line(text):
-            return True
-        if not context_words:
-            return False
-        box = address["bbox"]
-        height = AddressReconstructor._height([address]) or max(1.0, box[3] - box[1])
-        nearby: dict[tuple, dict] = {}
-        for word in context_words:
-            if word.get("page", address["page"]) != address["page"]:
-                continue
-            other = word["bbox"]
-            if (
-                other[3] > box[1] + 0.5 * height
-                or box[1] - other[3] > 3.5 * height
-                or min(box[2], other[2]) < max(box[0], other[0]) - 4 * height
-            ):
-                continue
-            key = (tuple(other), str(word.get("text", "")))
-            nearby.setdefault(key, word)
-        lines = AddressReconstructor.group_lines(nearby.values())
-        upper_text = "\n".join(
-            " ".join(str(word.get("text", "")) for word in line) for line in lines
-        )
-        return bool(cls._REMITTANCE_CUE.search(upper_text))
-
-    @classmethod
-    def _address_score(
-        cls,
-        address: dict,
-        names: list[dict],
-        context_words: list[dict] | None = None,
-        *,
-        penalize_remittance: bool = True,
-    ) -> float:
-        """Score an address by name alignment and seller remittance preference."""
+    @staticmethod
+    def _address_score(address: dict, names: list[dict]) -> float:
+        """Prefer a name-aligned address and an upper-page seller header."""
         score = address["confidence"]
-        associator = AddressNameAssociator(gap_ratio=2.5)
-        box = address["bbox"]
-        for name in names:
+        if address["label"] == "invoice.seller_address":
+            y = address["bbox"][1] / 1000
+            score += 0.05 if y < 0.35 else -0.10 if y >= 2 / 3 else 0.0
+        names = [name for name in names if name["confidence"] >= 0.8]
+        if names:
+            primary = max(names, key=lambda span: span["confidence"])
             if (
-                name["confidence"] < 0.8
-                or name.get("document_id") != address.get("document_id")
-                or name["page"] != address["page"]
+                primary.get("document_id") == address.get("document_id")
+                and primary["page"] == address["page"]
+                and (
+                    AddressReconstructor._same_line(primary, address)
+                    and min(primary["bbox"][2], address["bbox"][2])
+                    > max(primary["bbox"][0], address["bbox"][0])
+                    or address.get("associated_name") == primary
+                    or math.isfinite(
+                        AddressNameAssociator(2.5)._distance(primary, address)
+                    )
+                )
             ):
-                continue
-            other = name["bbox"]
-            intersects = min(box[2], other[2]) > max(box[0], other[0]) and min(
-                box[3], other[3]
-            ) > max(box[1], other[1])
-            if intersects or math.isfinite(associator._distance(name, address)):
                 score += 0.05
-                break
-        if (
-            penalize_remittance
-            and address.get("label") == "invoice.seller_address"
-            and cls._is_remittance_address(address, context_words)
-        ):
-            score -= 0.10
         return score
+
+    @staticmethod
+    def _join_names(entities: list[dict], context_words: list[dict]) -> list[dict]:
+        """Join consecutive name lines of the same role across a tight clear gap."""
+        result = []
+        last = {}
+        for span in sorted(entities, key=lambda item: (item["page"], item["start"])):
+            if span["label"] in {"invoice.seller_name", "invoice.client_name"}:
+                key = (span.get("document_id"), span["page"], span["label"])
+                if key in last:
+                    prior = result[last[key]]
+                    height = AddressReconstructor._height([prior, span])
+                    a, b = prior["bbox"], span["bbox"]
+                    if (
+                        height > 0
+                        and prior["end"] == span["start"]
+                        and abs(a[0] - b[0]) <= 1.5 * height
+                        and 0 <= b[1] - a[3] <= 1.2 * height
+                        and not AddressReconstructor._blocks_vertical_merge(
+                            [prior], span, False, context_words
+                        )
+                    ):
+                        result[last[key]] = AddressReconstructor._assemble(
+                            [prior, span]
+                        )
+                        continue
+                last[key] = len(result)
+            result.append(span)
+        return result
+
+    @staticmethod
+    def _cleanest(
+        winner: dict[str, Any],
+        candidates: list[dict[str, Any]],
+        score_fn: Callable[[dict[str, Any]], float] | None = None,
+    ) -> dict[str, Any]:
+        """Break close score ties between similar party values."""
+        scorer = score_fn or (lambda span: float(span["confidence"]))
+        winner_score = scorer(winner)
+
+        def quality(span: dict[str, Any]) -> tuple[bool, float, bool]:
+            """Prefer a complete postal code and fewer stray marks."""
+            text = span["text"]
+            postal = span["label"].endswith("_address") and bool(
+                re.search(r"(?<![\d-])\d{5}(?:-\d{4})?(?![\d-])", text)
+            )
+            compact = "".join(text.split())
+            return (
+                postal,
+                sum(c.isalnum() for c in compact) / max(1, len(compact)),
+                span is winner,
+            )
+
+        return max(
+            (
+                span
+                for span in candidates
+                if span is winner
+                or (
+                    abs(scorer(span) - winner_score) <= 0.0300000001
+                    and FieldValueNormalizer.fuzzy_similarity(
+                        span["text"], winner["text"]
+                    )
+                    >= 0.75
+                )
+            ),
+            key=quality,
+        )
 
     @classmethod
     def _is_date_range(cls, text: str) -> bool:
-        """Identify billing-period date ranges and open-ended trailing hyphens."""
+        """Identify billing-period date ranges."""
         return bool(cls._DATE_RANGE.search(text.strip()))
 
     @classmethod
@@ -427,15 +328,13 @@ class InvoiceJSONBuilder:
 
         Args:
             entities: Spans for one document, with canonical field-path labels.
-            context_words: OCR words used to stop address joins at contact lines
-                and detect remittance headers above seller addresses.
+            context_words: OCR words used to stop joins across intervening lines.
 
         Returns:
             Nested invoice JSON. Fields without candidates above
             min_selection_confidence contain None. Tied candidates use the first
             occurrence in page reading order. Totals use amount clusters.
-            Addresses can use nearby names of the same role and prefer street
-            addresses over seller remittance blocks. Invoice dates prefer single
+            Addresses use nearby names of the same role and the seller header position. Invoice dates prefer single
             dates over billing ranges.
         """
         result = {}
@@ -474,19 +373,13 @@ class InvoiceJSONBuilder:
                 }:
                     role = field.replace("_address", "_name")
                     names = [span for span in ordered if span["label"] == role]
-                    penalize_remittance = field == "invoice.seller_address" and any(
-                        self._has_street_line(span["text"])
-                        and not self._is_remittance_address(span, context_words)
-                        for span in candidates
+                    winner = max(
+                        candidates, key=lambda span: self._address_score(span, names)
                     )
-                    value = max(
+                    value = self._cleanest(
+                        winner,
                         candidates,
-                        key=lambda span: self._address_score(
-                            span,
-                            names,
-                            context_words,
-                            penalize_remittance=penalize_remittance,
-                        ),
+                        score_fn=lambda span: self._address_score(span, names),
                     )["text"]
                 elif (
                     len(candidates) > 1
@@ -497,7 +390,10 @@ class InvoiceJSONBuilder:
                 ):
                     value = max(candidates, key=self._date_score)["text"]
                 elif candidates:
-                    value = max(candidates, key=lambda span: span["confidence"])["text"]
+                    winner = max(candidates, key=lambda span: span["confidence"])
+                    if field in {"invoice.seller_name", "invoice.client_name"}:
+                        winner = self._cleanest(winner, candidates)
+                    value = winner["text"]
             result.setdefault(group, {})[key] = value
         return result
 
@@ -524,6 +420,19 @@ class InvoiceJSONBuilder:
                     "confidence": span["confidence"],
                     "page": span["page"],
                     "bbox": [coordinate / 1000 for coordinate in span["bbox"]],
+                    **(
+                        {
+                            "auxiliary_spans": [
+                                {
+                                    **signal,
+                                    "bbox": [value / 1000 for value in signal["bbox"]],
+                                }
+                                for signal in span["auxiliary_spans"]
+                            ]
+                        }
+                        if span.get("auxiliary_spans")
+                        else {}
+                    ),
                     **(
                         {
                             "associated_name": {

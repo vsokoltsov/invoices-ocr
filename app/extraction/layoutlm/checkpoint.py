@@ -33,6 +33,8 @@ class LayoutLMCheckpoint:
     independent_fields: bool = False
     classifier_mode: ClassifierMode | None = None
     checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
+    o_bias: tuple[float, ...] | None = None
+    min_selection_confidence: float | None = None
 
     def save(
         self,
@@ -61,6 +63,16 @@ class LayoutLMCheckpoint:
         layout = FieldHeadLayout.from_schema(
             self.schema, ClassifierMode.resolve(mode, self.independent_fields)
         )
+        resolved_o_bias = (
+            self.o_bias
+            if self.o_bias is not None
+            else getattr(self.config, "o_bias", None)
+        )
+        resolved_min_conf = (
+            self.min_selection_confidence
+            if self.min_selection_confidence is not None
+            else getattr(self.config, "min_selection_confidence", 0.35)
+        )
         self.artifacts.save_checkpoint(
             {
                 "model_state_dict": state,
@@ -75,6 +87,14 @@ class LayoutLMCheckpoint:
                 "val_entity_f1": float(entity_f1),
                 "checkpoint_metric": self.checkpoint_metric.value,
                 "use_crf": bool(getattr(self.config, "use_crf", False)),
+                "o_bias": (
+                    [float(value) for value in resolved_o_bias]
+                    if resolved_o_bias is not None
+                    else None
+                ),
+                "min_selection_confidence": (
+                    0.35 if resolved_min_conf is None else float(resolved_min_conf)
+                ),
                 "grouped_schema_version": self.schema.grouped_schema_version,
                 "injected_auxiliary_fields": (
                     sorted(self.schema.injected_auxiliary_fields)
@@ -170,6 +190,12 @@ class LayoutLMCheckpointLoader:
             model_type = config_values.pop("model_type")
             config = AutoConfig.for_model(model_type, **config_values)
             encoder = AutoModel.from_config(config)
+        raw_o_bias = checkpoint.get("o_bias")
+        if raw_o_bias is None and encoder is not None:
+            raw_o_bias = getattr(encoder.config, "o_bias", None)
+        raw_min_conf = checkpoint.get("min_selection_confidence")
+        if raw_min_conf is None and encoder is not None:
+            raw_min_conf = getattr(encoder.config, "min_selection_confidence", None)
         model = LayoutLMFieldExtractor(
             model_name=checkpoint["model_name"],
             num_labels=schema.num_labels,
@@ -188,6 +214,14 @@ class LayoutLMCheckpointLoader:
                 getattr(encoder.config, "use_crf", False)
                 if encoder is not None
                 else False
+            ),
+            o_bias=(
+                tuple(float(value) for value in raw_o_bias)
+                if raw_o_bias is not None
+                else None
+            ),
+            min_selection_confidence=(
+                0.35 if raw_min_conf is None else float(raw_min_conf)
             ),
         )
         model.load_state_dict(checkpoint["model_state_dict"])

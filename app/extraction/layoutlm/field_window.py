@@ -5,6 +5,9 @@ from dataclasses import dataclass
 
 import torch
 
+from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
+from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS
+
 
 @dataclass(frozen=True)
 class FieldWindow:
@@ -15,6 +18,17 @@ class FieldWindow:
     targets: torch.Tensor
     predictions: torch.Tensor
     confidence: torch.Tensor
+    auxiliary: dict[str, torch.Tensor]
+
+    def word_scores(self, mask: torch.Tensor) -> list[dict[str, float]]:
+        """Return the amount membership probability for each scored OCR word."""
+        if not self.auxiliary:
+            return [{}] * int(mask.sum())
+        columns = {key: values[mask].tolist() for key, values in self.auxiliary.items()}
+        return [
+            dict(zip(columns, row, strict=True))
+            for row in zip(*columns.values(), strict=True)
+        ]
 
     @classmethod
     def from_batch(
@@ -23,6 +37,7 @@ class FieldWindow:
         targets: torch.Tensor,
         predictions: torch.Tensor | None = None,
         probabilities: torch.Tensor | None = None,
+        layout: FieldHeadLayout | None = None,
     ) -> Iterator["FieldWindow"]:
         """Yield CPU sequences for independent heads or a single-head checkpoint.
 
@@ -31,6 +46,7 @@ class FieldWindow:
                 Confidence is the probability of the selected label.
             probabilities: Optional precomputed token posteriors (such as CRF
                 marginals). None uses token softmax over logits.
+            layout: Group assignments used to read auxiliary monetary labels.
         """
         probs = (
             logits.detach().softmax(dim=-1)
@@ -47,6 +63,16 @@ class FieldWindow:
             predictions.cpu(),
             confidence.cpu(),
         )
+        auxiliary: dict[int, dict[str, torch.Tensor]] = {}
+        if layout is not None and layout.mode == ClassifierMode.GROUPED:
+            for entity in AUXILIARY_AMOUNT_FIELDS.values():
+                if entity not in layout.schema.entity_to_field:
+                    continue
+                head = layout.head_for_entity(entity)
+                begin = layout.schema.label2id[f"B-{entity}"]
+                inside = layout.schema.label2id[f"I-{entity}"]
+                score = probs[:, head, :, begin] + probs[:, head, :, inside]
+                auxiliary.setdefault(head, {})[entity.lower()] = score.cpu()
         for batch_index in range(len(targets)):
             heads = range(targets.shape[1]) if targets.ndim == 3 else [None]
             for head in heads:
@@ -57,4 +83,10 @@ class FieldWindow:
                     targets[index],
                     predictions[index],
                     confidence[index],
+                    {
+                        name: scores[batch_index]
+                        for name, scores in auxiliary.get(head, {}).items()
+                    }
+                    if head is not None
+                    else {},
                 )

@@ -211,10 +211,14 @@ class EntityErrorInspector:
             mapped_guesses_cpu = mapped_guesses.cpu()
             batch_word_ids = batch["word_ids"].cpu()
             for window in FieldWindow.from_batch(
-                logits, labels, predictions=guesses, probabilities=probabilities
+                logits,
+                labels,
+                predictions=guesses,
+                probabilities=probabilities,
+                layout=layout,
             ):
                 index = window.batch_index
-                valid = window.targets != metrics.ignore_index
+                valid = batch_word_ids[index] >= 0
                 if not valid.any():
                     continue
                 page = dataset.pages[int(batch["page_index"][index])]
@@ -240,9 +244,11 @@ class EntityErrorInspector:
                     **layout.report_columns(window.head_index),
                 }
                 predictions.extend(
-                    {**metadata, **row}
-                    for row in self._word_rows(
-                        page, word_ids, actual, predicted, confidence
+                    {**metadata, **row, **amount_scores}
+                    for row, amount_scores in zip(
+                        self._word_rows(page, word_ids, actual, predicted, confidence),
+                        window.word_scores(valid),
+                        strict=True,
                     )
                 )
                 errors.extend(
@@ -315,7 +321,14 @@ class EntityErrorInspector:
         decoder = (
             "grouped_bio_crf" if getattr(self.model, "crf", None) else "token_argmax"
         )
-        document_metrics = DocumentJSONInspector(metrics_schema, decoder=decoder).save(
+        document_metrics = DocumentJSONInspector(
+            metrics_schema,
+            decoder=decoder,
+            o_bias=getattr(getattr(self.model, "crf", None), "o_bias", None),
+            min_selection_confidence=getattr(
+                self.model, "min_selection_confidence", 0.35
+            ),
+        ).save(
             word_frame,
             pages,
             artifacts,

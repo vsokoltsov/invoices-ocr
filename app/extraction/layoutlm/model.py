@@ -1,9 +1,12 @@
+from collections.abc import Sequence
+
 import torch
 from torch import nn
 from transformers import AutoModel, PreTrainedModel
 
 from app.extraction.layoutlm.crf import GroupedBIOCRF
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
+from app.extraction.layoutlm.total import TotalSelector
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -43,6 +46,8 @@ class LayoutLMFieldExtractor(nn.Module):
         grouped_schema_version: int = 3,
         use_party_adapter: bool | None = None,
         use_crf: bool | None = None,
+        o_bias: Sequence[float] | None = None,
+        min_selection_confidence: float = 0.35,
     ) -> None:
         """Create a token classifier from pretrained or supplied backbone weights.
 
@@ -64,14 +69,21 @@ class LayoutLMFieldExtractor(nn.Module):
                 for new grouped models.
             use_crf: Enable grouped BIO likelihood and Viterbi decoding. None
                 enables it for new grouped models.
+            o_bias: Optional per-head O emission bias subtracted during CRF
+                decoding and marginal calculation.
+            min_selection_confidence: Minimum candidate confidence required for
+                document field selection.
 
         Raises:
-            ValueError: bbox_jitter is negative, or a multi-head layout lacks
-                canonical O and B/I label pairs.
+            ValueError: bbox_jitter is negative, min_selection_confidence or
+                o_bias is invalid, or a multi-head layout lacks canonical O and
+                B/I label pairs.
         """
         super().__init__()
         if bbox_jitter < 0:
             raise ValueError("bbox_jitter must be at least zero")
+        TotalSelector(min_selection_confidence)
+        self.min_selection_confidence = float(min_selection_confidence)
         self.bbox_jitter = bbox_jitter
         self.classifier_mode = ClassifierMode.resolve(
             classifier_mode, independent_fields
@@ -121,6 +133,11 @@ class LayoutLMFieldExtractor(nn.Module):
             use_crf = self.layout.mode == ClassifierMode.GROUPED
         self.use_crf = bool(use_crf and self.layout.mode == ClassifierMode.GROUPED)
         self.backbone.config.use_crf = self.use_crf
+        self.o_bias = GroupedBIOCRF._validate_o_bias(o_bias, self.layout.num_heads)
+        self.backbone.config.o_bias = (
+            list(self.o_bias) if self.o_bias is not None else None
+        )
+        self.backbone.config.min_selection_confidence = self.min_selection_confidence
         self.dropout = nn.Dropout(
             self.backbone.config.hidden_dropout_prob
             if classifier_dropout is None
@@ -160,6 +177,7 @@ class LayoutLMFieldExtractor(nn.Module):
                     for head in range(self.layout.num_heads)
                 ],
                 schema.id2label,
+                o_bias=self.o_bias,
             )
             if self.use_crf
             else None
@@ -232,8 +250,18 @@ class LayoutLMFieldExtractor(nn.Module):
             return logits.argmax(dim=-1)
         return self.crf.decode(logits, word_ids)
 
-    def configure_crf(self, enabled: bool) -> None:
+    def configure_crf(
+        self, enabled: bool, o_bias: Sequence[float] | None = None
+    ) -> None:
         """Enable or disable grouped CRF weights before optimizer creation."""
+        if o_bias is not None:
+            resolved_o_bias = GroupedBIOCRF._validate_o_bias(
+                o_bias, self.layout.num_heads
+            )
+            self.o_bias = resolved_o_bias
+            self.backbone.config.o_bias = (
+                list(resolved_o_bias) if resolved_o_bias is not None else None
+            )
         should_enable = bool(enabled and self.layout.mode == ClassifierMode.GROUPED)
         if should_enable and self.crf is None:
             self.crf = GroupedBIOCRF(
@@ -242,7 +270,10 @@ class LayoutLMFieldExtractor(nn.Module):
                     for head in range(self.layout.num_heads)
                 ],
                 self.layout.schema.id2label,
+                o_bias=self.o_bias,
             ).to(self.classifier.weight.device)
+        elif should_enable and self.crf is not None and o_bias is not None:
+            self.crf.o_bias = self.o_bias
         elif not should_enable:
             self.crf = None
         self.use_crf = should_enable

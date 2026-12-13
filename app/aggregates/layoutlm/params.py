@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -59,6 +60,8 @@ class LayoutLMTrainingParams:
     bbox_jitter: int = 8
     use_crf: bool = True
     explicit_use_crf: bool = False
+    o_bias: tuple[float, float, float] | None = None
+    min_selection_confidence: float = 0.35
     lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
     window_stride: int = 128
     use_official_split: bool = True
@@ -105,6 +108,20 @@ class LayoutLMTrainingParams:
             )
         if self.bbox_jitter < 0:
             raise ValueError("bbox_jitter must be at least zero")
+        if self.o_bias is not None:
+            normalized_o_bias = tuple(float(value) for value in self.o_bias)
+            if len(normalized_o_bias) != 3 or not all(
+                math.isfinite(value) for value in normalized_o_bias
+            ):
+                raise ValueError("o_bias must contain three finite floats")
+            object.__setattr__(self, "o_bias", normalized_o_bias)
+        if (
+            not math.isfinite(self.min_selection_confidence)
+            or not 0.0 <= self.min_selection_confidence <= 1.0
+        ):
+            raise ValueError(
+                "min_selection_confidence must be finite and between zero and one"
+            )
         object.__setattr__(self, "lr_scheduler", LayoutLMScheduler(self.lr_scheduler))
         object.__setattr__(self, "document_ids", selected)
         object.__setattr__(

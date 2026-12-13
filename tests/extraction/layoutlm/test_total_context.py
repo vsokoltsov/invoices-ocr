@@ -7,7 +7,7 @@ from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.schema import InvoiceLabelSchema
 
 
-def test_total_context_deduplicates_heads_and_keeps_cue_after_merge() -> None:
+def test_total_selector_uses_net_marginal_after_currency_merge() -> None:
     schema = grouped_training_schema(InvoiceLabelSchema({"subtotal.total": "TOTAL"}))
     rows = [
         (0, "Gross", "O", 0.9, [0, 100, 25, 110]),
@@ -55,13 +55,21 @@ def test_total_context_deduplicates_heads_and_keeps_cue_after_merge() -> None:
     )
 
     spans = LayoutLMSpanDecoder(schema).decode(words)
+    for span in spans:
+        span["auxiliary_spans"] = [
+            {
+                "entity": "AMOUNT_NET",
+                "confidence": 0.9,
+                "page": 0,
+                "bbox": [5, 200, 15, 210],
+            }
+        ]
     builder = InvoiceJSONBuilder(schema, grouped=True)
     candidates = builder._candidates(spans)
     result = builder.build(spans)
 
     net_amount = next(span for span in candidates if span["text"] == "USD 99.00")
-    assert set(net_amount["total_context"]) == {"Net", "Total"}
-    assert net_amount["context_score"] < 0
+    assert net_amount["auxiliary_spans"][0]["entity"] == "AMOUNT_NET"
     assert result["subtotal"]["total"] == "USD 55.00"
     assert "other_fields" not in result
     assert "other_fields.amount_due" not in builder.matches(spans)

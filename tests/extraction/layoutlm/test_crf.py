@@ -298,3 +298,52 @@ def test_grouped_crf_marginals_match_enumerated_valid_sequences():
     actual = marginals[0, 0, [1, 3, 4]][:, [0, 1, 2]]
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(actual.sum(dim=-1), torch.ones(3))
+
+
+def test_grouped_crf_o_bias_shifts_decode_and_marginals_away_from_o():
+    crf = GroupedBIOCRF(
+        [[0, 1, 2], [0, 3, 4]],
+        {0: "O", 1: "B-NAME", 2: "I-NAME", 3: "B-ADDRESS", 4: "I-ADDRESS"},
+        o_bias=(1.5, 0.0),
+    )
+    emissions = torch.tensor(
+        [
+            [
+                [[1.0, 0.2, -5.0, -9.0, -9.0], [1.0, 0.1, 0.3, -9.0, -9.0]],
+                [[1.0, -9.0, -9.0, 0.2, -5.0], [1.0, -9.0, -9.0, 0.1, 0.3]],
+            ]
+        ]
+    )
+    word_ids = torch.tensor([[0, 1]])
+
+    unbiased_decode = crf.decode(emissions, word_ids, o_bias=(0.0, 0.0))
+    biased_decode = crf.decode(emissions, word_ids)
+    assert unbiased_decode[0, 0].tolist() == [0, 0]
+    assert biased_decode[0, 0].tolist() == [1, 2]
+    assert biased_decode[0, 1].tolist() == [0, 0]
+
+    unbiased_marginals = crf.marginals(emissions, word_ids, o_bias=(0.0, 0.0))
+    biased_marginals = crf.marginals(emissions, word_ids)
+    adjusted = emissions.clone()
+    adjusted[:, 0, :, 0] -= 1.5
+    torch.testing.assert_close(
+        biased_marginals,
+        crf.marginals(adjusted, word_ids, o_bias=(0.0, 0.0)),
+    )
+    assert biased_marginals[0, 0, 0, 0] < unbiased_marginals[0, 0, 0, 0]
+    assert biased_marginals[0, 0, 0, 1] > unbiased_marginals[0, 0, 0, 1]
+    torch.testing.assert_close(biased_marginals[0, 1], unbiased_marginals[0, 1])
+
+    override_decode = crf.decode(emissions, word_ids, o_bias=(0.0, 1.5))
+    assert override_decode[0, 0].tolist() == [0, 0]
+    assert override_decode[0, 1].tolist() == [3, 4]
+
+
+@pytest.mark.parametrize("bad_o_bias", [(0.1,), (0.1, float("nan"))])
+def test_grouped_crf_rejects_invalid_o_bias(bad_o_bias):
+    with pytest.raises(ValueError, match="o_bias"):
+        GroupedBIOCRF(
+            [[0, 1, 2], [0, 3, 4]],
+            {0: "O", 1: "B-NAME", 2: "I-NAME", 3: "B-ADDRESS", 4: "I-ADDRESS"},
+            o_bias=bad_o_bias,
+        )

@@ -1,5 +1,6 @@
 """Linear-chain BIO CRF for grouped LayoutLM heads."""
 
+import math
 from collections.abc import Iterator, Sequence
 from typing import NamedTuple
 
@@ -22,21 +23,30 @@ class GroupedBIOCRF(nn.Module):
     """Learn one constrained linear-chain CRF for each grouped output head."""
 
     def __init__(
-        self, head_label_ids: list[list[int]], id2label: dict[int, str]
+        self,
+        head_label_ids: list[list[int]],
+        id2label: dict[int, str],
+        o_bias: Sequence[float] | None = None,
     ) -> None:
         """Create transition scores and masks for each head's local BIO labels.
 
         Args:
             head_label_ids: Global label IDs in local head order.
             id2label: Global label ID to BIO tag mapping.
+            o_bias: Optional per-head O emission bias subtracted during
+                decoding and marginal computation.
 
         Raises:
-            ValueError: A head has no labels, or no heads are supplied.
+            ValueError: A head has no labels, no heads are supplied, or
+                o_bias does not match the head count or contains non-finite values.
         """
         super().__init__()
         if not head_label_ids or any(not ids for ids in head_label_ids):
             raise ValueError("Every CRF head must contain labels")
         self.head_label_ids = tuple(tuple(ids) for ids in head_label_ids)
+        self.o_bias: tuple[float, ...] | None = self._validate_o_bias(
+            o_bias, len(self.head_label_ids)
+        )
         self.transitions = nn.ParameterList()
         num_global_labels = max(id2label) + 1
         for head_index, ids in enumerate(self.head_label_ids):
@@ -62,6 +72,22 @@ class GroupedBIOCRF(nn.Module):
                 f"global_to_local_{head_index}", global_to_local, persistent=False
             )
             self.transitions.append(nn.Parameter(torch.zeros(len(ids), len(ids))))
+
+    @staticmethod
+    def _validate_o_bias(
+        o_bias: Sequence[float] | None, num_heads: int
+    ) -> tuple[float, ...] | None:
+        """Validate optional per-head O emission bias values."""
+        if o_bias is None:
+            return None
+        values = tuple(float(value) for value in o_bias)
+        if len(values) != num_heads:
+            raise ValueError(
+                f"o_bias length ({len(values)}) must match num_heads ({num_heads})"
+            )
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("o_bias values must be finite")
+        return values
 
     @staticmethod
     def _allowed_transitions(tags: list[str]) -> torch.Tensor:
@@ -280,20 +306,27 @@ class GroupedBIOCRF(nn.Module):
         )[0]
 
     @torch.no_grad()
-    def decode(self, emissions: torch.Tensor, word_ids: torch.Tensor) -> torch.Tensor:
+    def decode(
+        self,
+        emissions: torch.Tensor,
+        word_ids: torch.Tensor,
+        o_bias: Sequence[float] | None = None,
+    ) -> torch.Tensor:
         """Decode first subtokens with Viterbi and return global label IDs.
 
         Args:
             emissions: Global label scores with shape [batch, heads, tokens, labels].
             word_ids: OCR word IDs with shape [batch, tokens]. Negative IDs
                 identify tokens that have no OCR word.
+            o_bias: Optional per-head O emission bias override subtracted from
+                local O (index 0) emissions.
 
         Returns:
             Global label IDs with shape [batch, heads, tokens]. Positions that
             are not first subtokens contain O (zero).
 
         Raises:
-            ValueError: Emission and word ID shapes do not align.
+            ValueError: Emission and word ID shapes do not align, or o_bias is invalid.
         """
         if emissions.ndim != 4 or word_ids.ndim != 2:
             raise ValueError("Grouped CRF decoding expects [B,H,T,C] and [B,T]")
@@ -303,10 +336,17 @@ class GroupedBIOCRF(nn.Module):
         ):
             raise ValueError("CRF emissions and word IDs do not align")
 
+        active_o_bias = (
+            self._validate_o_bias(o_bias, len(self.head_label_ids))
+            if o_bias is not None
+            else self.o_bias
+        )
         device = emissions.device
         predictions = torch.zeros(emissions.shape[:3], dtype=torch.long, device=device)
         for head_index, packed in self._pack_word_emissions(emissions, word_ids):
             packed_emissions, packed_mask, rows, columns, _, _ = packed
+            if active_o_bias is not None and active_o_bias[head_index] != 0.0:
+                packed_emissions[..., 0] -= active_o_bias[head_index]
             lengths_cpu = packed_mask.sum(dim=1).tolist()
             global_ids_tuple = self.head_label_ids[head_index]
             paths = self._batched_viterbi(
@@ -360,7 +400,10 @@ class GroupedBIOCRF(nn.Module):
 
     @torch.no_grad()
     def marginals(
-        self, emissions: torch.Tensor, word_ids: torch.Tensor
+        self,
+        emissions: torch.Tensor,
+        word_ids: torch.Tensor,
+        o_bias: Sequence[float] | None = None,
     ) -> torch.Tensor:
         """Compute exact token marginal posteriors P(y_t = c | x) on first subtokens.
 
@@ -368,13 +411,15 @@ class GroupedBIOCRF(nn.Module):
             emissions: Global label scores with shape [batch, heads, tokens, labels].
             word_ids: OCR word IDs with shape [batch, tokens]. Negative IDs
                 identify tokens that have no OCR word.
+            o_bias: Optional per-head O emission bias override subtracted from
+                local O (index 0) emissions.
 
         Returns:
             Global label probabilities in [0, 1] with shape [batch, heads, tokens, labels].
             Positions that are not first subtokens contain zeros.
 
         Raises:
-            ValueError: Emission and word ID shapes do not align.
+            ValueError: Emission and word ID shapes do not align, or o_bias is invalid.
         """
         if emissions.ndim != 4 or word_ids.ndim != 2:
             raise ValueError("Grouped CRF marginals expect [B,H,T,C] and [B,T]")
@@ -384,10 +429,17 @@ class GroupedBIOCRF(nn.Module):
         ):
             raise ValueError("CRF emissions and word IDs do not align")
 
+        active_o_bias = (
+            self._validate_o_bias(o_bias, len(self.head_label_ids))
+            if o_bias is not None
+            else self.o_bias
+        )
         emissions_fp32 = emissions.float()
         probabilities = torch.zeros_like(emissions_fp32)
         for head_index, packed in self._pack_word_emissions(emissions_fp32, word_ids):
             packed_emissions, packed_mask, rows, columns, row_idx, dst_col = packed
+            if active_o_bias is not None and active_o_bias[head_index] != 0.0:
+                packed_emissions[..., 0] -= active_o_bias[head_index]
             global_ids = self.get_buffer(f"global_ids_{head_index}")
             local_probs = self._batched_marginals(
                 packed_emissions,

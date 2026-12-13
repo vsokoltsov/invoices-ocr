@@ -103,6 +103,16 @@ def add_config_options(
                 default=default,
                 help=field.description,
             )
+        elif name == "O_BIAS":
+            parser.add_argument(
+                option_name(name),
+                dest=name,
+                nargs=3,
+                type=float,
+                default=default,
+                help=field.description,
+                metavar=("HEAD0", "HEAD1", "HEAD2"),
+            )
         else:
             parser.add_argument(
                 option_name(name),

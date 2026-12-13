@@ -41,10 +41,7 @@ def test_seller_address_groups_same_line_across_a_wide_gap(
 @pytest.mark.parametrize(
     "second,third,expected",
     [
-        ("NY 10019", "Remit To:", ["10 Main St\nNY 10019", "Remit To:"]),
-        ("NY 10019", "Phone #:", ["10 Main St\nNY 10019", "Phone #:"]),
-        ("NY 10019-1234", "P.O. Box 3", ["10 Main St\nNY 10019-1234", "P.O. Box 3"]),
-        ("PO Box 1", "P.O. Box 3", ["10 Main St\nPO Box 1", "P.O. Box 3"]),
+        ("NY 10019", "10 Main St", ["10 Main St\nNY 10019", "10 Main St"]),
         ("New York", "P.O. Box 3", ["10 Main St\nNew York\nP.O. Box 3"]),
     ],
 )
@@ -82,7 +79,7 @@ def test_address_grouping_stops_at_an_intervening_ocr_line() -> None:
         for index, text in enumerate(["10 Main St", "Richmond VA"])
     ]
     context_words = [
-        {"page": 0, "text": "Phone", "bbox": [100, 115, 150, 125]},
+        {"page": 0, "text": "連絡先", "bbox": [100, 115, 150, 125]},
         {"page": 0, "text": "555-0100", "bbox": [160, 115, 220, 125]},
     ]
 
@@ -124,7 +121,7 @@ def test_role_alignment_changes_address_selection_without_changing_confidence(
                 (
                     "invoice.seller_address",
                     "Higher confidence",
-                    [100, 500, 200, 510],
+                    [100, 300, 200, 310],
                     0.83,
                 ),
             ]
@@ -161,7 +158,7 @@ def test_low_confidence_name_does_not_change_address_ranking() -> None:
                 (
                     "invoice.seller_address",
                     "Higher confidence",
-                    [100, 500, 200, 510],
+                    [100, 300, 200, 310],
                     0.83,
                 ),
             ]

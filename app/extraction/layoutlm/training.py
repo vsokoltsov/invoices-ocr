@@ -237,6 +237,10 @@ class OCRInvoiceTraining(
                     max_length=len(self.train_loader.dataset[0]["input_ids"]),
                     independent_fields=getattr(self.model, "independent_fields", False),
                     checkpoint_metric=self.checkpoint_metric,
+                    o_bias=getattr(self.model, "o_bias", None),
+                    min_selection_confidence=getattr(
+                        self.model, "min_selection_confidence", 0.35
+                    ),
                 ),
             ),
         )

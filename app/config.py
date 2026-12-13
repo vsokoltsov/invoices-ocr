@@ -1,6 +1,7 @@
+import math
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMScheduler
@@ -251,6 +252,17 @@ class LayoutLMConfig(BaseSettings):
         default=True,
         description="Use the grouped BIO CRF decoder and loss when grouped heads are active.",
     )
+    O_BIAS: tuple[float, float, float] | None = Field(
+        default=None,
+        description="Optional per-head O emission bias subtracted during grouped CRF decoding.",
+    )
+    MIN_SELECTION_CONFIDENCE: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        description="Minimum candidate confidence required for document field selection; zero disables confidence filtering.",
+    )
     LR_SCHEDULER: LayoutLMScheduler = Field(
         default=LayoutLMScheduler.COSINE, description="Learning rate decay schedule."
     )
@@ -262,6 +274,16 @@ class LayoutLMConfig(BaseSettings):
     USE_OFFICIAL_SPLIT: bool = Field(
         default=True, description="Use official DocILE partitions when available."
     )
+
+    @field_validator("O_BIAS")
+    @classmethod
+    def _validate_o_bias(
+        cls, value: tuple[float, float, float] | None
+    ) -> tuple[float, float, float] | None:
+        """Reject nonfinite O bias values."""
+        if value is not None and not all(math.isfinite(item) for item in value):
+            raise ValueError("O_BIAS values must be finite")
+        return value
 
 
 class BertPytorchDebugConfig(BaseSettings):

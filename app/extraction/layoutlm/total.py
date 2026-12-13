@@ -6,12 +6,18 @@ from dataclasses import dataclass
 from decimal import Decimal
 from statistics import median
 
+from babel.numbers import list_currencies
+
 from app.extraction.layoutlm.occurrence import (
     FieldOccurrenceEvaluator,
     FieldValueNormalizer,
 )
 
-_CURRENCY_MARKERS = {"$", "us$", "usd", "eur", "gbp", "€", "£"}
+_CURRENCY_CODES = list_currencies()
+_CURRENCY_MARKERS = {"$", "us$", "€", "£"} | {code.lower() for code in _CURRENCY_CODES}
+_CURRENCY_EDGE = re.compile(
+    r"^([a-zA-Z]{2,3})(?=\s*[-+.(\d])|(?<=[\d.)])\s*([a-zA-Z]{2,3})$"
+)
 _DECIMAL_FORM = re.compile(r"(?:\d+|\d{1,3}(?:,\d{3})+)\.(\d{0,2})")
 
 
@@ -68,14 +74,17 @@ class TotalCandidateMerger:
                     key = (word.get("word_index", word["text"]), tuple(word["bbox"]))
                     words.setdefault(key, word)
             span["source_words"] = list(words.values())
-        contextual = max(
-            (member for member in (left, right) if "context_score" in member),
-            key=lambda member: abs(member["context_score"]),
-            default=None,
-        )
-        if contextual is not None:
-            span["context_score"] = contextual["context_score"]
-            span["total_context"] = contextual.get("total_context", [])
+        if "auxiliary_spans" in left or "auxiliary_spans" in right:
+            signals = {}
+            for member in (left, right):
+                for signal in member.get("auxiliary_spans", []):
+                    key = (signal["entity"], signal["page"], tuple(signal["bbox"]))
+                    if (
+                        key not in signals
+                        or signal["confidence"] > signals[key]["confidence"]
+                    ):
+                        signals[key] = signal
+            span["auxiliary_spans"] = list(signals.values())
         return span
 
     def merge(self, entities: list[dict]) -> list[dict]:
@@ -122,6 +131,7 @@ class _Candidate:
     span: dict
     amount: Decimal | None
     well_formed: bool
+    currency_code: bool
     truncated_prefix: str | None
     rank: int
 
@@ -129,14 +139,25 @@ class _Candidate:
     def parse(cls, span: dict, rank: int) -> "_Candidate":
         """Record whether the text is complete or can match an amount prefix."""
         text = span["text"]
-        amount = FieldValueNormalizer.canonical_amount(text)
-        match = _DECIMAL_FORM.fullmatch(FieldValueNormalizer.strip_currency(text))
+        number = text.strip()
+        marker = _CURRENCY_EDGE.search(number)
+        currency_code = False
+        if marker:
+            code = (marker[1] or marker[2]).upper()
+            currency_code = code in _CURRENCY_CODES
+            if currency_code or (
+                len(code) == 2
+                and any(item.startswith(code) for item in _CURRENCY_CODES)
+            ):
+                number = number[: marker.start()] + number[marker.end() :]
+        amount = FieldValueNormalizer.canonical_amount(number)
+        match = _DECIMAL_FORM.fullmatch(FieldValueNormalizer.strip_currency(number))
         well_formed = match is not None and len(match[1]) == 2
         prefix = None
         if amount is not None and match is not None and not well_formed:
             digits = len(match[1])
             prefix = f"{amount:.2f}"[: -(2 - digits)]
-        return cls(span, amount, well_formed, prefix, rank)
+        return cls(span, amount, well_formed, currency_code, prefix, rank)
 
 
 @dataclass(frozen=True)
@@ -230,11 +251,17 @@ class TotalSelector:
                 if confidence >= threshold or len(pages) >= 2:
                     eligible.append(cluster)
                     break
-        cluster = max(eligible or clusters, key=self._cluster_score)
+        pool = eligible or clusters
+        best_single = max(
+            (members[0].span["confidence"] for members in pool if len(members) == 1),
+            default=None,
+        )
+        cluster = max(pool, key=lambda group: self._cluster_score(group, best_single))
         winner = max(
             cluster,
             key=lambda member: (
                 member.well_formed,
+                member.currency_code,
                 member.span["confidence"],
                 -member.rank,
             ),
@@ -242,24 +269,40 @@ class TotalSelector:
         return winner.span["text"]
 
     @staticmethod
-    def _cluster_score(cluster: list[_Candidate]) -> tuple[float, int, int, float]:
-        """Give agreement, nearby total wording, and lower-page position soft weight."""
+    def _net_score(span: dict) -> float:
+        """Return the largest net-amount marginal on the candidate row."""
+        box = span["bbox"]
+        score = 0.0
+        for signal in span.get("auxiliary_spans", []):
+            if signal["entity"] != "AMOUNT_NET" or signal["page"] != span["page"]:
+                continue
+            other = signal["bbox"]
+            overlap = min(box[3], other[3]) - max(box[1], other[1])
+            height = min(box[3] - box[1], other[3] - other[1])
+            if height > 0 and overlap >= 0.5 * height and signal["confidence"] >= 0.5:
+                score = max(score, signal["confidence"])
+        return score
+
+    @classmethod
+    def _cluster_score(
+        cls, cluster: list[_Candidate], best_single: float | None
+    ) -> tuple[float, int, float, int]:
+        """Rank comparable amounts by agreement, confidence, and vertical position."""
         members = [candidate.span for candidate in cluster]
-        confidence = sum(span["confidence"] for span in members) / len(members)
-        consensus = min(0.12, 0.04 * (len(members) - 1))
-        context = sum(span.get("context_score", 0.0) for span in members) / len(members)
-        last_page = max(span["page"] for span in members)
-        page_count = max(1, last_page + 1)
-        lower_position = max(
-            min(1.0, max(0.0, span["bbox"][1] / 1000)) for span in members
+        confidence = max(
+            span["confidence"] - 0.12 * cls._net_score(span) for span in members
         )
+        if (
+            len(members) >= 2
+            and cluster[0].amount is not None
+            and best_single is not None
+            and best_single - max(span["confidence"] for span in members) <= 0.15
+        ):
+            confidence += 0.10
+        lower_position = max(span["bbox"][1] / 1000 for span in members)
         return (
-            confidence
-            + consensus
-            + 0.12 * context
-            + 0.03 * (last_page / page_count)
-            + 0.02 * lower_position,
-            len({span["page"] for span in members}),
-            last_page,
-            -float(min(span["start"] for span in members)),
+            confidence,
+            len(members),
+            lower_position,
+            -min(member.rank for member in cluster),
         )
