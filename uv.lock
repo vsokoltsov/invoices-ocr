@@ -2523,6 +2523,7 @@ name = "ocr"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "babel" },
     { name = "captum" },
     { name = "clearml" },
     { name = "datasets" },
@@ -2559,6 +2560,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "babel", specifier = ">=2.17.0" },
     { name = "captum", specifier = ">=0.9.0" },
     { name = "clearml", specifier = ">=2.2.0" },
     { name = "datasets", specifier = ">=5.1.0" },
