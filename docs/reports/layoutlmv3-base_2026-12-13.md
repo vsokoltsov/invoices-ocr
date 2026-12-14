@@ -319,3 +319,179 @@
    - Train 10 uninterrupted epochs (`batch_size=16`, `lr=2e-05`) with `party_adapter` at `1.0x` backbone LR (`2e-05`), `classifier.*` + `crf.*` at `2.5x` (`5e-05`, `weight_decay=0.0` on `crf.*`), and balanced per-head `O` weights `(0.52, 0.60, 0.52)`.
    - Publish the resulting frozen model to ClearML and record the final summary in `docs/models/layoutlm.md`.
 
+---
+
+## Run 3: `layoutlm_grouped_v5_20261213_154112`
+
+### 1. Run Metadata & Experimental Comparability
+
+- **Artifact directory**: `data/interim/layoutlm_grouped_v5_20261213_154112`
+- **ClearML task**: `9107694dd49341f495531b6efb4b5a9b` (`best.pt` uploaded, `480.48 MB`)
+- **Initialization**: Pretrained `microsoft/layoutlmv3-base` backbone (`initial_epoch=0`, full 10-epoch training from scratch on 1x NVIDIA L40)
+- **Direct held-out test baselines (identical `479`-doc test split)**:
+  - `data/interim/layoutlm_grouped_v4_continued_20261213_132748` (`v4_continued`, Run 2 above, epoch 5 `best.pt`, English regex cues active in `prediction_contract=v5`)
+  - `data/interim/layoutlm_grouped_v2_20261207_102745` (`v2`, 2026-12-07, non-CRF cross-entropy baseline, epoch 8)
+- **Optimization & Stage-5 changes**: `num_epoch=10` (all 10 epochs completed; `early_stopping_patience=10`, `~10 min/epoch`, `1h 39m` total), `batch_size=16` (`533` steps/epoch), `learning_rate=2e-05` (`party_adapter.*` kept at `1.0x` backbone LR = `2e-05`; `classifier.*` and `crf.*` at `2.5x` = `5e-05`, `weight_decay=0.0` on `crf.*`), per-head `O` weights `(0.52, 0.60, 0.52)`, `o_bias=[0.0, 0.0, 0.0]` (offline validation grid-search was not run prior to training), `min_selection_confidence=0.35`, `lr_scheduler=cosine`, `weight_decay=0.02`, `warmup_ratio=0.1`, `checkpoint_metric=document_hybrid`, `random_seed=42`.
+- **Comparability checks**:
+  1. **Cohort & split identity vs. `v2` and `v4_continued` (`True` — exact match)**: Fresh `preprocess layoutlm` produced the identical `5,394` accepted documents (`train=4,421`, `val=494`, `test=479`, `train_val_vendor_overlap = 0.00`).
+  2. **Epoch alignment & premature checkpoint trap (`epoch = 2` selected vs. `epoch = 6` `val_entity_f1` peak)**: Both `output/test_metrics.json` and `diagnostics/test/` (`entity_errors=1952`, `epoch=2`) were exported consistently from `output/best.pt` (`epoch=2`, verified inside `best.pt` metadata). `summarize_run.py` flags an epoch-mismatch warning because `validation_entity_f1` peaked at **epoch `6`** (`0.8155`, `val_loss = 0.0413`) and `validation_macro_f1` peaked at **epoch `8`** (`0.7946`), whereas `checkpoint_metric=document_hybrid` (`0.65 * entity_f1 + 0.20 * candidate_recall + 0.15 * normalized_document_accuracy`) peaked at **epoch `2` (`0.6970`)** right after warmup (`1,066` steps) and was never overtaken (`0.6886` at epoch `6`, `0.6906` at epoch `7`, `0.6900` at epoch `10`). Consequently, all held-out test metrics below reflect an **undertrained epoch-2 checkpoint**.
+  3. **Contracts**: `metric_contract=ocr_word_field_window_strict_iob2_v1`, document `metric_contract=document_field_occurrence_whitespace_page_iou_0.5_v1`, **`prediction_contract=v6`** (all hardcoded English keyword regexes removed from `prediction.py`, `total.py`, and `address.py`; Head-2 `AMOUNT_NET`/`AMOUNT_DUE` marginals + language-agnostic 2D geometry + ISO-4217 currencies active).
+  4. **Low-support warning**: `ACCOUNT_NUMBER` has `9` test entity spans across `7` documents (`9` validation spans) and `TAX` has `45` test spans across `38` documents (`27` validation spans).
+
+---
+
+### 2. Training & Validation Dynamics (`epochs 1..10`)
+
+| Epoch | Train Loss | Val Loss | Val Entity P / R / F1 | Val Macro Entity F1 | Val Spatial Occ F1 | Val Candidate Recall | Val Norm Doc Acc | `document_hybrid` | Val `extra / missed / boundary / wrong_field` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.3253 | 0.0757 | 65.38% / 76.43% / 70.47% | 54.74% | 67.26% | 63.95% | 11.34% | 0.6030 | `1208 / 398 / 728 / 669` |
+| **2 (`best.pt`)** | **0.0438** | **0.0537** | **77.87% / 85.01% / 81.28%** | **68.15%** | **77.49%** | **68.56%** | **21.05%** | **0.6970** | **`816 / 337 / 418 / 265`** |
+| 3 | 0.0311 | 0.0451 | 78.23% / 84.15% / 81.08% | 69.32% | 78.18% | 67.91% | 20.24% | 0.6932 | `716 / 358 / 383 / 384` |
+| 4 | 0.0241 | 0.0466 | 76.98% / 83.92% / 80.30% | 77.98% | 77.90% | 67.68% | 19.43% | 0.6864 | `780 / 295 / 408 / 448` |
+| 5 | 0.0197 | 0.0459 | 75.52% / 85.22% / 80.08% | 77.81% | 77.51% | 68.37% | 18.62% | 0.6852 | `875 / 239 / 385 / 489` |
+| 6 | 0.0167 | **0.0413** | **79.77% / 83.41% / 81.55%** | 78.17% | 78.46% | 67.42% | 15.79% | 0.6886 | `665 / 416 / 348 / 341` |
+| 7 | 0.0141 | 0.0454 | 76.57% / 84.35% / 80.27% | 77.32% | 77.61% | 68.17% | **21.66%** | 0.6906 | `775 / 267 / 389 / 513` |
+| 8 | 0.0125 | 0.0414 | 78.44% / 83.90% / 81.08% | **79.46%** | 78.87% | 67.39% | 18.83% | 0.6900 | `666 / 306 / 389 / 475` |
+| 9 | 0.0114 | 0.0426 | 79.29% / 83.26% / 81.22% | 79.23% | **79.06%** | 67.09% | 18.42% | 0.6898 | `609 / 342 / 369 / 485` |
+| 10 | 0.0108 | 0.0427 | 79.10% / 83.24% / 81.12% | 78.99% | 78.99% | 67.09% | 19.03% | 0.6900 | `615 / 339 / 370 / 493` |
+
+![Learning Curves](assets/layoutlmv3-base_2026-12-13/run_3_layoutlm_grouped_v5_20261213_154112/learning_curves.png)
+
+- **Two distinct optimization phenomena governed the curve**:
+  1. **Scalar & rare fields converged cleanly in epochs `4..9`, NOT epoch `2`**: On validation, `ACCOUNT_NUMBER` F1 jumped from `0.00%` (epochs `1..3`) to `80.00%` (epoch `4`) and `66.67%–70.59%` (epochs `5..10`); `TAX` F1 climbed `+30.53 pp` from `45.33%` (epoch `2`) to `75.86%` (epoch `9`); `TOTAL` F1 climbed `+8.02 pp` from `68.56%` (epoch `2`) to `76.58%` (epoch `8`); `INVOICE_DATE` reached `92.80%` (epoch `8`); and `INVOICE_NUMBER` reached `89.74%` (epoch `10`).
+  2. **Backbone `lr = 2e-05` still triggered epoch `4..10` party-role (`CLIENT` <-> `SELLER`) overfitting**: Even with `party_adapter.*` kept at `1.0x` backbone LR (`2e-05`), validation `wrong_field` swaps nearly doubled after epoch `2` (`265 -> 384 -> 448..513`), reproducing Run 1's (`lr = 2e-05`) epoch-4 collapse (`276 -> 325 -> 526..563`). In contrast, Run 2 (`v4_continued`, `lr = 1e-05`) kept validation `wrong_field` down to `391` and reached `val_entity_f1 = 82.28%` (`document_hybrid = 0.7027`). Because late epochs lost party-role precision while epoch `2` benefited from an unpenalized `candidate_recall` spike (`68.56%` with `816` `extra` false positives), `best.pt` remained locked at **epoch `2`**.
+
+---
+
+### 3. Held-Out Test Metrics (`n = 479` Documents, Evaluated on Epoch-2 `best.pt`)
+
+- **Strict BIO Entity Micro (`test_metrics.json`)**: Precision = `75.81%`, Recall = `80.42%`, **F1 = `78.05%`** (`-6.11 pp` vs `v4_continued` `84.16%`; `-6.41 pp` vs `v2` `84.46%`)
+- **Strict BIO Entity Macro**: Precision = `65.34%`, Recall = `71.38%`, **F1 = `67.91%`** (`-13.88 pp` vs `v4_continued` `81.79%`, pulled down heavily by `ACCOUNT_NUMBER = 0.00%` at epoch `2`)
+- **Invalid BIO Transition Rate**: **`0.0000`** (`0 / 431,259` word-head decisions)
+
+#### Per-Entity Strict BIO Scores (`v5` Epoch-2 `best.pt` vs. `v4_continued` Epoch-5 & `v2` Epoch-8)
+
+| Entity | `v5` Precision | `v5` Recall | `v5` F1 | `v4_continued` F1 | `v2` F1 | Delta (`v5 - v4c`) | Support |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `CLIENT_ADDRESS` | 84.30% | 85.98% | **85.13%** | 89.58% | 89.53% | -4.45 pp | 849 |
+| `INVOICE_DATE` | 78.03% | **92.99%** | **84.85%** | 89.07% | 90.06% | -4.22 pp | 485 |
+| `INVOICE_NUMBER` | 79.75% | 90.28% | **84.69%** | 87.27% | 86.78% | -2.58 pp | 432 |
+| `CLIENT_NAME` | 73.56% | 80.37% | **76.81%** | 82.42% | 85.08% | -5.61 pp | 540 |
+| `SELLER_ADDRESS` | 77.50% | 71.32% | **74.28%** | 83.52% | 82.13% | -9.24 pp | 816 |
+| `TOTAL` | 63.41% | **87.88%** | **73.67%** | 77.19% | 79.26% | -3.52 pp | 495 |
+| `SELLER_NAME` | 74.07% | 64.75% | **69.10%** | 79.50% | 78.51% | -10.40 pp | 644 |
+| `TAX` | 57.41% | 68.89% | **62.63%** | 73.91% | 77.89% | -11.28 pp | 45 *(low support)* |
+| `ACCOUNT_NUMBER` | 0.00% | 0.00% | **0.00%** | 73.68% | 66.67% | -73.68 pp | 9 *(low support)* |
+| **micro avg** | **75.81%** | **80.42%** | **78.05%** | **84.16%** | **84.46%** | **-6.11 pp** | **4,315** |
+| **macro avg** | **65.34%** | **71.38%** | **67.91%** | **81.79%** | **81.74%** | **-13.88 pp** | **4,315** |
+| **weighted avg** | **76.13%** | **80.42%** | **77.84%** | **84.12%** | **84.41%** | **-6.28 pp** | **4,315** |
+
+![Per-Entity Strict BIO F1](assets/layoutlmv3-base_2026-12-13/run_3_layoutlm_grouped_v5_20261213_154112/entity_f1.png)
+
+#### Document-Level & Occurrence Metrics (`n = 479` Held-Out Test Documents)
+
+| Aggregate Metric | `v2` (CE + Regex) | `v4_continued` (Ep 5 + Regex) | `v5` (Ep 2, Zero Regex) | Delta vs `v4c` |
+| --- | ---: | ---: | ---: | ---: |
+| Exact Document JSON Accuracy | **3.55%** (`17`) | 3.34% (`16`) | 2.71% (`13`) | -0.63 pp |
+| Whitespace Document JSON Accuracy | 9.39% (`45`) | **10.65%** (`51`) | 6.89% (`33`) | -3.76 pp |
+| **Normalized Document JSON Accuracy** | 17.75% (`85`) | **18.79%** (`90`) | 13.36% (`64`) | -5.43 pp |
+| Occurrence F1 (`IoU >= 0.5` + WS) | 56.60% | **58.28%** | 55.03% (`P=51.79%, R=58.69%`) | -3.25 pp |
+| **Spatial Occurrence F1 (`IoU >= 0.5`)** | **79.12%** | 78.77% | 73.87% (`P=69.53%, R=78.79%`) | -4.90 pp |
+| Candidate Recall (`2,904` expected fields) | 67.32% | **67.98%** | 64.81% (`1,882 / 2,904`) | -3.17 pp |
+
+| Field | Expected | `v5` WS Acc | `v4c` WS Acc | `v5` Norm Acc | `v4c` Norm Acc | Norm Delta (`v5 - v4c`) | `v5` Missing (`v4c`) | `v5` Unexpected (`v4c`) | `v5` Spatial Occ F1 (`v4c`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `subtotal.total` | 445 | **81.12%** | 78.43% | **86.52%** | 84.72% | **+1.80 pp** | **17** (27) | 26 (14) | 72.17% (73.87%) |
+| `invoice.invoice_date` | 412 | 82.52% | **85.68%** | 85.44% | **88.83%** | -3.40 pp | 19 (14) | 32 (29) | 79.02% (83.10%) |
+| `invoice.invoice_number` | 365 | 77.26% | **79.18%** | 82.74% | **85.21%** | -2.47 pp | 28 (18) | **32** (35) | 76.00% (78.78%) |
+| `subtotal.tax` | 38 | 71.05% | **78.95%** | 76.32% | **89.47%** | -13.16 pp | 8 (4) | 9 (8) | 58.59% (76.09%) |
+| `invoice.client_name` | 461 | 61.82% | **65.08%** | 65.51% | **68.76%** | -3.25 pp | 37 (32) | 6 (4) | 66.05% (69.42%) |
+| `invoice.seller_name` | 421 | 51.54% | **66.27%** | 57.24% | **73.40%** | -16.15 pp | 44 (20) | **12** (14) | 66.90% (72.45%) |
+| `invoice.client_address` | 387 | 41.86% | **45.99%** | 57.11% | **62.27%** | -5.17 pp | **12** (12) | 11 (9) | 84.00% (92.42%) |
+| `invoice.seller_address` | 368 | 33.15% | **36.96%** | 49.46% | **52.99%** | -3.53 pp | 12 (7) | **11** (16) | 78.17% (85.42%) |
+| `payment_instructions.account_number` | 7 | 0.00% | **42.86%** | 0.00% | **57.14%** | -57.14 pp | 7 (2) | **0** (1) | 0.00% (73.68%) |
+
+---
+
+### 4. Three-Layer Field Error Analysis & Span-Error Breakdown (`n = 479` Test Split)
+
+| Field | Expected | Layer 0: WS Match | Layer 1a: +Format/Num Eq | Layer 1b: +ANLS>=0.90 | Layer 2: Selection Err (`v4c -> v5`) | Layer 3a: Missing (`v4c -> v5`) | Layer 3b: Model/Boundary Err (`v4c -> v5`) | Unexpected (`v4c -> v5`) | Mean ANLS (`v4c -> v5`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `invoice.client_address` | 387 | 162 (41.9%) | 59 | 78 | **0** (`0 -> 0`) | **12** (`12 -> 12`) | 76 (`55 -> 76`) | 11 (`9 -> 11`) | 0.876 (`0.911 -> 0.876`) |
+| `invoice.client_name` | 461 | 285 (61.8%) | 17 | 27 | 8 (`1 -> 8`) | 37 (`32 -> 37`) | 87 (`84 -> 87`) | 6 (`4 -> 6`) | 0.803 (`0.822 -> 0.803`) |
+| `invoice.seller_address` | 368 | 122 (33.2%) | 56 | 80 | 26 (`20 -> 26`) | 12 (`7 -> 12`) | 72 (`63 -> 72`) | **11** (`16 -> 11`) | 0.871 (`0.899 -> 0.871`) |
+| `invoice.seller_name` | 421 | 217 (51.5%) | 22 | 24 | 17 (`16 -> 17`) | 44 (`20 -> 44`) | 97 (`53 -> 97`) | **12** (`14 -> 12`) | 0.751 (`0.863 -> 0.751`) |
+| `invoice.invoice_number` | 365 | 282 (77.3%) | 20 | 3 | **3** (`7 -> 3`) | 28 (`18 -> 28`) | 29 (`26 -> 29`) | **32** (`35 -> 32`) | 0.876 (`0.898 -> 0.876`) |
+| `invoice.invoice_date` | 412 | 340 (82.5%) | 12 | 1 | 11 (`3 -> 11`) | 19 (`14 -> 19`) | 29 (`28 -> 29`) | 32 (`29 -> 32`) | 0.916 (`0.937 -> 0.916`) |
+| `payment_instructions.account_number` | 7 | 0 (0.0%) | 0 | 0 | **0** (`0 -> 0`) | 7 (`2 -> 7`) | **0** (`0 -> 0`) | **0** (`1 -> 0`) | 0.000 (`0.671 -> 0.000`) |
+| `subtotal.tax` | 38 | 27 (71.1%) | 2 | 0 | 1 (`0 -> 1`) | 8 (`4 -> 8`) | **0** (`0 -> 0`) | 9 (`8 -> 9`) | 0.762 (`0.872 -> 0.762`) |
+| `subtotal.total` | 445 | **361 (81.1%)** | 24 | 0 | 20 (`10 -> 20`) | **17** (`27 -> 17`) | **23** (`30 -> 23`) | 26 (`14 -> 26`) | **0.909** (`0.886 -> 0.909`) |
+
+![Field Error Decomposition](assets/layoutlmv3-base_2026-12-13/run_3_layoutlm_grouped_v5_20261213_154112/field_error_decomposition.png)
+
+| Label | `v5` `extra` (`v2` / `v4c`) | `v5` `missed` (`v2` / `v4c`) | `v5` `boundary` (`v2` / `v4c`) | `v5` `wrong_field` (`v2` / `v4c`) |
+| --- | ---: | ---: | ---: | ---: |
+| `CLIENT_ADDRESS` | 52 (42 / 46) | 36 (23 / 13) | 94 (69 / 56) | 73 (80 / 67) |
+| `SELLER_ADDRESS` | 56 (52 / 65) | 73 (49 / 30) | **193** (106 / 105) | 81 (81 / 72) |
+| `SELLER_NAME` | **71** (101 / 84) | **103** (57 / 89) | **147** (85 / 54) | 52 (37 / 34) |
+| `CLIENT_NAME` | 89 (29 / 54) | 68 (55 / 52) | 55 (33 / 52) | 50 (37 / 34) |
+| `TOTAL` | **236** (128 / 140) | **53** (75 / 93) | 19 (7 / 3) | 3 (0 / 1) |
+| `INVOICE_DATE` | **125** (65 / 73) | 33 (30 / 37) | 3 (0 / 0) | **0** (0 / 0) |
+| `INVOICE_NUMBER` | 90 (62 / 81) | 35 (34 / 26) | 15 (4 / 10) | 1 (0 / 0) |
+| `TAX` | 23 (11 / 12) | 13 (5 / 9) | **0** (5 / 2) | 1 (0 / 1) |
+| `ACCOUNT_NUMBER` | **0** (3 / 3) | **7** (1 / 2) | **0** (4 / 0) | 2 (0 / 0) |
+| **Total** | **742** (493 / 558) | **421** (329 / 351) | **526** (313 / 282) | **263** (235 / 209) |
+
+#### Concrete Diagnostic Evidence Across All Three Error Layers
+
+1. **Stage-5 Zero-Regex Post-Processing Wins Verified on Target Test Documents**:
+   - **`subtotal.total` reached `86.52%` normalized accuracy (`+1.80 pp` over `v4_continued`, `+32` newly solved documents, `-37%` missing predictions `27 -> 17`, `mean_anls = 0.909`) without a single English keyword regex**:
+     - Multi-occurrence cluster bonus solved `a426fa31a4124962b0cd3b98` (`v4c` picked single `'$486,587.00'`; `v5` picked twice-repeated gold `'$168,694.00'`).
+     - ISO-4217 3-letter currency preference (`babel.numbers.list_currencies()`) solved `7badb3b6262b43e1b158bcb1` (`v4c` picked truncated `'631.89 US'`; `v5` picked gold `'631.89 USD'`).
+     - Head-2 `AMOUNT_NET` marginal penalty + repeat/position ranking solved `036f86baa0874467908a999d` (`'165,934.80'` -> gold `'$41,483.70'`) and `0c0b7d2c4ce74a74ac4ca19c` (`'$121.72'` -> gold `'$243.44'`).
+   - **Language-agnostic 2D spatial & clean-surface rules (`_address_score`, `_cleanest`, `_join_names`) solved target party/address failures**:
+     - Near-tie cleanliness tie-breaking solved `447b86aadf2b46a6a20e75ba` (`v4c` picked noisy scan `'...Woshington, DC 20005-2028967833'`; `v5` picked clean `'WKA Communications L.L.C. 805 15th Street, NW, Suite 805 Washington, DC 20005'`).
+     - Letterhead/name-alignment geometry solved remittance coupons without English `remit to` regexes on `2317da5362164021a7053d6a` (`'REMITTANCE ADDRESS\nOHANA MEDIA GROUP...'` -> `'OHANA MEDIA GROUP\n833 GAMBELL STREET\nANCHORAGE, AK 99501'`) and `4e8f8baef31b4f5aa23bc73a` (`'Remit payments to: Country Mountain Airwaves...'` -> `'P.O. Box 2020\nShow Low, AZ 85902'`).
+     - Tight-gap multi-line `_join_names` solved `2af423e41c0d44ebb797e2d3` (`v4c` `'Star News Digital Media, Inc.'` -> `v5` `'Michael Leahy, CEO & Editor-in-Chief Star News Digital Media, Inc.'`).
+2. **Layer-3 Extraction Regressions Driven by the Epoch-2 Checkpoint Trap (`~85%` of Net Document Losses)**:
+   - **Undertrained CRF sequence boundaries (`boundary` errors `282 -> 526`, `+86.5%`)**: At epoch `2`, `SELLER_ADDRESS` (`105 -> 193`) and `SELLER_NAME` (`54 -> 147`) suffered severe prefix/suffix bleed (`01cfcdac81ae44e8a06440ad`: `'WUGO FM 99.7 WGOH--AM/FM WUGO--FM CARTER CO. BRDCSTNG CO, INC'` vs gold `'CARTER CO. BRDCSTNG CO, INC'`; `00c87916e4a44197b45b0f8b`: `'Cumulus Broadcasting LLC and/or Cumulus Media Partners LLC,'`) and truncated multi-line blocks (`237f71477e504a598ba1aa40`: `'ELECTION IMPACT GROUP'` missing street/city lines).
+   - **Zero-recall rare entities & missing spans at epoch `2` (`184` missing fields, `184 / 184` all-`O`, `0` gated by `0.35`)**: `ACCOUNT_NUMBER` predicted `0` tokens (`7 / 7` missing), `TAX` missed `8 / 38` documents (`76.32%` norm acc), and `SELLER_NAME` missed `44 / 421` documents (`077e1dfa5d0c4c58bef7b272` `'Twin Falls\nKSVT'` and `8017c0fe7dd448d79ae3303d` `'Twin Falls\nNMVT'` both decoded as all-`O` at epoch `2`, so `_join_names` never received candidate spans).
+   - **False-positive `extra` surge from `O = 0.52` on Heads 0 & 2 (`558 -> 742`, `+33.0%`)**: Lowering `O` weight from `0.60` to `0.52` inflated `TOTAL` `extra` spans (`140 -> 236`), `INVOICE_DATE` `extra` spans (`73 -> 125`), and `CLIENT_NAME` `extra` spans (`54 -> 89`).
+3. **Localized Layer-2 & Layer-1 Interactions Under Zero-Regex `prediction_contract=v6` (`53 -> 78` Non-Normalized Selection Errors)**:
+   - On `02074e661462419cb309bd7e` and `1ab29ec9fa8f4a1cbf1a7b90`, removing `_PO_BOX` penalty shifted `seller_address` selection from gold variant #1 (`'40 WEST 23RD STREET NEW YORK, NY 10010-5201'`) to gold variant #2 (`'BOZELL WORLDWIDE, INC. P.O. BOX 198261...'`), which failed `normalized_match` only because frozen DocILE OCR misspelled `P.O.` as `P.0.` (digit zero) and `BOZELL` as `BOZBLL` (Layer-1 OCR ceiling).
+   - On `1098def593334dbca76c62a6` (`invoice.invoice_date`), dropping open-ended trailing-hyphen support from `_is_date_range` allowed `'10/29/18-'` to beat the single invoice date `'10/26/18'`.
+   - On `1203b6c41035495bbc412de6` (`subtotal.total`), epoch-2 Head-2 `AMOUNT_NET` marginals did not yet exceed `0.5` on net amount `'$8,156.87'`, allowing it to edge out gross total `'$8,634.75'`.
+
+---
+
+### 5. Definition of Done ([docs/definitions_of_done.md](../../definitions_of_done.md)) Scorecard — LayoutLMv3 Invoice Body
+
+| Criterion (`docs/definitions_of_done.md`) | Target | `v2` (Ep 8) | `v4_continued` (Ep 5) | `v5` (Ep 2 Trap) | `v5` Status |
+| --- | ---: | ---: | ---: | ---: | :---: |
+| `use_official_split` & `train_val_vendor_overlap == 0.00` | `True` / `0.00` | `True` / `0.00` | `True` / `0.00` | **`True` / `0.00`** | **PASS** |
+| `reference_leakage_in_inference` | `0` | `0` | `0` | **`0`** | **PASS** |
+| `invalid_bio_rate` (`0.000` with CRF) | `== 0.0000` | `0.0002` | `0.0000` | **`0.0000`** | **PASS** |
+| Zero hardcoded English regex anchors in selection | `0` regexes | English regex active | English regex active | **`0` English regexes (`v6`)** | **PASS (NEW)** |
+| `val_entity_f1` | `>= 0.8200` | `0.8137` | **`0.8228`** | `0.8155` (ep 6) / `0.8128` (ep 2) | **OPEN (`-0.45 pp`)** |
+| `address_spatial_occurrence_f1` (`client_address`, `seller_address`) | `>= 0.8500` | `0.8814` | **`0.8892`** | `0.8108` (`84.00%`, `78.17%`) | **REGRESSED (Ep-2 boundary)** |
+| `scalar_fields_normalized_accuracy` (`date`, `number`, `total`, `tax`) | `>= 0.8500` | `0.8813` | **`0.8706`** | `0.8275` (`total` **`86.52%`**, `tax` `76.32%`) | **REGRESSED (Ep-2 `tax`)** |
+| `test_entity_f1` | `>= 0.8500` | **`0.8446`** | `0.8416` | `0.7805` | **OPEN (`-6.95 pp`)** |
+| `test_macro_entity_f1` | `>= 0.8200` | `0.8174` | **`0.8179`** | `0.6791` (`ACCOUNT_NUMBER=0%`) | **OPEN** |
+| `party_names_normalized_accuracy` (`client_name`, `seller_name`) | `>= 0.7200` | `0.7046` | **`0.7108`** | `0.6138` (`65.51%`, `57.24%`) | **OPEN** |
+| `spatial_occurrence_f1` | `>= 0.8000` | **`0.7912`** | `0.7877` | `0.7387` | **OPEN** |
+| `normalized_document_accuracy` | `>= 0.2000` | `0.1775` | **`0.1879` (val `20.85%`)** | `0.1336` (val ep 7 **`21.66%`**) | **OPEN** |
+| `missing_field_rate_mean` | `<= 0.0400` | `0.0570` | `0.0780` (`0.0468` micro) | `0.1767` (`0.0634` micro) | **OPEN** |
+| ClearML publication + `docs/reports/` + `docs/models/` summary | All 3 | Report only | Report only | ClearML task `9107694dd49341f495531b6efb4b5a9b` + Report; `docs/models/layoutlm.md` pending | **PARTIAL** |
+
+---
+
+### 6. Root Causes & Recommended Next Actions
+
+1. **Evaluate Converged `v4_continued` (`epoch 5` `best.pt`) Offline Under `prediction_contract=v6` + Validation-Tuned `o_bias` (Zero Retraining Required)**:
+   - Because `v4_continued/output/best.pt` (`epoch 5`, trained with `schema_version=3` `AMOUNT_NET`/`AMOUNT_DUE` supervision and `(0.60, 0.60, 0.60)` `O` weights at `lr=1e-05`) is fully compatible with `prediction_contract=v6`, run `evaluate` / validation grid-search for `o_bias` (`[0.0..0.35]`) and `min_selection_confidence` (`[0.35..0.50]`) on `v4_continued/output/best.pt` **validation** split first.
+   - Restore language-agnostic trailing-hyphen date-range detection (`10/29/18-`) in `InvoiceJSONBuilder._is_date_range` (`app/extraction/layoutlm/prediction.py`) before running the single held-out test evaluation. This isolates the true converged performance of the zero-English-regex `v6` pipeline without the epoch-2 checkpoint trap, and respects `max_tuning_iterations_after_plateau <= 1` (`docs/definitions_of_done.md`).
+2. **Fix `CheckpointMetric.DOCUMENT_HYBRID` Against Early-Epoch Over-Prediction Traps (`app/extraction/layoutlm/metrics.py`)**:
+   - `0.65 * entity_f1 + 0.20 * candidate_recall + 0.15 * normalized_document_accuracy` rewards epoch-2 over-prediction (high `candidate_recall` despite `816` `extra` spans and `0%` `ACCOUNT_NUMBER` F1). Include `macro_entity_f1` and `spatial_occurrence_f1` (replacing raw `candidate_recall`) or require `epoch >= 4` when `warmup_ratio >= 0.1` so checkpoints with unlearned rare heads cannot overwrite `best.pt`.
+3. **Freeze Hyperparameter Lessons if Any Future Retraining Is Authorized**:
+   - Keep grouped per-head `O` weights at `(0.60, 0.60, 0.60)` (lowering to `0.52` added `+184` test `extra` spans) and cap backbone `learning_rate` at `1e-05` (`classifier_lr_multiplier = 2.0..2.5`) to eliminate the epoch 4–10 `CLIENT` <-> `SELLER` `wrong_field` oscillation on vendor-disjoint splits.
+   - Once the converged zero-regex evaluation is exported and published to ClearML, write the frozen extractive body benchmark entry in `docs/models/layoutlm.md` and proceed to `LayoutLMv3 — Line Items` or `mT5`.
