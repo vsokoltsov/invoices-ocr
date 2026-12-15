@@ -13,6 +13,7 @@ from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.supervision import map_public_labels, public_label_lookup
 from app.extraction.metrics import WindowMetrics
+from app.extraction.progress import timed_batches
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -38,7 +39,7 @@ class LayoutLMValidationCalibrator:
             criterion=nn.CrossEntropyLoss(ignore_index=-100),
         )
         cache = []
-        for batch in loader:
+        for batch in timed_batches(loader, "Calibration emissions"):
             labels = batch["labels"].to(self.device)
             if not (labels != -100).any():
                 continue

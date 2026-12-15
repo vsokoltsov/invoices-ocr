@@ -1,15 +1,18 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from time import perf_counter
 from typing import ClassVar, Generic, TypeVar
 
+import structlog
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
-from tqdm.auto import tqdm
 
 from app.extraction.batches import autocast_context, token_loss
+from app.extraction.progress import timed_batches
 from app.extraction.protocols import BatchAdapter, LossResult
 
+logger = structlog.get_logger()
 ResultT = TypeVar("ResultT", bound=LossResult)
 
 
@@ -92,11 +95,11 @@ class TokenClassificationEvaluation(ABC, Generic[ResultT]):
             ValueError: No supervised tokens are present.
             FloatingPointError: An evaluation loss is NaN or infinite.
         """
+        started = perf_counter()
         self.model.eval()
         self.reset()
-        progress = tqdm(loader, position=1, desc=f"Eval epoch {epoch}", leave=False)
         supervised_tokens = 0
-        for batch in progress:
+        for batch in timed_batches(loader, f"Eval epoch {epoch}"):
             labels = batch["labels"].to(self.device, non_blocking=True)
             count = int((labels != self.ignore_index).sum().item())
             if count == 0:
@@ -117,4 +120,11 @@ class TokenClassificationEvaluation(ABC, Generic[ResultT]):
             self.update(batch, logits, labels, loss)
         if supervised_tokens == 0:
             raise ValueError("Evaluation loader contains no supervised tokens.")
-        return self.compute(loader)
+        result = self.compute(loader)
+        logger.info(
+            "Evaluation completed",
+            epoch=epoch,
+            batches=len(loader),
+            elapsed_seconds=round(perf_counter() - started, 2),
+        )
+        return result

@@ -1,6 +1,7 @@
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from time import perf_counter
 from typing import ClassVar, Generic, TypeVar
 
 import pandas as pd
@@ -11,6 +12,7 @@ from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
 from app.extraction.batches import autocast_context, token_loss
+from app.extraction.progress import timed_batches
 from app.extraction.protocols import (
     BatchAdapter,
     Checkpoint,
@@ -229,10 +231,7 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         self.model.train()
         metrics = self.training_metrics
         metrics.reset()
-        progress = tqdm(
-            self.train_loader, position=1, desc=f"Train epoch {epoch}", leave=False
-        )
-        for batch in progress:
+        for batch in timed_batches(self.train_loader, f"Train epoch {epoch}"):
             labels = batch["labels"].to(self.device, non_blocking=True)
             # Empty supervision must not consume an optimizer or scheduler step.
             if not (labels != metrics.ignore_index).any():
@@ -319,14 +318,23 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
         )
         for epoch in progress:
             progress.set_description(f"Train model {epoch}/{end_epoch}")
+            started = perf_counter()
             training = self.train_one_epoch(epoch)
+            train_seconds = perf_counter() - started
+            started = perf_counter()
             validation = self.eval_one_epoch(epoch)
+            eval_seconds = perf_counter() - started
+            progress.set_postfix_str(
+                f"train={train_seconds:.2f}s, eval={eval_seconds:.2f}s", refresh=False
+            )
             if not math.isfinite(validation.score):
                 raise FloatingPointError("Validation score is not finite")
             history.append(
                 {
                     "epoch": epoch,
                     "train_loss": training.loss,
+                    "train_seconds": train_seconds,
+                    "eval_seconds": eval_seconds,
                     **{
                         f"validation_{key}": value
                         for key, value in validation.scalars.items()
@@ -337,6 +345,8 @@ class TokenClassificationTraining(ABC, Generic[TrainT, ValidationT]):
                 "Training results",
                 epoch=f"{epoch}/{end_epoch}",
                 train_loss=training.loss,
+                train_seconds=round(train_seconds, 2),
+                eval_seconds=round(eval_seconds, 2),
                 val_loss=validation.loss,
                 val_f1=validation.scalars.get("entity_f1", validation.score),
                 val_selection_score=validation.score,

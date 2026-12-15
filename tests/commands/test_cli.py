@@ -218,7 +218,12 @@ def test_model_preprocess_uses_model_dataset_path_and_shared_source_options(
     else:
         assert step.preprocessor.min_coverage == settings.LAYOUTLM.MIN_WORD_COVERAGE
     pipeline.run.assert_called_once_with()
-    assert capsys.readouterr().out.strip() == config.DATASET_PATH
+    captured = capsys.readouterr()
+    assert captured.out.strip() == config.DATASET_PATH
+    assert "stage=preprocess" in captured.err
+    timings = pd.read_csv(tmp_path / f"{model}_stage_timings.csv")
+    assert timings["stage"].tolist() == ["preprocess"]
+    assert timings["elapsed_seconds"].ge(0).all()
 
 
 @pytest.mark.parametrize(

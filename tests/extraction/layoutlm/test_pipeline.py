@@ -193,6 +193,20 @@ def test_cli_runs_actual_pipefunc_graph_and_writes_reloadable_artifacts(
         upload.assert_called_once()
 
     output = tmp_path / "results"
+    if backend == "pipefunc":
+        timings = pd.read_csv(output / "stage_timings.csv")
+        expected_stages = [
+            "load_source",
+            "prepare_run",
+            "split",
+            "preprocess",
+            "build_loaders",
+            "train",
+        ]
+        if not overfit:
+            expected_stages += ["held_out_evaluation", "publish"]
+        assert timings["stage"].tolist() == expected_stages
+        assert timings["elapsed_seconds"].ge(0).all()
     history = pd.read_csv(output / "history.csv")
     assert history["epoch"].tolist() == [1]
     assert not torch.equal(initial_weights[0], models[0].classifier.weight)

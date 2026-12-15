@@ -8,6 +8,7 @@ from torch.utils.data import DataLoader
 from app.datasets.split import DatasetsSplit
 from app.extraction.results import EvaluationResult, TrainingResult
 from app.pipelines.preprocess import PreprocessResult
+from app.pipelines.timing import StageTimings
 
 
 @dataclass
@@ -16,6 +17,7 @@ class TrainingPipeline:
 
     Attributes:
         random_seed: Seed used for document splitting.
+        timings: Recorder shared by the graph and its evaluation step.
         preprocess: Step preparing records from source document partitions.
         dataloaders: Step constructing split loaders from prepared records.
         train: Model-specific training step; its signature defines dependencies.
@@ -26,6 +28,7 @@ class TrainingPipeline:
     """
 
     random_seed: int
+    timings: StageTimings
     preprocess: Callable[[DatasetsSplit], PreprocessResult]
     dataloaders: Callable[[PreprocessResult], dict[str, DataLoader]]
     train: Callable[..., TrainingResult]
@@ -47,10 +50,18 @@ class TrainingPipeline:
         earlier steps remains an explicit dependency rather than constructor state.
         """
         functions = [
-            PipeFunc(self.split, output_name="split"),
-            PipeFunc(self.preprocess, output_name="preprocess_result"),
-            PipeFunc(self.dataloaders, output_name="dataloaders"),
-            PipeFunc(self.train, output_name="train_result"),
+            PipeFunc(self.timings.wrap("split", self.split), output_name="split"),
+            PipeFunc(
+                self.timings.wrap("preprocess", self.preprocess),
+                output_name="preprocess_result",
+            ),
+            PipeFunc(
+                self.timings.wrap("build_loaders", self.dataloaders),
+                output_name="dataloaders",
+            ),
+            PipeFunc(
+                self.timings.wrap("train", self.train), output_name="train_result"
+            ),
         ]
         if self.overfit:
             result = Pipeline([*functions]).run(
@@ -65,7 +76,9 @@ class TrainingPipeline:
             [
                 *functions,
                 PipeFunc(self.evaluate, output_name="evaluation_result"),
-                PipeFunc(self.publish, output_name="model_id"),
+                PipeFunc(
+                    self.timings.wrap("publish", self.publish), output_name="model_id"
+                ),
             ]
         )
         return pipeline.run(

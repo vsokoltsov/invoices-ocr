@@ -34,6 +34,7 @@ from app.extraction.prepared import ModelPreparation
 from app.extraction.preprocess import InvoicePreprocess
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.bert.pipeline import BertTrainingPipeline
+from app.pipelines.timing import StageTimings
 
 
 def option_name(field_name: str) -> str:
@@ -257,16 +258,23 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     checkpoint.update(settings_override)
     if "model_config" in checkpoint:
         checkpoint["model_config"].update(settings_override)
-    pipeline.artifacts.save_checkpoint(checkpoint)
-    frame = pipeline.load_source()
-    split = pipeline.split_documents(frame, params.random_seed)
-    prepared = pipeline.preprocess_step.run(split)
-    loaders = pipeline.loader_step.build(prepared)
+    timings = StageTimings(Path(args.OUTPUT_DIR).expanduser() / "stage_timings.csv")
+    with timings.measure("prepare_checkpoint"):
+        pipeline.artifacts.save_checkpoint(checkpoint)
+    with timings.measure("load_source"):
+        frame = pipeline.load_source()
+    with timings.measure("split"):
+        split = pipeline.split_documents(frame, params.random_seed)
+    with timings.measure("preprocess"):
+        prepared = pipeline.preprocess_step.run(split)
+    with timings.measure("build_loaders"):
+        loaders = pipeline.loader_step.build(prepared)
     result = pipeline.evaluation_step.eval(
         TrainingResult(
             pipeline.artifacts.checkpoint_path, pipeline.artifacts.history_path
         ),
         loaders,
+        timings=timings,
     )
     print(result.metrics_path)
 
@@ -367,7 +375,7 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
             injected_auxiliary_fields=schema.injected_auxiliary_fields,
         )
     output = Path(args.OUTPUT_PATH).expanduser().resolve()
-    path = InvoicePreprocess(
+    pipeline = InvoicePreprocess(
         source=DocileSource(
             dataset_path=args.source_path,
             use_snapped_boxes=args.USE_SNAPPED_BOXES,
@@ -380,7 +388,10 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
         use_xy_cut=args.use_xy_cut
         if args.use_xy_cut is not None
         else args.model != "bert" or not args.LINE_ITEMS_ONLY,
-    ).run()
+    )
+    timings = StageTimings(output.with_name(f"{output.stem}_stage_timings.csv"))
+    with timings.measure("preprocess"):
+        path = pipeline.run()
     print(path)
 
 

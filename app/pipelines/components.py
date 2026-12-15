@@ -7,12 +7,13 @@ from transformers import set_seed
 
 from app.datasets.split import DatasetsSplit
 from app.extraction.artifacts import RunArtifacts
-from app.extraction.results import TrainingResult
+from app.extraction.results import EvaluationResult, TrainingResult
 from app.pipelines.dataloader import DataLoaders
 from app.pipelines.evaluate import EvaluateCheckpoint
 from app.pipelines.pipeline import TrainingPipeline
 from app.pipelines.preprocess import PreprocessPartitions, PreprocessResult
 from app.pipelines.publish import PublishModel
+from app.pipelines.timing import StageTimings
 
 
 class ModelPipeline(ABC):
@@ -95,17 +96,28 @@ class ModelPipeline(ABC):
         Validation happens before model initialization. ClearML orchestration uses
         the same components in separate processes and exchanges prepared files.
         """
+        timings = StageTimings(self.artifacts.output_dir / "stage_timings.csv")
         set_seed(self.random_seed)
-        frame = self.load_source()
-        # Validate explicit accelerator requests before preparation has side effects.
-        _ = self.device
-        self.prepare_run()
+        with timings.measure("load_source"):
+            frame = self.load_source()
+            # Validate explicit accelerator requests before preparation has side effects.
+            _ = self.device
+        with timings.measure("prepare_run"):
+            self.prepare_run()
+
+        def evaluate(
+            train_result: TrainingResult, dataloaders: dict[str, DataLoader]
+        ) -> EvaluationResult:
+            """Evaluate the selected checkpoint and record its stage times."""
+            return self.evaluation_step.eval(train_result, dataloaders, timings=timings)
+
         return TrainingPipeline(
             random_seed=self.random_seed,
+            timings=timings,
             preprocess=self.preprocess_step.run,
             dataloaders=self.loader_step.build,
             train=self.train_prepared,
-            evaluate=self.evaluation_step.eval,
+            evaluate=evaluate,
             publish=self.publisher_step.publish,
             split=self.split_documents,
             overfit=self.is_overfit,
