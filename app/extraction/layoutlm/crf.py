@@ -311,6 +311,7 @@ class GroupedBIOCRF(nn.Module):
         emissions: torch.Tensor,
         word_ids: torch.Tensor,
         o_bias: Sequence[float] | None = None,
+        head_index: int | None = None,
     ) -> torch.Tensor:
         """Decode first subtokens with Viterbi and return global label IDs.
 
@@ -318,6 +319,7 @@ class GroupedBIOCRF(nn.Module):
             emissions: Global label scores with shape [batch, heads, tokens, labels].
             word_ids: OCR word IDs with shape [batch, tokens]. Negative IDs
                 identify tokens that have no OCR word.
+            head_index: Optional head to decode without processing other heads.
             o_bias: Optional per-head O emission bias override subtracted from
                 local O (index 0) emissions.
 
@@ -343,7 +345,9 @@ class GroupedBIOCRF(nn.Module):
         )
         device = emissions.device
         predictions = torch.zeros(emissions.shape[:3], dtype=torch.long, device=device)
-        for head_index, packed in self._pack_word_emissions(emissions, word_ids):
+        for head_index, packed in self._pack_word_emissions(
+            emissions, word_ids, head_index
+        ):
             packed_emissions, packed_mask, rows, columns, _, _ = packed
             if active_o_bias is not None and active_o_bias[head_index] != 0.0:
                 packed_emissions[..., 0] -= active_o_bias[head_index]
@@ -456,7 +460,10 @@ class GroupedBIOCRF(nn.Module):
         return probabilities
 
     def _pack_word_emissions(
-        self, emissions: torch.Tensor, word_ids: torch.Tensor
+        self,
+        emissions: torch.Tensor,
+        word_ids: torch.Tensor,
+        selected_head: int | None = None,
     ) -> Iterator[tuple[int, _PackedHead]]:
         """Yield one head at a time with indices for scattering to source tokens."""
         if word_ids.shape[1] == 0:
@@ -475,7 +482,12 @@ class GroupedBIOCRF(nn.Module):
         dst_col = active_mask.long().cumsum(dim=1)[row_idx, columns] - 1
         packed_mask = torch.arange(max_len, device=emissions.device) < lengths[:, None]
         rows = active_rows[row_idx]
-        for head_index in range(len(self.head_label_ids)):
+        heads = (
+            range(len(self.head_label_ids))
+            if selected_head is None
+            else [selected_head]
+        )
+        for head_index in heads:
             global_ids = self.get_buffer(f"global_ids_{head_index}")
             values = emissions[rows, head_index, columns].index_select(-1, global_ids)
             packed = values.new_zeros((lengths.shape[0], max_len, global_ids.numel()))

@@ -269,17 +269,17 @@ class TotalSelector:
         return winner.span["text"]
 
     @staticmethod
-    def _net_score(span: dict) -> float:
-        """Return the largest net-amount marginal on the candidate row."""
+    def _amount_score(span: dict, entity: str) -> float:
+        """Return the largest amount marginal on the candidate row."""
         box = span["bbox"]
         score = 0.0
         for signal in span.get("auxiliary_spans", []):
-            if signal["entity"] != "AMOUNT_NET" or signal["page"] != span["page"]:
+            if signal["entity"] != entity or signal["page"] != span["page"]:
                 continue
             other = signal["bbox"]
             overlap = min(box[3], other[3]) - max(box[1], other[1])
             height = min(box[3] - box[1], other[3] - other[1])
-            if height > 0 and overlap >= 0.5 * height and signal["confidence"] >= 0.5:
+            if height > 0 and overlap >= 0.5 * height and signal["confidence"] >= 0.25:
                 score = max(score, signal["confidence"])
         return score
 
@@ -290,7 +290,10 @@ class TotalSelector:
         """Rank comparable amounts by agreement, confidence, and vertical position."""
         members = [candidate.span for candidate in cluster]
         confidence = max(
-            span["confidence"] - 0.12 * cls._net_score(span) for span in members
+            span["confidence"]
+            - 0.12 * cls._amount_score(span, "AMOUNT_NET")
+            + 0.04 * cls._amount_score(span, "AMOUNT_DUE")
+            for span in members
         )
         if (
             len(members) >= 2

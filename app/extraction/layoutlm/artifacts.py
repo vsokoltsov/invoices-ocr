@@ -1,5 +1,7 @@
+import json
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import pandas as pd
 from PIL import Image
@@ -107,7 +109,36 @@ class LayoutLMArtifacts(RunArtifacts):
         self.save_pretrained(self.processor_dir, image_processor)
 
     def save_checkpoint(self, payload: dict) -> None:
-        self.save_weights(self.checkpoint_path, payload)
+        """Replace the checkpoint only after the new weights are fully written."""
+        self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            dir=self.checkpoint_path.parent, suffix=".pt", delete=False
+        ) as staged:
+            path = Path(staged.name)
+        try:
+            self.save_weights(path, payload)
+            path.replace(self.checkpoint_path)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def save_calibration(self, checkpoint: dict, settings: dict) -> None:
+        """Stage calibration JSON before replacing the complete checkpoint."""
+        encoded = json.dumps(settings, indent=2, allow_nan=False)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            dir=self.output_dir,
+            suffix=".json",
+            mode="w",
+            encoding="utf-8",
+            delete=False,
+        ) as staged:
+            path = Path(staged.name)
+        try:
+            path.write_text(encoded, encoding="utf-8")
+            self.save_checkpoint(checkpoint)
+            path.replace(self.output_dir / "validation_calibration.json")
+        finally:
+            path.unlink(missing_ok=True)
 
     def load_checkpoint(self) -> dict:
         return self.load_weights(self.checkpoint_path)

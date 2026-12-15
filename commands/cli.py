@@ -1,5 +1,6 @@
 import argparse
 from collections.abc import Sequence
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -46,6 +47,21 @@ class BackgroundWeightAction(argparse.Action):
         """Save the selected weight and its explicit origin."""
         setattr(namespace, self.dest, values)
         setattr(namespace, "explicit_background_weight", True)
+
+
+class ExplicitValueAction(argparse.Action):
+    """Record an explicit value so saved inference defaults can be restored."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        """Save the value and its command-line origin."""
+        setattr(namespace, self.dest, values)
+        setattr(namespace, f"explicit_{self.dest.lower()}", True)
 
 
 class ExplicitBooleanOptionalAction(argparse.BooleanOptionalAction):
@@ -119,6 +135,8 @@ def add_config_options(
                 dest=name,
                 action=BackgroundWeightAction
                 if name == "BACKGROUND_WEIGHT"
+                else ExplicitValueAction
+                if name in {"MIN_SELECTION_CONFIDENCE", "MAX_LENGTH_TOKENS"}
                 else "store",
                 type=type(default),
                 choices=list(type(default)) if isinstance(default, StrEnum) else None,
@@ -179,6 +197,7 @@ def layoutlm_params(args: argparse.Namespace) -> LayoutLMTrainingParams:
     values["explicit_use_crf"] = getattr(args, "explicit_use_crf", False)
     if not values["explicit_background_weight"]:
         values["background_weight"] = None
+    values["calibrate_validation"] = getattr(args, "calibrate_validation", False)
     return LayoutLMTrainingParams(**values)
 
 
@@ -186,6 +205,70 @@ def train_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     from app.pipelines.layoutlm.pipeline import LayoutLMTrainingPipeline
 
     LayoutLMTrainingPipeline(params=layoutlm_params(args)).run()
+
+
+def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
+    """Score a saved LayoutLM model on the official held-out split."""
+    from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+    from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
+    from app.extraction.results import TrainingResult
+    from app.pipelines.layoutlm.pipeline import LayoutLMTrainingPipeline
+
+    source = LayoutLMArtifacts(
+        Path(args.CHECKPOINT_PATH).expanduser().resolve().parent,
+        checkpoint_path=Path(args.CHECKPOINT_PATH).expanduser().resolve(),
+    )
+    checkpoint = source.load_checkpoint()
+    LayoutLMCheckpointLoader.schema(checkpoint)
+    if (
+        getattr(args, "explicit_max_length_tokens", False)
+        and args.MAX_LENGTH_TOKENS != checkpoint["max_length"]
+    ):
+        raise ValueError("--max-length-tokens must match the checkpoint")
+    config = checkpoint.get("model_config", {})
+    confidence = (
+        args.MIN_SELECTION_CONFIDENCE
+        if getattr(args, "explicit_min_selection_confidence", False)
+        else checkpoint.get(
+            "min_selection_confidence",
+            config.get(
+                "min_selection_confidence", settings.LAYOUTLM.MIN_SELECTION_CONFIDENCE
+            ),
+        )
+    )
+    bias = (
+        args.O_BIAS
+        if args.O_BIAS is not None
+        else checkpoint.get("o_bias", config.get("o_bias"))
+    )
+    params = replace(
+        layoutlm_params(args),
+        initial_checkpoint=str(source.checkpoint_path),
+        checkpoint_path=str(Path(args.OUTPUT_DIR) / "best.pt"),
+        max_length_tokens=checkpoint["max_length"],
+        o_bias=tuple(bias) if bias is not None else None,
+        min_selection_confidence=confidence,
+    )
+    pipeline = LayoutLMTrainingPipeline(params)
+    settings_override = {
+        "o_bias": list(bias) if bias is not None else None,
+        "min_selection_confidence": confidence,
+    }
+    checkpoint.update(settings_override)
+    if "model_config" in checkpoint:
+        checkpoint["model_config"].update(settings_override)
+    pipeline.artifacts.save_checkpoint(checkpoint)
+    frame = pipeline.load_source()
+    split = pipeline.split_documents(frame, params.random_seed)
+    prepared = pipeline.preprocess_step.run(split)
+    loaders = pipeline.loader_step.build(prepared)
+    result = pipeline.evaluation_step.eval(
+        TrainingResult(
+            pipeline.artifacts.checkpoint_path, pipeline.artifacts.history_path
+        ),
+        loaders,
+    )
+    print(result.metrics_path)
 
 
 def run_clearml_pipeline(args: argparse.Namespace, settings: Settings) -> None:
@@ -378,7 +461,15 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     add_config_options(layoutlm, settings.LAYOUTLM)
+    layoutlm.add_argument("--calibrate-validation", action="store_true")
     layoutlm.set_defaults(handler=train_layoutlm)
+
+    evaluate = commands.add_parser("evaluate", help="Score a saved model")
+    evaluate_models = evaluate.add_subparsers(dest="model", required=True)
+    layoutlm_evaluate = evaluate_models.add_parser("layoutlm")
+    add_config_options(layoutlm_evaluate, settings.LAYOUTLM)
+    layoutlm_evaluate.add_argument("--calibrate-validation", action="store_true")
+    layoutlm_evaluate.set_defaults(handler=evaluate_layoutlm)
 
     from app.aggregates.pipeline import BertRunMode
 

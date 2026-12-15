@@ -154,7 +154,10 @@ class InvoiceJSONBuilder:
     min_selection_confidence: float = 0.35
 
     _DATE_PART = r"(?:\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?)"
-    _DATE_RANGE = re.compile(rf"(?<!\d){_DATE_PART}\s*[-–—/]\s*{_DATE_PART}(?!\d)")
+    _DATE_RANGE = re.compile(
+        rf"(?<!\d)(?:{_DATE_PART}\s*[-–—/]\s*{_DATE_PART}|"
+        rf"{_DATE_PART}\s*[-–—]|[-–—]\s*{_DATE_PART})(?!\d)"
+    )
 
     def __post_init__(self) -> None:
         """Check the address gaps and selection floor before building output."""
@@ -226,11 +229,36 @@ class InvoiceJSONBuilder:
                     a, b = prior["bbox"], span["bbox"]
                     if (
                         height > 0
-                        and prior["end"] == span["start"]
+                        and not AddressReconstructor._same_line(prior, span)
                         and abs(a[0] - b[0]) <= 1.5 * height
                         and 0 <= b[1] - a[3] <= 1.2 * height
                         and not AddressReconstructor._blocks_vertical_merge(
                             [prior], span, False, context_words
+                        )
+                        and not any(
+                            word.get("document_id", span.get("document_id"))
+                            == span.get("document_id")
+                            and word.get("page", span["page"]) == span["page"]
+                            and min(a[0], b[0]) <= word["bbox"][0]
+                            and word["bbox"][2] <= max(a[2], b[2])
+                            and (
+                                AddressReconstructor._same_line(word, prior)
+                                or AddressReconstructor._same_line(word, span)
+                            )
+                            and word.get("word_index")
+                            not in {
+                                word_index
+                                for member in (prior, span)
+                                for word_index in (
+                                    [
+                                        source["word_index"]
+                                        for source in member["source_words"]
+                                    ]
+                                    if member.get("source_words")
+                                    else range(member["start"], member["end"])
+                                )
+                            }
+                            for word in context_words
                         )
                     ):
                         result[last[key]] = AddressReconstructor._assemble(

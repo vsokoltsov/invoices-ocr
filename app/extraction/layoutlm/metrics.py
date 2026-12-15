@@ -77,10 +77,16 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
             self.checkpoint_metric == CheckpointMetric.DOCUMENT_HYBRID
             and self.document_metrics is not None
         ):
-            candidate_recall = self.document_metrics["occurrences"]["candidate_recall"]
+            spatial_f1 = self.document_metrics["occurrences"].get("spatial_f1")
             accuracy = self.document_metrics.get("normalized_document_accuracy")
-            if candidate_recall is not None and accuracy is not None:
-                return 0.65 * self.entity_f1 + 0.20 * candidate_recall + 0.15 * accuracy
+            if spatial_f1 is not None and accuracy is not None:
+                macro_f1 = self.entity_report["macro avg"]["f1-score"]
+                return (
+                    0.50 * self.entity_f1
+                    + 0.15 * macro_f1
+                    + 0.20 * spatial_f1
+                    + 0.15 * accuracy
+                )
         return self.entity_f1
 
     @classmethod

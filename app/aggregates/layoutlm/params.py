@@ -62,6 +62,7 @@ class LayoutLMTrainingParams:
     explicit_use_crf: bool = False
     o_bias: tuple[float, float, float] | None = None
     min_selection_confidence: float = 0.35
+    calibrate_validation: bool = False
     lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
     window_stride: int = 128
     use_official_split: bool = True

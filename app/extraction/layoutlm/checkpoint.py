@@ -211,9 +211,12 @@ class LayoutLMCheckpointLoader:
             ),
             # Older grouped checkpoints use independent argmax decoding.
             use_crf=bool(
-                getattr(encoder.config, "use_crf", False)
-                if encoder is not None
-                else False
+                checkpoint.get(
+                    "use_crf",
+                    getattr(encoder.config, "use_crf", False)
+                    if encoder is not None
+                    else False,
+                )
             ),
             o_bias=(
                 tuple(float(value) for value in raw_o_bias)

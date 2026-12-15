@@ -77,7 +77,7 @@ class DocumentJSONInspector:
                 continue
             keys = ["document_id", "page", "word_index"]
             selected = (
-                words.loc[words[column].ge(0.5), [*keys, "bbox", column]]
+                words.loc[words[column].ge(0.25), [*keys, "bbox", column]]
                 .sort_values(column, ascending=False, kind="stable")
                 .drop_duplicates(keys)
                 .sort_values(keys)
@@ -163,6 +163,7 @@ class DocumentJSONInspector:
             context_words = [
                 {
                     "page": word["page"],
+                    "word_index": word["word_index"],
                     "text": word["text"],
                     "bbox": json.loads(word["bbox"])
                     if isinstance(word["bbox"], str)
@@ -277,7 +278,7 @@ class DocumentJSONInspector:
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 6,
+                "version": 7,
                 "decoder": self.decoder,
                 "o_bias": self.o_bias,
                 "reading_order": "xy-cut-v2",
@@ -305,7 +306,7 @@ class DocumentJSONInspector:
                 ),
                 "auxiliary_spans": (
                     "Monetary head OCR words with AMOUNT_NET or AMOUNT_DUE probability "
-                    "at least 0.5. Probability is the sum of B and I marginals. "
+                    "at least 0.25. Probability is the sum of B and I marginals. "
                     "Candidate entities and their auxiliary words use OCR coordinates "
                     "from 0 to 1000."
                 ),

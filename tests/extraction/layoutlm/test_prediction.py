@@ -825,7 +825,8 @@ def test_address_text_alone_does_not_override_confidence(
     [
         ([("9/21/20-9/26/20", 0.99), ("9/17/20", 0.85)], "9/17/20"),
         ([("921/20-9/26/20", 0.99), ("9/17/20", 0.85)], "9/17/20"),
-        ([("10/29/18-", 0.99), ("10/26/18", 0.85)], "10/29/18-"),
+        ([("10/29/18-", 0.99), ("10/26/18", 0.85)], "10/26/18"),
+        ([("- 11/29/18", 0.99), ("10/26/18", 0.85)], "10/26/18"),
         ([("09/01/2020 / 09/30/2020", 0.99), ("10/01/2020", 0.85)], "10/01/2020"),
         ([("09/01/2020 – 09/30/2020", 0.99), ("10/01/2020", 0.85)], "10/01/2020"),
         ([("2020-09-01 - 2020-09-30", 0.99), ("2020-10-01", 0.85)], "2020-10-01"),
@@ -982,7 +983,7 @@ def test_prediction_contract_v6_documents_selection_rules_and_confidence_floor()
         words, pages, epoch=1
     )
     contract = payload["prediction_contract"]
-    assert contract["version"] == 6
+    assert contract["version"] == 7
     assert "strict ordered subsequence" in contract["selection"]
     assert "different page" in contract["selection"]
     assert "at least the shorter confidence minus 0.15" in contract["selection"]
@@ -1079,6 +1080,16 @@ def test_party_subset_selection_is_cross_page_and_uses_subsequence(
     "change,context,joined",
     [
         ({}, [], True),
+        (
+            {"start": 4, "end": 5},
+            [{"page": 0, "word_index": 2, "bbox": [400, 100, 450, 110]}],
+            True,
+        ),
+        (
+            {"start": 4, "end": 5},
+            [{"page": 0, "word_index": 2, "bbox": [155, 100, 165, 110]}],
+            False,
+        ),
         ({"page": 1}, [], False),
         ({"bbox": [116, 121, 165, 131]}, [], False),
         ({"bbox": [100, 123, 165, 133]}, [], False),
@@ -1225,4 +1236,40 @@ def test_cleanest_address_compares_address_score_not_raw_confidence() -> None:
             "seller_address"
         ]
         == "10 A St, City 12345"
+    )
+
+
+@pytest.mark.parametrize(
+    "context_box,expected",
+    [
+        ([400, 100, 450, 110], "Twin Falls\nKSVT"),
+        ([155, 100, 165, 110], "Twin Falls"),
+    ],
+)
+def test_document_inspection_joins_name_lines_with_selected_word_indices(
+    context_box: list[int], expected: str
+) -> None:
+    schema = InvoiceLabelSchema({"invoice.seller_name": "SELLER_NAME"})
+    words = pd.DataFrame(
+        [
+            ("doc", 0, 0, "Twin Falls", "B-SELLER_NAME", 0.9, [100, 100, 160, 110]),
+            ("doc", 0, 1, "Header", "O", 0.9, context_box),
+            ("doc", 0, 2, "KSVT", "B-SELLER_NAME", 0.9, [100, 121, 165, 131]),
+        ],
+        columns=pd.Index(
+            [
+                "document_id",
+                "page",
+                "word_index",
+                "text",
+                "predicted_label",
+                "confidence",
+                "bbox",
+            ]
+        ),
+    )
+    pages = [{"document_id": "doc", "page": 0, "reference_json": {}}]
+    payload, _, _ = DocumentJSONInspector(schema).inspect(words, pages, epoch=1)
+    assert (
+        payload["documents"][0]["predicted_json"]["invoice"]["seller_name"] == expected
     )

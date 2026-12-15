@@ -340,7 +340,11 @@ class LayoutLMTrainingPipeline(ModelPipeline):
     @cached_property
     def evaluation_step(self):
         """Configure saved-checkpoint test evaluation."""
-        return EvaluateTraining(self.artifacts, self.device)
+        return EvaluateTraining(
+            self.artifacts,
+            self.device,
+            calibrate_validation=self.params.calibrate_validation,
+        )
 
     @cached_property
     def publisher_step(self):

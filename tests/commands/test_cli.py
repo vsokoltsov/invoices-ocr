@@ -363,3 +363,52 @@ def test_image_cache_rejects_remote_output_before_loading(settings, monkeypatch)
     with pytest.raises(ValueError, match="output must be local"):
         args.handler(args, settings)
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("override,expected", [(False, 0.45), (True, 0.35)])
+def test_evaluate_layoutlm_restores_saved_metadata_and_explicit_confidence(
+    settings, monkeypatch, tmp_path, override, expected
+):
+    import torch
+
+    from app.datasets.split import DatasetsSplit
+    from app.extraction.schema import InvoiceLabelSchema
+    from app.pipelines.layoutlm import pipeline as pipeline_module
+
+    schema = InvoiceLabelSchema()
+    source = tmp_path / "source.pt"
+    torch.save(
+        {
+            "max_length": 64,
+            "epoch": 5,
+            "labels": list(schema.labels),
+            "field_to_entity": schema.field_to_entity,
+            "min_selection_confidence": 0.45,
+            "o_bias": [0.08, 0.16, 0.24],
+        },
+        source,
+    )
+    before = source.read_bytes()
+    pipeline = Mock()
+    frame = pd.DataFrame({"document_id": ["doc"]})
+    pipeline.split_documents.return_value = DatasetsSplit(frame, frame, frame)
+    factory = Mock(return_value=pipeline)
+    monkeypatch.setattr(pipeline_module, "LayoutLMTrainingPipeline", factory)
+    options = [
+        "evaluate",
+        "layoutlm",
+        "--checkpoint-path",
+        str(source),
+        "--output-dir",
+        str(tmp_path / "evaluated"),
+    ]
+    if override:
+        options += ["--min-selection-confidence", "0.35"]
+    args = cli.build_parser(settings).parse_args(options)
+    args.handler(args, settings)
+    params = factory.call_args.args[0]
+    assert params.max_length_tokens == 64
+    assert params.min_selection_confidence == expected
+    assert params.o_bias == (0.08, 0.16, 0.24)
+    assert Path(params.checkpoint_path) == tmp_path / "evaluated" / "best.pt"
+    assert source.read_bytes() == before

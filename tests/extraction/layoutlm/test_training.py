@@ -538,7 +538,7 @@ def test_document_hybrid_checkpoint_score_and_fallback(tmp_path):
     trainer = make_trainer(tmp_path)
     result = trainer.make_evaluator().evaluate(trainer.val_loader, epoch=1)
     documents = {
-        "occurrences": {"candidate_recall": 0.7},
+        "occurrences": {"spatial_f1": 0.7},
         "normalized_document_accuracy": 0.2,
     }
     result = replace(
@@ -547,7 +547,12 @@ def test_document_hybrid_checkpoint_score_and_fallback(tmp_path):
         document_metrics=documents,
         checkpoint_metric=CheckpointMetric.DOCUMENT_HYBRID,
     )
-    assert result.score == pytest.approx(0.65 * 0.8 + 0.2 * 0.7 + 0.15 * 0.2)
+    assert result.score == pytest.approx(
+        0.50 * 0.8
+        + 0.15 * result.entity_report["macro avg"]["f1-score"]
+        + 0.2 * 0.7
+        + 0.15 * 0.2
+    )
     assert replace(result, document_metrics=None).score == 0.8
     assert replace(result, checkpoint_metric=CheckpointMetric.ENTITY_F1).score == 0.8
 
@@ -649,7 +654,7 @@ def test_single_classifier_with_one_head_weight_uses_scalar_loss(
 @pytest.mark.parametrize(
     "background_weight,head_weights,explicit,expected",
     [
-        (None, None, False, [0.52, 0.60, 0.52]),
+        (None, None, False, [0.60, 0.60, 0.60]),
         (0.45, None, False, [0.45, 0.45, 0.45]),
         (0.45, None, True, [0.45, 0.45, 0.45]),
         (0.45, (0.45, 0.45, 0.45), False, [0.45, 0.45, 0.45]),
