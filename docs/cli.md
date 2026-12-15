@@ -352,23 +352,72 @@ uv run python -m commands.cli train layoutlm \
 | `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
 | `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
 | `--background-weight` | Override the `O` loss weight for every head. Defaults to `0.60` (`(0.60, 0.60, 0.60)` across grouped heads). |
-| `--checkpoint-metric` | Checkpoint score: `entity_f1` or `document_hybrid` (default: `document_hybrid`). The hybrid score uses entity F1, candidate recall, and normalized document accuracy. |
+| `--checkpoint-metric` | Checkpoint score: `entity_f1` or `document_hybrid` (default: `document_hybrid`). |
 | `--use-crf` / `--no-use-crf` | Enable or disable the grouped BIO CRF loss and decoder. New grouped runs enable it by default. Continued runs use the saved mode unless an explicit flag overrides it. |
+| `--o-bias HEAD0 HEAD1 HEAD2` | Subtract one bias from the `O` emission of each grouped CRF head. The default uses the checkpoint setting when one exists. |
+| `--min-selection-confidence` | Minimum candidate confidence for document field selection (default: `0.35` for a new run). |
+| `--calibrate-validation` | Tune grouped CRF `O` biases and document selection confidence on the validation split before test evaluation. Disabled by default. |
 | `--window-stride` | Maximum token pieces shared by adjacent windows (default: `128`). |
 | `--use-official-split` / `--no-use-official-split` | Use official DocILE partitions and vendor-grouped validation when available (default: enabled). |
 | `--classifier-dropout` | Dropout probability before the classifier head (default: `0.2`). |
 | `--bbox-jitter` | Training-only uniform `0..1000` box jitter in grid units; `0` disables jitter (default: `8`). |
 | `--lr-scheduler` | Learning-rate decay schedule after warmup: `cosine` (default) or `linear`. |
 
-The hybrid checkpoint score is `0.65 * entity_f1 + 0.20 * candidate_recall +
-0.15 * normalized_document_accuracy`. It uses entity F1 when document metrics
-are unavailable. Early stopping uses the selected score.
+The hybrid checkpoint score is `0.50 * entity_f1 + 0.15 * macro_entity_f1 +
+0.20 * spatial_occurrence_f1 + 0.15 * normalized_document_accuracy`. It uses
+entity F1 when document metrics are unavailable. Early stopping uses the
+selected score.
+
+With `--calibrate-validation`, the command reads validation windows once to
+select one `O` bias per grouped CRF head. It then selects a document confidence
+threshold from validation predictions. It saves the selected settings in
+`best.pt` and `--output-dir/validation_calibration.json` before the held-out
+test evaluation. The calibration step requires a grouped CRF checkpoint.
 
 New grouped runs and grouped preprocessing use label schema v3. This schema
 adds only `other_fields.amount_total_net` and `other_fields.amount_due` as
 auxiliary labels. When the input Parquet has an older grouped schema with
 matching public fields and preprocessing settings, training preparation rebuilds
 the labels from the stored annotations.
+
+### Evaluate a saved LayoutLM checkpoint
+
+Use `evaluate layoutlm` to load a saved `best.pt`, prepare the official split,
+and score the held-out test documents. The command copies the source checkpoint
+to `--output-dir/best.pt`, so calibration does not change the source file. It
+prints the path to the test metrics. It does not train a model.
+
+```sh
+uv run --env-file .env python -m commands.cli evaluate layoutlm \
+  --checkpoint-path ./data/interim/layoutlm_grouped_v4_continued_20261213_132748/output/best.pt \
+  --dataset-path ./data/interim/docile-layoutlm-grouped-v4.parquet \
+  --images-path ./data/docile-images-bundle/images \
+  --output-dir ./runs/layoutlm-v4c-stage6/output \
+  --diagnostic-dir ./runs/layoutlm-v4c-stage6/diagnostics \
+  --calibrate-validation \
+  --batch-size 16 \
+  --dataloader-num-workers 4 \
+  --device cuda
+```
+
+`--checkpoint-path`, `--dataset-path`, `--images-path`, and `--output-dir`
+select the input checkpoint, prepared data, page image cache, and output
+directory. Set `--diagnostic-dir` to save document predictions and the
+`prediction_contract.json` file. `--calibrate-validation` reads validation
+labels only. It saves `validation_calibration.json` and updates the copied
+checkpoint before the held-out test pass. You can set `--o-bias` to three
+values and `--min-selection-confidence` to one value. If you omit them, the
+command loads saved checkpoint values. An explicit value overrides the saved
+value before calibration. `--max-length-tokens`, if set, must match the
+checkpoint. `--batch-size` (default: `16`), `--dataloader-num-workers`
+(default: `0`), and `--device` (default: `auto`) control evaluation resources.
+
+Run `./evaluate_v4c.sh` to use the documented `v4_continued` checkpoint with
+validation calibration. Set `RUN_DIR`, `CHECKPOINT_PATH`, `DATASET_PATH`,
+`IMAGES_PATH`, `OUTPUT_DIR`, or `DEVICE` to change its paths or device. The
+default prepared Parquet file must exist. `./train.sh` prepares the grouped
+data and starts a new `layoutlm_grouped_v6_*` run. It uses learning rate
+`1.2e-5`, early stopping patience `4`, and validation calibration.
 
 ### Continue LayoutLM training
 
@@ -536,7 +585,7 @@ the same page word use the highest confidence. An orphan I-tag starts a span.
 An I-tag can continue across adjacent windows on the same page. A B-tag always
 starts another span, including at a window boundary. Spans never cross pages.
 Scalar fields use the candidate with the highest mean word confidence at or above
-`min_selection_confidence` (default `0.35` in `prediction_contract` v5). When CRF
+`min_selection_confidence` (default `0.35` in `prediction_contract` v7). When CRF
 decoding is active, word confidence is the exact CRF token marginal posterior;
 otherwise it is the token softmax probability. For
 party names and addresses on different pages, selection removes a shorter span
