@@ -433,10 +433,10 @@ source run's `history.csv`, `config.json`, `split_manifest.csv`, and
 `processor/`. When calibration runs, publication includes
 `validation_calibration.json`.
 
-Run `./evaluate_body.sh` to calibrate, evaluate, and publish the existing
+Run `./infra/scripts/layoutlm/evaluate_body.sh` to calibrate, evaluate, and publish the existing
 `layoutlm_grouped_v6_20261215_105556` checkpoint. Set `RUN_DIR`,
 `CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or
-`DEVICE` to change its inputs and output. Run `./train_items.sh` to
+`DEVICE` to change its inputs and output. Run `./infra/scripts/layoutlm/train_items.sh` to
 prepare item data and train a new grouped item model. That script uses
 `--no-xy-cut`, learning rate `1.5e-5`, ten epochs, and validation
 calibration. Each command writes `stage_timings.csv` in its output directory.
@@ -444,7 +444,7 @@ calibration. Each command writes `stage_timings.csv` in its output directory.
 Run `./evaluate_v4c.sh` to use the documented `v4_continued` checkpoint with
 validation calibration. Set `RUN_DIR`, `CHECKPOINT_PATH`, `DATASET_PATH`,
 `IMAGES_PATH`, `OUTPUT_DIR`, or `DEVICE` to change its paths or device. The
-default prepared Parquet file must exist. `./train.sh` prepares the grouped
+default prepared Parquet file must exist. `./infra/scripts/layoutlm/train.sh` prepares the grouped
 data and starts a new `layoutlm_grouped_v6_*` run. It uses learning rate
 `1.2e-5`, early stopping patience `4`, and validation calibration.
 
@@ -723,29 +723,58 @@ ClearML command uses `--mode` instead.
 
 ### LayoutLM
 
-Cache the DocILE images first, then run:
+Cache the DocILE images first. Run the body pipeline with grouped labels:
 
 ```sh
 uv run --env-file .env python -m commands.cli pipeline layoutlm \
   --project ocr \
   --execution local \
   --queue default \
-  --dataset-path ./data/interim/docile-layoutlm.parquet \
+  --dataset-path ./data/interim/docile-layoutlm-grouped-v4.parquet \
   --model-name microsoft/layoutlmv3-base \
-  --output-dir ./data/interim/layoutlm_experiment \
-  --checkpoint-path ./data/interim/layoutlm_experiment/best.pt \
-  --images-path ./data/interim/docile_images \
-  --num-epoch 20 \
+  --output-dir ./runs/layoutlm-body/output \
+  --checkpoint-path ./runs/layoutlm-body/output/best.pt \
+  --images-path ./data/docile-images-bundle/images \
+  --classifier-mode grouped \
+  --use-crf \
+  --checkpoint-metric document_hybrid \
+  --calibrate-validation \
+  --num-epoch 10 \
   --batch-size 16 \
   --max-length-tokens 512 \
-  --learning-rate 2e-5 \
+  --learning-rate 1.2e-5 \
+  --classifier-lr-multiplier 2.5 \
+  --early-stopping-patience 4 \
   --weight-decay 0.02 \
   --warmup-ratio 0.1 \
   --min-word-coverage 0.5 \
-  --dataloader-num-workers 0 \
+  --dataloader-num-workers 4 \
   --random-seed 42 \
   --device auto
 ```
+
+Add `--line-items-only` and use an item export from `preprocess layoutlm
+--line-items-only --no-xy-cut` for the item pipeline. The body branch uses
+`layoutlm-body-training` and tasks named `layoutlm-body-prepare`,
+`layoutlm-body-train`, `layoutlm-body-evaluate`, and `layoutlm-body-publish`.
+The item branch uses `layoutlm-items-training` and corresponding
+`layoutlm-items-*` task names. `--calibrate-validation` sends the validation
+loader to the evaluation task to tune the saved grouped CRF checkpoint before
+test scoring.
+
+Run `./infra/scripts/layoutlm/train.sh` for the body pipeline or
+`./infra/scripts/layoutlm/train_items.sh` for the item pipeline. Both scripts
+reuse cached raw data and page images, create a prepared export when needed, and
+start the four ClearML tasks. Their defaults are project `ocr`, execution
+`local`, and queue `default`. Set `CLEARML_PROJECT`,
+`CLEARML_EXECUTION`, and `CLEARML_QUEUE` to change them.
+`./infra/scripts/layoutlm/evaluate_body.sh` evaluates the saved body checkpoint
+with validation calibration and `--publish-clearml`.
+
+The publish task registers distinct `layoutlmv3-body-best` and
+`layoutlmv3-items-best` models with Published status. Available
+`validation_calibration.json` and `stage_timings.csv` files are attached to
+the ClearML task with other run artifacts.
 
 ### Orchestration settings
 
