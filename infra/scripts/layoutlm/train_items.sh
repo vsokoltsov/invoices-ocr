@@ -49,7 +49,10 @@ if [[ ! -f "${PREPROCESSED_PARQUET}" ]]; then
 fi
 
 # 4. Train LayoutLMv3 with grouped BIO CRF and validation calibration.
-uv run --env-file .env python -m commands.cli train layoutlm \
+uv run --env-file .env python -m commands.cli pipeline layoutlm \
+    --project "${CLEARML_PROJECT:-ocr}" \
+    --execution "${CLEARML_EXECUTION:-local}" \
+    --queue "${CLEARML_QUEUE:-default}" \
     --dataset-path "${PREPROCESSED_PARQUET}" \
     --images-path "${IMAGES_DIR}" \
     --model-name microsoft/layoutlmv3-base \
