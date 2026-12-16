@@ -118,6 +118,7 @@ class ClearMLPublisher(ABC):
             config_dict=config,
         )
         self.upload_weights(model)
+        model.publish()
         for name, artifact in self.artifact_payloads(files, config, metrics).items():
             if not task.upload_artifact(
                 name=name, artifact_object=artifact, wait_on_upload=True

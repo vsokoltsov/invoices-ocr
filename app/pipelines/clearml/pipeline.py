@@ -221,12 +221,13 @@ class LayoutLMClearMLPipeline:
             ):
                 continue
             values[key] = str(Path(values[key]).expanduser().resolve())
-        for key in ("diagnostic_dir", "model_debug_dir"):
+        for key in ("diagnostic_dir", "model_debug_dir", "initial_checkpoint"):
             if values[key]:
                 values[key] = str(Path(values[key]).expanduser().resolve())
+        branch = "layoutlm-items" if self.params.line_items_only else "layoutlm-body"
         return ClearMLTrainingPipeline(
-            "layoutlm-overfit" if self.params.overfit else "layoutlm-training",
-            (ModelRun("layoutlm", "layoutlm", values),),
+            "layoutlm-overfit" if self.params.overfit else f"{branch}-training",
+            (ModelRun(branch, "layoutlm", values),),
             self.settings,
         )
 

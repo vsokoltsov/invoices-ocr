@@ -133,6 +133,10 @@ class ModelStages:
                 result.records.test, training=False
             )
         }
+        if getattr(self.components.evaluation_step, "calibrate_validation", False):
+            loaders["val"] = self.components.loader_step.create_loader(
+                result.records.val, training=False
+            )
         evaluation = self.components.evaluation_step.eval(
             TrainingResult(**{key: Path(value) for key, value in trained.items()}),
             loaders,

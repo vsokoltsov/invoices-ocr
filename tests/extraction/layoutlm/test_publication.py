@@ -60,6 +60,7 @@ def test_publisher_uploads_checkpoint_and_artifacts_without_deleting_local_model
         auto_delete_file=False,
         async_enable=False,
     )
+    model.publish.assert_called_once_with()
     assert [call.kwargs["name"] for call in task.upload_artifact.call_args_list] == [
         "test_metrics.json",
         "history.csv",

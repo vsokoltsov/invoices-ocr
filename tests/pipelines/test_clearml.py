@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -142,8 +142,6 @@ def test_layoutlm_builds_one_branch_and_preserves_model_settings(tmp_path, monke
 def test_layoutlm_selection_survives_serialization_and_overfit_skips_test_tasks(
     monkeypatch, overfit
 ):
-    from dataclasses import asdict
-
     from app.config import LayoutLMConfig
 
     config = LayoutLMConfig(
@@ -157,7 +155,9 @@ def test_layoutlm_selection_survives_serialization_and_overfit_skips_test_tasks(
         pipeline_module, "PipelineController", Mock(return_value=controller)
     )
     pipeline = LayoutLMClearMLPipeline(params, ClearMLPipelineParams()).build()
-    assert pipeline.name == ("layoutlm-overfit" if overfit else "layoutlm-training")
+    assert pipeline.name == (
+        "layoutlm-overfit" if overfit else "layoutlm-body-training"
+    )
     assert pipeline.runs[0].params["document_ids"] == ["doc-a", "doc-b"]
     assert (
         LayoutLMTrainingParams(**pipeline.runs[0].params).document_ids
@@ -169,13 +169,13 @@ def test_layoutlm_selection_survives_serialization_and_overfit_skips_test_tasks(
         call.kwargs["name"] for call in controller.add_function_step.call_args_list
     ]
     assert names == (
-        ["layoutlm-prepare", "layoutlm-train"]
+        ["layoutlm-body-prepare", "layoutlm-body-train"]
         if overfit
         else [
-            "layoutlm-prepare",
-            "layoutlm-train",
-            "layoutlm-evaluate",
-            "layoutlm-publish",
+            "layoutlm-body-prepare",
+            "layoutlm-body-train",
+            "layoutlm-body-evaluate",
+            "layoutlm-body-publish",
         ]
     )
 
@@ -310,14 +310,14 @@ def test_layoutlm_cli_builds_and_starts_clearml_pipeline(
             "2",
         ]
     )
-    assert factory.call_args.kwargs["name"] == "layoutlm-training"
+    assert factory.call_args.kwargs["name"] == "layoutlm-body-training"
     assert factory.call_args.kwargs["project"] == "ocr-test"
     steps = [call.kwargs for call in controller.add_function_step.call_args_list]
     assert [step["name"] for step in steps] == [
-        "layoutlm-prepare",
-        "layoutlm-train",
-        "layoutlm-evaluate",
-        "layoutlm-publish",
+        "layoutlm-body-prepare",
+        "layoutlm-body-train",
+        "layoutlm-body-evaluate",
+        "layoutlm-body-publish",
     ]
     for step in steps:
         assert step["function_kwargs"]["model"] == "layoutlm"
@@ -360,6 +360,27 @@ def test_pipeline_keeps_remote_inputs_for_worker_resolution(model):
     assert params["dataset_path"] == "clearml://processed-id/preprocessed.parquet"
     if model == "layoutlm":
         assert params["images_path"] == "clearml://images-id/images"
+
+
+@pytest.mark.parametrize(
+    ("items", "branch"),
+    [(False, "layoutlm-body"), (True, "layoutlm-items")],
+)
+def test_layoutlm_pipeline_uses_item_branch_and_absolute_initial_checkpoint(
+    items, branch
+):
+    """Keep model branches distinct and resolve checkpoint paths for workers."""
+    from app.config import LayoutLMConfig
+
+    config = LayoutLMConfig(_env_file=None)
+    base = LayoutLMTrainingParams(
+        **{name.lower(): getattr(config, name) for name in LayoutLMConfig.model_fields}
+    )
+    params = replace(base, line_items_only=items, initial_checkpoint="previous/best.pt")
+    pipeline = LayoutLMClearMLPipeline(params, ClearMLPipelineParams()).build()
+    assert pipeline.name == f"{branch}-training"
+    assert pipeline.runs[0].name == branch
+    assert Path(pipeline.runs[0].params["initial_checkpoint"]).is_absolute()
 
 
 def test_worker_rebases_prepared_pdf_paths_without_changing_handoff(tmp_path):

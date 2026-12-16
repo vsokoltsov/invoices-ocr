@@ -354,7 +354,10 @@ class LayoutLMTrainingPipeline(ModelPipeline):
     @cached_property
     def publisher_step(self):
         """Configure LayoutLM artifact publication."""
-        return PublishModel(ClearMLPublisher(self.artifacts))
+        task_name = (
+            "layoutlmv3-items" if self.params.line_items_only else "layoutlmv3-body"
+        )
+        return PublishModel(ClearMLPublisher(self.artifacts, task_name=task_name))
 
     def train_prepared(self, dataloaders, preprocess_result, split):
         """Train LayoutLM from persisted prepared page records.

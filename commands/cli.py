@@ -537,6 +537,10 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "layoutlm", help="Train LayoutLM through ClearML stage tasks"
     )
     add_config_options(layout_pipeline, settings.LAYOUTLM)
+    layout_pipeline.add_argument("--calibrate-validation", action="store_true")
+    layout_pipeline.add_argument(
+        "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
+    )
     for model_parser in (bert_pipeline, layout_pipeline):
         add_config_options(
             model_parser, settings.CLEARML_PIPELINE, exclude=("BERT_MODE",)
