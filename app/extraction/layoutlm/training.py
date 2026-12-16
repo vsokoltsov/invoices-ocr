@@ -52,6 +52,41 @@ class LayoutLMCheckpointWriter(TrainingCallback):
 
 
 @dataclass
+class EpochCheckpointWriter(TrainingCallback):
+    """Save completed epoch weights for later inspection."""
+
+    checkpoint: LayoutLMCheckpoint
+    model: nn.Module
+    artifacts: LayoutLMArtifacts
+    save_last: bool = False
+    save_epochs: bool = False
+
+    def on_epoch(
+        self, epoch: int, validation: ValidationResult, history: pd.DataFrame
+    ) -> None:
+        """Save the completed epoch after its validation pass."""
+        state = {
+            name: tensor.detach().cpu().clone()
+            for name, tensor in self.model.state_dict().items()
+        }
+        targets = []
+        if self.save_last:
+            targets.append(self.artifacts.output_dir / "last.pt")
+        if self.save_epochs:
+            targets.append(
+                self.artifacts.output_dir / "checkpoints" / f"epoch_{epoch:02d}.pt"
+            )
+        for path in targets:
+            self.checkpoint.save(
+                state,
+                epoch=epoch,
+                score=validation.score,
+                entity_f1=validation.scalars["entity_f1"],
+                path=path,
+            )
+
+
+@dataclass
 class DiagnosticsWriter(TrainingCallback):
     """Inspect validation windows after history and checkpoint persistence.
 
@@ -147,6 +182,8 @@ class OCRInvoiceTraining(
     inspector: EntityErrorInspector | None = None
     debugger: LayoutLMModelDebugger | None = None
     checkpoint_metric: CheckpointMetric = CheckpointMetric.DOCUMENT_HYBRID
+    save_last_checkpoint: bool = False
+    save_epoch_checkpoints: bool = False
     _last_evaluator: LayoutLMEvaluation | None = field(
         default=None, init=False, repr=False
     )
@@ -225,27 +262,32 @@ class OCRInvoiceTraining(
         Returns:
             History and checkpoint writers, then optional validation diagnostics.
         """
+        checkpoint = LayoutLMCheckpoint(
+            artifacts=self.artifacts,
+            config=cast(PreTrainedModel, self.model.backbone).config,
+            schema=self.schema,
+            fields=list(self.metrics.fields),
+            max_length=len(self.train_loader.dataset[0]["input_ids"]),
+            independent_fields=getattr(self.model, "independent_fields", False),
+            checkpoint_metric=self.checkpoint_metric,
+            line_items_only=any(
+                path.startswith("items.") for path in self.schema.field_to_entity
+            ),
+            o_bias=getattr(self.model, "o_bias", None),
+            min_selection_confidence=getattr(
+                self.model, "min_selection_confidence", 0.35
+            ),
+        )
         callbacks = (
             InitialMetricsWriter(self.artifacts),
             HistoryWriter(self.artifacts),
-            LayoutLMCheckpointWriter(
-                LayoutLMCheckpoint(
-                    artifacts=self.artifacts,
-                    config=cast(PreTrainedModel, self.model.backbone).config,
-                    schema=self.schema,
-                    fields=list(self.metrics.fields),
-                    max_length=len(self.train_loader.dataset[0]["input_ids"]),
-                    independent_fields=getattr(self.model, "independent_fields", False),
-                    checkpoint_metric=self.checkpoint_metric,
-                    line_items_only=any(
-                        path.startswith("items.")
-                        for path in self.schema.field_to_entity
-                    ),
-                    o_bias=getattr(self.model, "o_bias", None),
-                    min_selection_confidence=getattr(
-                        self.model, "min_selection_confidence", 0.35
-                    ),
-                ),
+            LayoutLMCheckpointWriter(checkpoint),
+            EpochCheckpointWriter(
+                checkpoint,
+                self.model,
+                self.artifacts,
+                self.save_last_checkpoint,
+                self.save_epoch_checkpoints,
             ),
         )
         if self.debugger is not None:

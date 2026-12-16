@@ -47,6 +47,7 @@ class LayoutLMTrainingParams:
     model_debug_dir: str = ""
     debug_words: list[str] = field(default_factory=list)
     debug_max_samples: int = 4
+    max_visualizations: int = 16
     captum_steps: int = 0
     initial_checkpoint: str = ""
     early_stopping_patience: int = 3
@@ -64,6 +65,8 @@ class LayoutLMTrainingParams:
     min_selection_confidence: float = 0.35
     calibrate_validation: bool = False
     line_items_only: bool = False
+    save_last_checkpoint: bool = False
+    save_epoch_checkpoints: bool = False
     lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
     window_stride: int = 128
     use_official_split: bool = True

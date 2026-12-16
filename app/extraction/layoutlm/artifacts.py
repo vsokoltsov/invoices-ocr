@@ -108,16 +108,17 @@ class LayoutLMArtifacts(RunArtifacts):
         self.save_pretrained(self.processor_dir, tokenizer)
         self.save_pretrained(self.processor_dir, image_processor)
 
-    def save_checkpoint(self, payload: dict) -> None:
+    def save_checkpoint(self, payload: dict, path: Path | None = None) -> None:
         """Replace the checkpoint only after the new weights are fully written."""
-        self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        destination = path or self.checkpoint_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(
-            dir=self.checkpoint_path.parent, suffix=".pt", delete=False
+            dir=destination.parent, suffix=".pt", delete=False
         ) as staged:
             path = Path(staged.name)
         try:
             self.save_weights(path, payload)
-            path.replace(self.checkpoint_path)
+            path.replace(destination)
         finally:
             path.unlink(missing_ok=True)
 
@@ -162,6 +163,21 @@ class LayoutLMArtifacts(RunArtifacts):
         timings = self.output_dir / "stage_timings.csv"
         if timings.is_file():
             files["stage_timings.csv"] = timings
+        last = self.output_dir / "last.pt"
+        if last.is_file():
+            files["last.pt"] = last
+        if self.diagnostics_dir is not None:
+            for name in (
+                "metrics.csv",
+                "per_entity.csv",
+                "test/metrics.csv",
+                "test/per_entity.csv",
+                "test/document_fields.csv",
+                "test/prediction_contract.json",
+            ):
+                path = self.diagnostics_dir / name
+                if path.is_file():
+                    files[f"diagnostics/{name}"] = path
         return {**files, "processor": self.processor_dir}
 
     def page_image_path(self, document_id: str, page: int, dpi: int) -> Path:

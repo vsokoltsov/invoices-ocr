@@ -104,7 +104,8 @@ class LayoutLMModelDebugger:
             self.schema,
             ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {}),
         )
-        total_field = "subtotal.total"
+        item_mode = "items.total_price" in self.schema.field_to_entity
+        total_field = "items.total_price" if item_mode else "subtotal.total"
         head = None
         if layout.is_multi_head:
             head = (
@@ -117,7 +118,9 @@ class LayoutLMModelDebugger:
             if head is None
             else layout.label_ids_for_head(head)
         )
-        total_id = self.schema.label2id.get("B-TOTAL")
+        total_id = self.schema.label2id.get(
+            "B-ITEM_AMOUNT_GROSS" if item_mode else "B-TOTAL"
+        )
         fallback_target = (
             total_id
             if total_id in active_ids
@@ -147,7 +150,12 @@ class LayoutLMModelDebugger:
                     matches = (
                         text in self.words
                         if self.words
-                        else gold_name in {"B-TOTAL", "I-TOTAL"}
+                        else gold_name
+                        in (
+                            {"B-ITEM_AMOUNT_GROSS", "I-ITEM_AMOUNT_GROSS"}
+                            if item_mode
+                            else {"B-TOTAL", "I-TOTAL"}
+                        )
                     )
                     if matches:
                         selected.append((position, word_id))

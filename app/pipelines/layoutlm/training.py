@@ -66,6 +66,8 @@ class LayoutLMTraining:
     head_background_weights: tuple[float, ...] | None = None
     explicit_background_weight: bool = False
     checkpoint_metric: CheckpointMetric = CheckpointMetric.DOCUMENT_HYBRID
+    save_last_checkpoint: bool = False
+    save_epoch_checkpoints: bool = False
     lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
 
     def __post_init__(self) -> None:
@@ -167,6 +169,8 @@ class LayoutLMTraining:
             )
 
         trainer = OCRInvoiceTraining(
+            save_last_checkpoint=self.save_last_checkpoint,
+            save_epoch_checkpoints=self.save_epoch_checkpoints,
             model=self.model,
             metrics=PublicEpochMetrics(
                 self.schema,

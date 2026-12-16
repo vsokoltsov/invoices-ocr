@@ -158,6 +158,9 @@ class LayoutLMConfig(BaseSettings):
     DEBUG_MAX_SAMPLES: int = Field(
         default=4, gt=0, description="Maximum debug word occurrences per epoch."
     )
+    MAX_VISUALIZATIONS: int = Field(
+        default=16, ge=0, description="Maximum diagnostic page images per epoch."
+    )
     CAPTUM_STEPS: int = Field(
         default=0,
         ge=0,

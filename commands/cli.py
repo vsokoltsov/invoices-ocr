@@ -202,6 +202,8 @@ def layoutlm_params(args: argparse.Namespace) -> LayoutLMTrainingParams:
         values["background_weight"] = None
     values["calibrate_validation"] = getattr(args, "calibrate_validation", False)
     values["line_items_only"] = getattr(args, "LINE_ITEMS_ONLY", False)
+    values["save_last_checkpoint"] = getattr(args, "save_last_checkpoint", False)
+    values["save_epoch_checkpoints"] = getattr(args, "save_epoch_checkpoints", False)
     return LayoutLMTrainingParams(**values)
 
 
@@ -497,6 +499,8 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     )
     add_config_options(layoutlm, settings.LAYOUTLM)
     layoutlm.add_argument("--calibrate-validation", action="store_true")
+    layoutlm.add_argument("--save-last-checkpoint", action="store_true")
+    layoutlm.add_argument("--save-epoch-checkpoints", action="store_true")
     layoutlm.add_argument(
         "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
     )
@@ -538,6 +542,8 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     )
     add_config_options(layout_pipeline, settings.LAYOUTLM)
     layout_pipeline.add_argument("--calibrate-validation", action="store_true")
+    layout_pipeline.add_argument("--save-last-checkpoint", action="store_true")
+    layout_pipeline.add_argument("--save-epoch-checkpoints", action="store_true")
     layout_pipeline.add_argument(
         "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
     )

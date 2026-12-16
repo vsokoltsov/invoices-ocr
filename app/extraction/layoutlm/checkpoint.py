@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 from transformers import AutoConfig, AutoModel, PretrainedConfig
@@ -44,6 +45,7 @@ class LayoutLMCheckpoint:
         epoch: int,
         score: float,
         entity_f1: float | None = None,
+        path: Path | None = None,
     ) -> None:
         """Write a selected snapshot using the configured reconstruction metadata.
 
@@ -74,44 +76,46 @@ class LayoutLMCheckpoint:
             if self.min_selection_confidence is not None
             else getattr(self.config, "min_selection_confidence", 0.35)
         )
-        self.artifacts.save_checkpoint(
-            {
-                "model_state_dict": state,
-                "model_name": self.config._name_or_path,
-                "model_config": self.config.to_dict(),
-                "max_length": self.max_length,
-                "labels": list(self.schema.labels),
-                "fields": list(self.fields),
-                "field_to_entity": dict(self.schema.field_to_entity),
-                "epoch": int(epoch),
-                "val_selection_score": float(score),
-                "val_entity_f1": float(entity_f1),
-                "checkpoint_metric": self.checkpoint_metric.value,
-                "use_crf": bool(getattr(self.config, "use_crf", False)),
-                "o_bias": (
-                    [float(value) for value in resolved_o_bias]
-                    if resolved_o_bias is not None
-                    else None
-                ),
-                "min_selection_confidence": (
-                    0.35 if resolved_min_conf is None else float(resolved_min_conf)
-                ),
-                "grouped_schema_version": self.schema.grouped_schema_version,
-                "line_items_only": self.line_items_only,
-                "injected_auxiliary_fields": (
-                    sorted(self.schema.injected_auxiliary_fields)
-                    if self.schema.injected_auxiliary_fields is not None
-                    else None
-                ),
-                "classifier": layout.classifier_id,
-                **(
-                    {"head_groups": [list(group) for group in layout.groups]}
-                    if layout.mode == ClassifierMode.GROUPED
-                    else {}
-                ),
-                "field_order": list(self.schema.field_to_entity),
-            }
-        )
+        payload = {
+            "model_state_dict": state,
+            "model_name": self.config._name_or_path,
+            "model_config": self.config.to_dict(),
+            "max_length": self.max_length,
+            "labels": list(self.schema.labels),
+            "fields": list(self.fields),
+            "field_to_entity": dict(self.schema.field_to_entity),
+            "epoch": int(epoch),
+            "val_selection_score": float(score),
+            "val_entity_f1": float(entity_f1),
+            "checkpoint_metric": self.checkpoint_metric.value,
+            "use_crf": bool(getattr(self.config, "use_crf", False)),
+            "o_bias": (
+                [float(value) for value in resolved_o_bias]
+                if resolved_o_bias is not None
+                else None
+            ),
+            "min_selection_confidence": (
+                0.35 if resolved_min_conf is None else float(resolved_min_conf)
+            ),
+            "grouped_schema_version": self.schema.grouped_schema_version,
+            "line_items_only": self.line_items_only,
+            "injected_auxiliary_fields": (
+                sorted(self.schema.injected_auxiliary_fields)
+                if self.schema.injected_auxiliary_fields is not None
+                else None
+            ),
+            "classifier": layout.classifier_id,
+            **(
+                {"head_groups": [list(group) for group in layout.groups]}
+                if layout.mode == ClassifierMode.GROUPED
+                else {}
+            ),
+            "field_order": list(self.schema.field_to_entity),
+        }
+        if path is None:
+            self.artifacts.save_checkpoint(payload)
+        else:
+            self.artifacts.save_checkpoint(payload, path=path)
 
 
 @dataclass

@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 from torch import nn
@@ -9,7 +10,9 @@ from app.extraction.enums import IGNORE_INDEX
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.calibration import LayoutLMValidationCalibrator
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
+from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
+from app.extraction.layoutlm.metrics import CheckpointMetric
 from app.extraction.metrics import WindowMetrics
 from app.extraction.results import EvaluationResult, TrainingResult
 from app.pipelines.evaluate import EvaluateCheckpoint
@@ -28,6 +31,11 @@ class EvaluateTraining(EvaluateCheckpoint):
     artifacts: LayoutLMArtifacts
     device: torch.device
     calibrate_validation: bool = False
+    max_visualizations: int = 16
+    checkpoint_metric: CheckpointMetric = CheckpointMetric.DOCUMENT_HYBRID
+    model_debug_dir: str = ""
+    debug_max_samples: int = 4
+    captum_steps: int = 0
 
     def eval(
         self,
@@ -54,7 +62,23 @@ class EvaluateTraining(EvaluateCheckpoint):
                     self.artifacts.save_calibration(checkpoint, settings)
                 finally:
                     model.to("cpu")
-        return super().eval(train_result, dataloaders, timings=timings)
+        result = super().eval(train_result, dataloaders, timings=timings)
+        if self.model_debug_dir:
+            model, schema, checkpoint = LayoutLMCheckpointLoader(
+                self.artifacts, self.device
+            ).load()
+            try:
+                LayoutLMModelDebugger(
+                    model,
+                    schema,
+                    self.device,
+                    Path(self.model_debug_dir) / "test",
+                    max_samples=self.debug_max_samples,
+                    captum_steps=self.captum_steps,
+                ).inspect(dataloaders["test"], checkpoint["epoch"])
+            finally:
+                model.to("cpu")
+        return result
 
     def load_evaluator(self):
         """Restore the checkpoint and configure model-specific test scoring.
@@ -71,6 +95,8 @@ class EvaluateTraining(EvaluateCheckpoint):
             schema=schema,
             device=self.device,
             criterion=nn.CrossEntropyLoss(ignore_index=IGNORE_INDEX),
+            checkpoint_metric=self.checkpoint_metric,
+            max_visualizations=self.max_visualizations,
             inspection_artifacts=LayoutLMArtifacts(
                 self.artifacts.diagnostics_dir / "test"
             )

@@ -304,6 +304,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 label_schema=self.schema,
                 device=self.device,
                 converter=self.loader_step.converter,
+                max_visualizations=self.params.max_visualizations,
             )
             if self.params.diagnostic_dir
             else None
@@ -327,6 +328,8 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             head_background_weights=self.params.head_background_weights,
             explicit_background_weight=self.params.explicit_background_weight,
             checkpoint_metric=self.params.checkpoint_metric,
+            save_last_checkpoint=self.params.save_last_checkpoint,
+            save_epoch_checkpoints=self.params.save_epoch_checkpoints,
             lr_scheduler=self.params.lr_scheduler,
             inspector=inspector,
             debugger=LayoutLMModelDebugger(
@@ -349,6 +352,11 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             self.artifacts,
             self.device,
             calibrate_validation=self.params.calibrate_validation,
+            max_visualizations=self.params.max_visualizations,
+            checkpoint_metric=self.params.checkpoint_metric,
+            model_debug_dir=self.params.model_debug_dir,
+            debug_max_samples=self.params.debug_max_samples,
+            captum_steps=self.params.captum_steps,
         )
 
     @cached_property

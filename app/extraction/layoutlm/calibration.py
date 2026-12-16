@@ -61,6 +61,14 @@ class LayoutLMValidationCalibrator:
         targets = map_public_labels(labels, lookup, -100)
         current = list(self.model.crf.o_bias or (0.0,) * self.model.layout.num_heads)
         for head in range(len(current)):
+            head_entities = tuple(
+                entity
+                for entity in self.model.layout.groups[head]
+                if entity in public_schema.entity_to_field
+            )
+            if not head_entities:
+                current[head] = 0.0
+                continue
             trials = {}
             for value in dict.fromkeys((current[head], 0.00, 0.08, 0.16, 0.24, 0.32)):
                 bias = current.copy()
@@ -82,7 +90,6 @@ class LayoutLMValidationCalibrator:
             for value, result in trials.items():
                 if result.entity_precision < floor:
                     continue
-                head_entities = self.model.layout.groups[head]
                 macro_f1 = sum(
                     result.entity_report.get(entity, {}).get("f1-score", 0.0)
                     for entity in head_entities

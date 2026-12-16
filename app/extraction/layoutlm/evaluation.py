@@ -35,6 +35,7 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
     inspection_artifacts: LayoutLMArtifacts | None = None
     checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
     collect_diagnostics: bool = False
+    max_visualizations: int = 16
     _words: list[dict] = field(default_factory=list, init=False, repr=False)
     _diagnostic_words: list[dict] = field(default_factory=list, init=False, repr=False)
     _diagnostic_errors: list[dict] = field(default_factory=list, init=False, repr=False)
@@ -276,7 +277,13 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
         )
         result = super().evaluate(loader, epoch)
         if self.inspection_artifacts is not None:
-            EntityErrorInspector(self.model, self.schema, self.device).save_collected(
+            EntityErrorInspector(
+                self.model,
+                self.schema,
+                self.device,
+                converter=cast(InvoiceDataset, loader.dataset).converter,
+                max_visualizations=self.max_visualizations,
+            ).save_collected(
                 self.metrics,
                 self._diagnostic_words,
                 self._diagnostic_errors,

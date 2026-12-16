@@ -322,7 +322,7 @@ class EntityErrorInspector:
             "grouped_bio_crf" if getattr(self.model, "crf", None) else "token_argmax"
         )
         document_metrics = DocumentJSONInspector(
-            metrics_schema,
+            self.label_schema,
             decoder=decoder,
             o_bias=getattr(getattr(self.model, "crf", None), "o_bias", None),
             min_selection_confidence=getattr(
@@ -335,7 +335,14 @@ class EntityErrorInspector:
             epoch=epoch,
         )
         result = ValidationMetricsResult.from_dict(
-            {**asdict(result), "document_metrics": document_metrics}
+            {
+                **asdict(result),
+                "document_metrics": document_metrics,
+                "line_items_only": any(
+                    path.startswith("items.")
+                    for path in self.label_schema.field_to_entity
+                ),
+            }
         )
         reports = EpochReports(artifacts.output_dir, epoch)
         artifacts.save_diagnostics(report, error_frame, epoch=epoch)

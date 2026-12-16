@@ -62,7 +62,7 @@ class FieldHeadLayout:
             groups = (entities,)
         elif mode == ClassifierMode.INDEPENDENT:
             groups = tuple((entity,) for entity in entities)
-        elif any(path in schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY):
+        elif set(ITEM_FIELD_TO_ENTITY.values()).intersection(entities):
             groups = (
                 ("ITEM_DESCRIPTION",),
                 tuple(

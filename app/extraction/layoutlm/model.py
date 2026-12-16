@@ -4,6 +4,11 @@ import torch
 from torch import nn
 from transformers import AutoModel, PreTrainedModel
 
+from app.extraction.enums import (
+    AUXILIARY_ITEM_NET_FIELDS,
+    AUXILIARY_TABLE_BOUNDARY_FIELDS,
+    ITEM_FIELD_TO_ENTITY,
+)
 from app.extraction.layoutlm.crf import GroupedBIOCRF
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.total import TotalSelector
@@ -91,7 +96,17 @@ class LayoutLMFieldExtractor(nn.Module):
         self.independent_fields = self.classifier_mode != ClassifierMode.SINGLE
         self.num_labels = num_labels
         self.num_fields = (num_labels - 1) // 2
-        default_fields = InvoiceLabelSchema().entity_to_field
+        default_fields = {
+            **InvoiceLabelSchema().entity_to_field,
+            **{
+                entity: path
+                for path, entity in (
+                    ITEM_FIELD_TO_ENTITY
+                    | AUXILIARY_ITEM_NET_FIELDS
+                    | AUXILIARY_TABLE_BOUNDARY_FIELDS
+                ).items()
+            },
+        }
         entities = [
             id2label[index][2:]
             for index in sorted(id2label)
@@ -124,7 +139,7 @@ class LayoutLMFieldExtractor(nn.Module):
         # Checkpoint callbacks use backbone configuration to identify the head format.
         self.backbone.config.layoutlm_classifier_id = self.layout.classifier_id
         if use_party_adapter is None:
-            use_party_adapter = self.layout.mode == ClassifierMode.GROUPED
+            use_party_adapter = bool(self.party_head_indices)
         self.use_party_adapter = bool(
             use_party_adapter and self.layout.mode == ClassifierMode.GROUPED
         )
