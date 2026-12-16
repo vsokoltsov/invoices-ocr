@@ -90,15 +90,17 @@ uv run --env-file .env python -m commands.cli preprocess bert \
 | `--output-path` | Export `.parquet` or `.csv`; defaults to `BERTPYTORCH_DATASET_PATH` or `LAYOUTLM_DATASET_PATH`. |
 | `--use-snapped-boxes` / `--no-use-snapped-boxes` | Select snapped geometry when available (default), or original geometry. |
 | `--corrections-path` | Reviewed annotation correction manifest; `""` preserves original labels. |
+| `--line-items-only` | LayoutLM: select item cells, column headers, and table footers. Default: invoice body. |
 | `--line-items-only` / `--no-line-items-only` | BERT: select item or body annotations; defaults to `BERTPYTORCH_LINE_ITEMS_ONLY`. |
 | `--min-word-coverage` | LayoutLM: required word-area coverage; defaults to `LAYOUTLM_MIN_WORD_COVERAGE`. |
-| `--xy-cut` / `--no-xy-cut` | Enable or disable block reading order. Default: enabled for BERT invoice body and LayoutLM; disabled for BERT line items. |
+| `--xy-cut` / `--no-xy-cut` | Enable or disable block reading order. Default: enabled for invoice body; disabled for line items. |
 
 BERT invoice-body preprocessing applies XY-cut before it creates character spans.
 It keeps the OCR text and word offsets aligned. BERT line-item preprocessing
 keeps horizontal row order so item descriptions and amounts stay together.
-Use `--no-xy-cut` for a body-ordering comparison. LayoutLM keeps its default
-XY-cut order. These commands do not detect or protect tables automatically.
+Use `--no-xy-cut` for a body-ordering comparison. LayoutLM item preprocessing
+keeps horizontal row order. The item model uses predicted headers and footers
+to find table regions.
 
 For LayoutLM, use `preprocess layoutlm`. Use a separate output file for each
 model and for BERT items. The exports contain model-specific records and settings.
@@ -110,6 +112,11 @@ uv run --env-file .env python -m commands.cli preprocess layoutlm \
   --output-path ./data/interim/docile-layoutlm.parquet \
   --min-word-coverage 0.5
 ```
+
+For an item model, set a separate output path and add
+`--line-items-only --no-xy-cut --classifier-mode grouped`. The output is
+for an item run and contains item cells, column headers, and table footer
+labels.
 
 The command prints progress, elapsed times, accepted and rejected document counts,
 the rejection percentage, and at most three rejection categories. It saves full
@@ -350,6 +357,7 @@ uv run python -m commands.cli train layoutlm \
 | `--random-seed` | Seed for data splitting and training. |
 | `--device` | `auto`, `cpu`, `cuda`, or `mps`. |
 | `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
+| `--line-items-only` | Train the grouped item cell and table boundary schema. Default: invoice body. Use an item export from `preprocess layoutlm --line-items-only`. |
 | `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
 | `--background-weight` | Override the `O` loss weight for every head. Defaults to `0.60` (`(0.60, 0.60, 0.60)` across grouped heads). |
 | `--checkpoint-metric` | Checkpoint score: `entity_f1` or `document_hybrid` (default: `document_hybrid`). |
@@ -367,6 +375,12 @@ The hybrid checkpoint score is `0.50 * entity_f1 + 0.15 * macro_entity_f1 +
 0.20 * spatial_occurrence_f1 + 0.15 * normalized_document_accuracy`. It uses
 entity F1 when document metrics are unavailable. Early stopping uses the
 selected score.
+
+For item runs, `document_hybrid` uses `0.45 * entity_f1 + 0.20 *
+spatial_occurrence_f1 + 0.35 * bipartite_row_f1_2d`. Item reports include
+`numeric_columns_entity_f1`, `item_description_f1`,
+`item_description_mean_anls`, `bipartite_row_f1_2d`, table region IoU,
+and row error counts. The saved checkpoint records `line_items_only`.
 
 With `--calibrate-validation`, the command reads validation windows once to
 select one `O` bias per grouped CRF head. It then selects a document confidence
@@ -411,6 +425,21 @@ command loads saved checkpoint values. An explicit value overrides the saved
 value before calibration. `--max-length-tokens`, if set, must match the
 checkpoint. `--batch-size` (default: `16`), `--dataloader-num-workers`
 (default: `0`), and `--device` (default: `auto`) control evaluation resources.
+
+Set `--line-items-only` to require an item checkpoint. The command also
+detects item mode from a saved item checkpoint. Set `--publish-clearml` to
+publish the copied checkpoint and evaluation artifacts. This requires the
+source run's `history.csv`, `config.json`, `split_manifest.csv`, and
+`processor/`. When calibration runs, publication includes
+`validation_calibration.json`.
+
+Run `./evaluate_body.sh` to calibrate, evaluate, and publish the existing
+`layoutlm_grouped_v6_20261215_105556` checkpoint. Set `RUN_DIR`,
+`CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or
+`DEVICE` to change its inputs and output. Run `./train_items.sh` to
+prepare item data and train a new grouped item model. That script uses
+`--no-xy-cut`, learning rate `1.5e-5`, ten epochs, and validation
+calibration. Each command writes `stage_timings.csv` in its output directory.
 
 Run `./evaluate_v4c.sh` to use the documented `v4_continued` checkpoint with
 validation calibration. Set `RUN_DIR`, `CHECKPOINT_PATH`, `DATASET_PATH`,
