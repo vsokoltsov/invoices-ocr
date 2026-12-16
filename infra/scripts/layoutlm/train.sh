@@ -48,10 +48,16 @@ if [[ ! -f "${PREPROCESSED_PARQUET}" ]]; then
 fi
 
 # 4. Train LayoutLMv3 with grouped BIO CRF and validation calibration.
-uv run --env-file .env python -m commands.cli pipeline layoutlm \
-    --project "${CLEARML_PROJECT:-ocr}" \
-    --execution "${CLEARML_EXECUTION:-local}" \
-    --queue "${CLEARML_QUEUE:-default}" \
+EXECUTION_MODE="${EXECUTION_MODE:-direct}"
+CLEARML_ARGS=()
+if [[ "${EXECUTION_MODE}" == "pipeline" ]]; then
+    CLEARML_ARGS=(--project "${CLEARML_PROJECT:-ocr}" --execution "${CLEARML_EXECUTION:-local}" --queue "${CLEARML_QUEUE:-default}")
+    COMMAND=(pipeline layoutlm)
+else
+    COMMAND=(train layoutlm)
+fi
+uv run --env-file .env python -m commands.cli "${COMMAND[@]}" \
+    "${CLEARML_ARGS[@]}" \
     --dataset-path "${PREPROCESSED_PARQUET}" \
     --images-path "${IMAGES_DIR}" \
     --model-name microsoft/layoutlmv3-base \
@@ -60,6 +66,9 @@ uv run --env-file .env python -m commands.cli pipeline layoutlm \
     --diagnostic-dir "${RUN_DIR}/diagnostics" \
     --model-debug-dir "${RUN_DIR}/model_debug" \
     --debug-max-samples 8 \
+    --max-visualizations 16 \
+    --save-last-checkpoint \
+    --save-epoch-checkpoints \
     --captum-steps 16 \
     --classifier-mode grouped \
     --use-crf \
