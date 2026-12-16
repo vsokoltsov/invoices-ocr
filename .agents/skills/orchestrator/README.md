@@ -1,23 +1,18 @@
-# OCR multi-agent workflow
+# OCR Multi-Agent Workflow
 
-Run `$orchestrator` in the active host session. The host starts the worker, reviewer, and documentation agent through native subagent calls. See [native orchestration](native.md) for role models, stage order, fix permission, and resume. The [worker](../worker/SKILL.md), [review](../review/SKILL.md), [validation](../validation/SKILL.md), and [documentation](../documentation/SKILL.md) skills also work on their own.
+Run `$orchestrator` (or `/implement-plan <plan_path>`) in the active host session. The parent coordinates **one persistent worker**, **deterministic parent validation**, and **one persistent independent read-only reviewer**. See [native orchestration](native.md) and [config.json](config.json).
 
-## Validation
+## Validation and Worktree Evidence
 
-Run the [validation skill's commands](../validation/SKILL.md) directly. Record each command, status, exit code, duration, and log paths. A subset verdict covers only the selected checks. Required checks must pass. A worktree change invalidates the run.
+Run [scripts/validate.py](scripts/validate.py) directly from the repository root:
+- `--mode preflight`: snapshot baseline commit, diff digests, and pre-existing user files in `< 1s`.
+- `--mode scoped`: run `ruff check`, `ruff format --check`, `ty check`, `bash -n`, and mapped `pytest` files on changed paths only during fix iterations.
+- `--mode final`: run `ruff check .`, `ruff format --check` on changed Python files, `ty check .`, `bash -n` on changed scripts, and one full `pytest -q` pass, verifying identical before/after worktree fingerprints.
+- `--mode fingerprint`: verify worktree immutability after read-only review in one command.
 
-## State and artifacts
+## Contracts and Statuses
 
-Keep native state in `native-state.json` and save versioned worker, validation, review, and documentation artifacts. Record the schema version, workflow ID, timestamp, role, input references, exact scope, status, summary, and related artifacts. Use a new log directory for each validation attempt.
-
-Compare [worktree evidence](native.md#save-and-resume) to bind review to the validated source.
-
-## Contracts and statuses
-
-The worker returns `status`, `summary`, `changed_files`, `completed_items`, `fixed_findings`, `known_limitations`, and `blockers`. Worker verdicts are `IMPLEMENTED`, `BLOCKED`, and `FAILED`.
-
-The reviewer returns `status`, `summary`, and `findings`. Each finding has a stable `id`, `severity` (`critical`, `high`, `medium`, `low`, `info`), `status` (`open`, `fixed`, `accepted`, `not_applicable`, `unverified`), `file`, `line` when known, `blocking`, `title`, `evidence`, and `suggested_action`. Reviewer verdicts are `APPROVED`, `CHANGES_REQUESTED`, and `BLOCKED`. A blocking open finding requires `CHANGES_REQUESTED` or `BLOCKED`.
-
-Workflow statuses are `in_progress`, `completed`, `changes_requested`, `blocked`, and `failed`. Stage statuses are `pending`, `running`, `completed`, `failed`, `blocked`, and `skipped`. Save open findings and check results when a run stops.
-
-The documentation agent returns `UPDATED`, `NO_CHANGES`, or `BLOCKED`, with changed paths under `docs/`, a summary, and evidence or checks.
+- **Worker (`.workflow/<id>/worker-N.json`)**: `status` (`IMPLEMENTED`, `BLOCKED`, or `FAILED`), `summary`, `changed_files`, `completed_items`, `fixed_findings`, `known_limitations`, and `blockers`.
+- **Validation (`.workflow/<id>/validation-N.json`)**: written automatically by `validate.py` with `status` (`PASS`, `FAIL`, or `BLOCKED`), `fingerprint_before`, `fingerprint_after`, and per-command exit codes and log paths.
+- **Reviewer (`.workflow/<id>/review-N.json`)**: `verdict` (`APPROVED`, `CHANGES_REQUESTED`, or `BLOCKED`), `summary`, `verified_plan_items` (confirming each in-scope plan item against actual files, including `docs/`), and `findings` (`id`, `severity`, `status`, `blocking`, `file`, `line`, `title`, `evidence`, `suggested_action`).
+- **Workflow (`native-state.json`)**: `status` (`in_progress`, `completed`, `changes_requested`, `blocked`, or `failed`), active subagent IDs for reuse, `fixes_used`, and artifact paths.

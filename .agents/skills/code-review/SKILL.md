@@ -14,7 +14,7 @@ document-extraction ML invariants.
 
 ## 1. Gather Evidence and Run Checks (Sandboxed)
 
-Run these checks first with `BypassSandbox: false`:
+When invoked inside an orchestrator workflow with a supplied `validation-N.json` artifact, skip running `ruff`, `ty`, and `pytest` and inspect only `rtk git status` and the scoped `rtk git diff`. For standalone reviews without a validation artifact, run these checks first with `BypassSandbox: false`:
 
 ```bash
 rtk git status

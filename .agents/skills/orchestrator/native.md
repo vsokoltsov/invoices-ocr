@@ -1,44 +1,59 @@
-# Native orchestration
+# Native Orchestration
 
-The current host session owns orchestration. Select its native subagent tool from the tools it exposes. Use the same host for each child. The tool call and its returned agent ID are the source of truth for the host's subagent view.
+The active host session owns orchestration. Use the host's native subagent and messaging primitives, and keep the parent context lean by avoiding duplicate full-file reads in the parent session.
 
-| Host | Call | Role model |
-|---|---|---|
-| Codex | Use the native spawn tool, such as `spawn_agent`, and the host's wait or completion mechanism. Use a fresh context and a role description. | Read the role's `model` and `effort` from the selected profile in [config.json](config.json). Pass them through the supported native fields. |
-| Claude Code | Call the native `Agent` tool. Use a general purpose or available project subagent with the tools needed for the role. | Use the supported alias override. Defaults for worker / reviewer are `haiku` / `sonnet` in economy, `sonnet` / `opus` in balanced, and `opus` / `opus` in quality. Pass effort only if the host offers that field. |
-| Antigravity | Call `invoke_subagent` with the available general purpose or project role agent and the role prompt. Use the active tool schema for the agent selector and model field. | Read `options.agy.model` from the role's profile. Use the exposed `flash` or `pro` selector. For `inherit`, use the host's inheritance setting or omit the override if that is how the host inherits. Record the selector. Record an exact model ID only if the host exposes it. |
+| Host | Spawn & Reuse Primitive | Model & Effort Selection |
+| --- | --- | --- |
+| Codex | Spawn once per role (`spawn_agent`) and send follow-up assignments or fixes to the same agent ID (`send_input`) while its context remains healthy. | Read `model` and `effort` from [config.json](config.json). For `"inherit"`, omit the model override so the child inherits the active session model (or use `fallback_model` if an explicit ID is required) and pass `effort` (`low` / `medium`). Use `delta_effort` for fix re-reviews. |
+| Claude Code | Call `Agent` and resume the returned agent ID for follow-up fixes or delta reviews when supported. | Read `options.claude.model` (`haiku`, `sonnet`, `opus`) from the active profile. Pass effort only if exposed by the tool schema. |
+| Antigravity | Call `invoke_subagent` once per role (`self` for worker, `research` for read-only reviewer) and reuse the returned `conversationId` via `send_message`. | Read `options.agy.model` (`flash`, `pro`, `inherit`) from the active profile. |
 
-Use the configured default profile when the user gives none. If the host cannot honor an explicit model or required permission, stop that stage and report the constraint. If an effort override is unavailable, state that the host controls effort. The host controls how it displays active and completed agents. See the [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents), [Claude Code](https://code.claude.com/docs/en/sub-agents), and [Antigravity](https://antigravity.google/docs/subagents/?tab=cli) subagent docs.
+Use `default_profile` (`economy`) when the user does not name a profile. If the host cannot apply an explicit model or effort override, continue with host inheritance and record the effective setting in `native-state.json`.
 
-Use the economy or balanced worker for routine edits and fixes. Use a stronger worker for a hard bug, a design decision, or a task that needs deeper reasoning. Use the profile's stronger reviewer to assess the diff, edge cases, and test coverage. Run tests and large replay jobs as commands. Pass their summaries and log paths to the reviewer. A faster model can reduce time spent reasoning and writing, while replay and test runtimes depend on the workload.
+## Token-Efficient Stage Flow
 
-## Run stages
+1. **Preflight (Parent, 1 Command, 0 Subagents)**:
+   - Run:
+     ```bash
+     rtk uv run python .agents/skills/orchestrator/scripts/validate.py \
+       --mode preflight \
+       --workflow-id <id> \
+       --workflow-dir .workflow/<id>
+     ```
+   - Record `head_commit` and pre-existing modified or untracked user files (`changed_files` in `preflight-1.json`). Pass pre-existing unrelated paths via `--exclude` on later validation calls so user edits stay untouched.
+   - On a fresh plan run, parse the plan file only; do not pre-read target codebase files in the parent session before dispatching the worker. Inspect existing source files in the parent only when resuming an interrupted `.workflow/<id>/native-state.json`.
 
-1. Determine the approved plan or saved findings for a worker, the exact review scope, selected checks, and stage order. Default to worker, validation, review, then documentation. Respect a requested subset and starting stage. Review or validation alone can run without a plan. Resolve symbolic Git refs for review to commit IDs and record the result. Inspect the dirty worktree before dispatch.
-2. Record the starting state and each attempt as described below. Keep one writer active per worktree. Give each child a clear label such as `OCR worker`, `OCR review`, or `OCR fix 1`. Supply the worktree, role skill path, approved scope, artifact paths, and [result contract](README.md#contracts-and-statuses). Tell it to execute its role inline and return its result to you. Only the parent writes the orchestration state.
-3. Give the worker the approved plan or the specific findings to fix. Wait for it to finish. Run the [validation commands](../validation/SKILL.md) directly in the parent session. Save a new validation artifact and logs for each attempt.
+2. **Implementation + In-Scope Documentation (1 Persistent Worker)**:
+   - Dispatch **one** `OCR worker` subagent with the plan path (or explicit task scope), pre-existing user files to preserve, `.workflow/<id>/worker-1.json` output path, and the [worker skill](../worker/SKILL.md).
+   - Include `docs/` updates (following [documentation](../documentation/SKILL.md)) in the same worker assignment whenever `fold_docs_into_worker` is enabled and the plan changes CLI flags, scripts, or user-facing behavior.
+   - Require the worker to finish all assigned in-scope items in one pass without partial micro-handoffs, and forbid running the full repository `pytest` suite inside the worker (allow only targeted `pytest <touched_test_files> -q`).
+   - If the worker stops early with incomplete items, message the **same** worker ID to finish remaining items rather than spawning cold workers. Respect `max_worker_spawns` (`2`).
 
-4. Give a fresh native reviewer the plan if supplied, exact review scope, baseline, current diff or commit, matching validation artifact if available, and previous finding IDs for repeat review. Use read-only tools or role permissions where the host supports them. Always instruct the reviewer to leave files unchanged and return JSON in its response. Check the worktree after review. Do not pass worker reasoning or its summary as review evidence.
-5. In the full cycle, required validation must pass before review. A failed check or blocking finding can return to the worker only within the approved implementation scope and shared fix budget. In review-first mode, run review first. Start a fix only when the user explicitly permits fixes and there is an open, blocking, fixable finding in scope. After any fix, run validation and then a fresh review. On exhaustion, retain open findings and report the limit. A standalone review can return a verdict without a validation result.
+3. **Two-Tier Deterministic Validation (Parent, `validate.py`)**:
+   - Run the final validation gate once in the parent session before review:
+     ```bash
+     rtk uv run python .agents/skills/orchestrator/scripts/validate.py \
+       --mode final \
+       --workflow-id <id> \
+       --workflow-dir .workflow/<id> \
+       --exclude <preexisting_user_paths>
+     ```
+   - If a check fails, send the failing check log path to the **same** worker, re-verify quickly with `--mode scoped`, and run `--mode final` once all scoped checks pass.
 
-Read and validate each role result before starting the next stage. Treat missing or malformed results, cancellation, and host errors as stopped stages. Keep the configured retry and time limits. If the host gives no per-child timeout control, record that limit and stop dispatching stages after the total deadline. Use native cancellation when available.
+4. **Independent Review of Code, Docs, and Plan Coverage (1 Persistent Read-Only Reviewer)**:
+   - Dispatch **one** read-only `OCR review` subagent using the profile's `reviewer` settings, giving it the [review skill](../review/SKILL.md), plan path (if any), baseline commit, latest `validation-N.json` path, and scoped diff.
+   - Do not pass worker reasoning as evidence. Instruct the reviewer not to rerun lint, type-check, or pytest commands already recorded in `validation-N.json`.
+   - Require JSON output containing `verdict` (`APPROVED`, `CHANGES_REQUESTED`, or `BLOCKED`), `findings`, and `verified_plan_items` (mapping each in-scope plan item to `completed` or `incomplete` with file evidence). Verify after review with `--mode fingerprint` that the worktree digest did not change.
 
-## Documentation handoff
+5. **Delta Fix Loop (`max_fix_iterations: 2`)**:
+   - On `CHANGES_REQUESTED` with blocking in-scope findings, send the blocking findings to the **same** worker thread.
+   - After the fix, run `validate.py --mode scoped` (followed by `--mode final` once green), then message the **same** reviewer thread (`delta_effort: "low"`) with **only** the delta diff since the prior review, the new `validation-N.json`, and open finding IDs. Do not spawn a cold full-repository review or a separate `docs-review` subagent unless the original reviewer thread is unavailable.
 
-Run documentation after a fresh `APPROVED` verdict with no required fixes outstanding. Include it by default when the workflow implemented or fixed changes. For an explicit stage subset, run documentation only if selected. A standalone review gives no permission to edit files.
+6. **Standalone Documentation Stage (Optional)**:
+   - Dispatch a separate `OCR documentation` subagent only when the user requested a docs-only stage or when `docs/` was excluded from the worker pass. Allow edits only under `docs/`, validate with `validate.py --mode fingerprint`, and verify `git diff -- docs/` in the existing reviewer thread (or parent when no reviewer was requested).
 
-Start a native subagent labeled `OCR documentation` using the host's economy worker model. Give it the [documentation skill](../documentation/SKILL.md), reviewed diff or commit range, scope, and relevant plan items. Allow edits only under `docs/`. Confirm the actual changes match that scope.
+## State, Resume, and Cleanup
 
-If the agent returns `NO_CHANGES` and the approved state is unchanged, finish with the existing approval. If it returns `UPDATED`, run the checks that apply to the documentation changes and ask an independent native reviewer to review the resulting docs diff. Reuse earlier check results only when their inputs are unchanged. Link both reviews in the final result. Resolve any required documentation fixes through the documentation agent within the shared fix limit. The final docs review does not start a new documentation stage. Record a blocked or incomplete documentation stage in the final verdict.
-
-## Save and resume
-
-Create a private `.workflow/<id>/` directory or use the user's artifact directory. Keep a separate `native-state.json` with workflow ID, schema version, goal, scope and resolved refs, input paths and hashes, host, profile, ordered stages, fix permission and count, deadline, stage statuses, and artifact paths. Record each native agent ID, requested model, outcome, and timestamps. Write each worker, review, and documentation result to a new versioned artifact with the metadata from the [shared contract](README.md#state-and-artifacts). Link the actual validation JSON and logs.
-
-Record worktree evidence before and after validation and review. Use `git rev-parse HEAD`, the staged and unstaged binary diffs, and the paths and content hashes of non-ignored untracked files in scope. Use `git ls-files --others --exclude-standard -z` to list those paths and `git hash-object --no-filters -- <path>` to hash them. Exclude run artifacts under `.workflow/`. Compare checksums and resolved review refs across stages and on resume. Reject approval when the evidence has changed or cannot be verified. Record read-only review as a role instruction when the host only offers inherited permissions.
-
-On resume, load the native state and verify its artifact links and input hashes. Report the last completed stage, open findings, and next stage. Reuse completed stages only when their inputs match. If an interrupted worker may have changed files, inspect its changes before dispatching another worker. Recheck stale validation or review as selected. Use the saved plan and artifacts to continue in a different host if requested. Native agent IDs are local to the original host. For an older headless run, use its saved plan, scope, and findings as explicit inputs to a new native run.
-
-## Cleanup
-
-Report the artifact path in the final result. After a successful run, the user can delete its `.workflow/<id>/` directory, or its custom artifact directory, once they have read the results and no longer need the state, findings, or logs. Keep active, failed, or blocked runs while their records may be needed for resume or diagnosis. Clean up individual run directories only. Keep the shared `.workflow/` directory and other runs intact. Delete artifacts only when the user has authorized cleanup.
+- Keep a compact `.workflow/<id>/native-state.json` containing `schema_version`, `workflow_id`, `status`, `host`, `profile`, `plan`, `baseline_commit`, `preexisting_user_files`, `agents` (role, agent ID, model, effort), `fixes_used`, `latest_fingerprint`, and `artifacts`.
+- On resume, read `native-state.json` and run `validate.py --mode fingerprint`. Reuse completed stages whose input fingerprint still matches; continue from the first incomplete stage.
+- Keep `.workflow/<id>/` for active, failed, or blocked runs. After completion, the user can delete finished `.workflow/<id>/` directories.

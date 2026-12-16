@@ -5,16 +5,21 @@ description: Run selected OCR workflow stages with visible, native subagents in 
 
 # Orchestrator
 
-Coordinate the selected stages in the active host session. Read [native orchestration](native.md) for dispatch, model selection, state, and resume. Each role skill also has a standalone entry point.
+Coordinate the selected OCR workflow stages in the active host session with minimal token overhead. Read [native orchestration](native.md) and [config.json](config.json) for subagent reuse, model selection, deterministic validation, and state persistence.
 
-Use the host's calling tool for every worker, reviewer, and documentation agent, including fixes and repeat reviews. In Codex call the native spawn tool. In Claude Code call `Agent`. In Antigravity call `invoke_subagent`. Give each call a role and stage label. Wait for the host to report completion before handing off to the next stage.
+## Core Rules
 
-Use a fast worker for routine implementation and fixes. Start with Antigravity `flash` or the host's fast profile model. Reserve stronger models for complex implementation and independent review. Use `inherit` for routine work only when the parent is already a fast model.
-
-Run the [validation skill's checks](../validation/SKILL.md) directly in the worktree. Test outcomes come from the commands. Use the stronger reviewer to assess correctness and test coverage. If the native tool or requested model is unavailable, report the gap.
-
-After implementation review approves the current changes and no required fixes remain, dispatch the [documentation skill](../documentation/SKILL.md) to update affected pages under `docs/`. Keep standalone read-only reviews read-only. Follow the [documentation handoff](native.md#documentation-handoff) before marking the run complete.
-
-Preserve the selected stage order, fix scope and budget, and current validation and review evidence. Report the scope, native role calls, verdict, open findings, check results, and artifact paths.
-
-After a successful run, the user can remove that run's artifact directory once they have read the results and no longer need its records. Preserve active, failed, or blocked runs while they may be resumed or diagnosed. See [cleanup](native.md#cleanup).
+1. **Always Use Visible Native Subagents (Two Persistent Threads by Default)**:
+   - Never implement code or perform review inline in the parent session. Always dispatch native subagents (`spawn_agent` in Codex, `invoke_subagent` in Antigravity, `Agent` in Claude Code) with clear role labels (`OCR worker`, `OCR review`, `OCR documentation`) so every agent stream is visible in the host UI.
+   - Use **one persistent worker** for implementation, documentation updates in scope, and review fixes.
+   - Use **one persistent independent read-only reviewer** for combined code, documentation, and plan-coverage review, plus delta re-review after fixes.
+   - Message existing subagents (`send_input` in Codex, `send_message` in Antigravity, or native resume in Claude Code) instead of spawning cold subagents for each sub-item or fix. Spawn a second worker (`max_worker_spawns: 2`) only after a crash or context limit.
+2. **Model and Effort Discipline**:
+   - Default to the `economy` profile in [config.json](config.json). When `"model": "inherit"` is set, keep the user's active session model at `low` effort rather than escalating child agents to `high` effort.
+   - Use `delta_effort` (`low`) on repeat review turns that check fixes.
+3. **Single-Command Deterministic Validation**:
+   - Run [validate.py](scripts/validate.py) directly in the parent session (`--mode preflight`, `--mode scoped` during fix loops, and `--mode final` once before approval). Do not write throwaway validation or hashing scripts in `.workflow/`.
+4. **Combined Documentation Handling**:
+   - When an implementation plan includes CLI or user-facing changes, fold `docs/` updates into the worker's single implementation pass and verify them in the main independent review. Dispatch a separate [documentation](../documentation/SKILL.md) subagent only when documentation was excluded from worker scope or requested standalone.
+5. **Cleanup**:
+   - Preserve `.workflow/<id>/` while a run is active, failed, or blocked. After a successful run, the user can delete that run's `.workflow/<id>/` directory once they no longer need its logs.

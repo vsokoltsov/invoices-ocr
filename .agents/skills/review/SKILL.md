@@ -5,14 +5,18 @@ description: Review an explicit OCR code scope and return stable, evidence-based
 
 # Review
 
-Review can run by itself or as a workflow stage. Read the shared workflow rules in [the workflow guide](../orchestrator/README.md). For OCR and ML invariants, also read the relevant review criteria in [code-review](../code-review/SKILL.md); do not rerun its test commands when validation results are supplied.
+Audit an explicit OCR code and documentation scope without editing files. Read the workflow contracts in [orchestrator README](../orchestrator/README.md), the domain/ML invariants in [code-review](../code-review/SKILL.md), and CLI documentation accuracy rules in [documentation](../documentation/SKILL.md) when `docs/` files are in scope.
 
-Determine the requested scope from an explicit diff, commit, branch, file list, project request, or saved workflow. If no scope is supplied, use current uncommitted changes and state that exact scope. If the target cannot be determined, ask before reviewing. A plan or validation report is useful context but is not required for standalone review.
+## Token-Efficient Review Rules
 
-Check the current source and compare it with the requested baseline. Record the commit/base and worktree fingerprint when available. Do not trust worker summaries as evidence. Do not edit files. A review by itself does not authorize fixes. Do not report validation as passed unless its current result is available and matches the reviewed input.
-
-Use stable finding IDs. Each finding must include severity (`critical`, `high`, `medium`, `low`, or `info`), status (`open`, `fixed`, `accepted`, `not_applicable`, or `unverified`), file and line when known, title, observed evidence and impact, and a suggested action. Do not invent evidence or line numbers. Give a clear verdict: `approved`, `changes_requested`, or `blocked`.
-
-Save a versioned `.workflow/review-N.json` artifact when the filesystem is available. Include schema version, workflow ID when supplied, timestamp, input references, exact scope, status, role, summary, findings, and related artifacts. Do not overwrite earlier results. If no writable artifact path is available, return the same data in the response and state that it was not saved.
-
-When running in review-fix mode, the orchestrator may pass findings to the worker only if it explicitly enabled fixes. Report unresolved and new findings after re-review.
+1. **Zero Duplicate Test or Lint Runs**:
+   - When a current `validation-N.json` artifact is supplied by the orchestrator, **do not** run `ruff`, `ty`, or `pytest` commands. Inspect only the scoped diff (`git diff`) and the changed sections of affected files.
+2. **Combined Code, Docs, and Plan-Matrix Verification**:
+   - Review code, tests, scripts, and `docs/` changes together in a single pass. Do not trust worker summaries as evidence.
+   - When a plan file is supplied, include `verified_plan_items` in the output JSON mapping every in-scope plan item to `completed` or `incomplete` with exact file and line evidence.
+3. **Delta-Only Repeat Reviews**:
+   - When messaged on an existing reviewer thread after a worker fix (or given prior finding IDs with a delta diff), inspect **only** the delta diff since the previous review and verify whether open finding IDs are resolved without introducing regressions in the touched lines. Do not re-read unchanged files.
+4. **Stable Findings and Verdict**:
+   - Use stable finding IDs (`severity`: `critical`, `high`, `medium`, `low`, `info`; `status`: `open`, `fixed`, `accepted`, `not_applicable`, `unverified`; `blocking`: boolean; `file`, `line`, `title`, `evidence`, `suggested_action`).
+   - Return `verdict`: `APPROVED`, `CHANGES_REQUESTED`, or `BLOCKED` (any open blocking finding requires `CHANGES_REQUESTED` or `BLOCKED`).
+   - Save `.workflow/<id>/review-N.json` when a writable workflow directory is available; otherwise return the JSON payload directly and state that it was not saved.

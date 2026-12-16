@@ -5,21 +5,45 @@ description: Run configured deterministic checks on the current OCR repository s
 
 # Validation
 
-Run checks directly from the repository root. This skill can run by itself or as a stage in the orchestrator workflow. Use these defaults, or run the requested subset:
+Run deterministic repository checks from the repository root without editing files.
 
-~~~bash
+## Orchestrator Execution (Single Command)
+
+When running inside the [orchestrator](../orchestrator/SKILL.md) or [implement-plan](../implement-plan/SKILL.md) workflow, execute [validate.py](../orchestrator/scripts/validate.py) directly in the parent session instead of running multi-step shell loops or manual hashing commands:
+
+```bash
+# 1. Fast preflight snapshot (< 1s, 0 tests)
+rtk uv run python .agents/skills/orchestrator/scripts/validate.py \
+  --mode preflight \
+  --workflow-id <id> \
+  --workflow-dir .workflow/<id>
+
+# 2. Scoped checks during fix loops (changed .py/.sh + mapped tests only)
+rtk uv run python .agents/skills/orchestrator/scripts/validate.py \
+  --mode scoped \
+  --workflow-id <id> \
+  --workflow-dir .workflow/<id> \
+  --exclude <preexisting_unrelated_paths>
+
+# 3. Final gate once before review/completion (scoped format + full lint, ty, and pytest)
+rtk uv run python .agents/skills/orchestrator/scripts/validate.py \
+  --mode final \
+  --workflow-id <id> \
+  --workflow-dir .workflow/<id> \
+  --exclude <preexisting_unrelated_paths>
+```
+
+`validate.py` verifies identical before/after worktree SHA-256 fingerprints (`BLOCKED` if files change mid-run), writes separate `.stdout`/`.stderr` logs under `.workflow/<id>/validation-N/`, persists `validation-N.json`, and prints a compact JSON summary.
+
+## Standalone Manual Execution
+
+For standalone checks outside `.workflow/`, either run `validate.py --mode scoped` / `--mode final` without `--workflow-dir`, or execute the underlying commands directly:
+
+```bash
 rtk uv run ruff check .
-rtk uv run ruff format --check .
+rtk uv run ruff format --check <changed_py_files>
 rtk uv run ty check .
 rtk uv run pytest -q
-~~~
+```
 
-The default timeouts are 300 seconds for each Ruff and ty command and 900 seconds for pytest. Use the host tool's timeout controls. Save stdout and stderr separately, and record the actual command, exit code, and log paths.
-
-For standalone validation, inspect the current worktree and select the configured checks unless the user names a narrower set. Run each command as written. Record command, required flag, start or duration when available, exit code, status (`PASS`, `FAIL`, `BLOCKED`, or optional `SKIPPED`), and full log paths. A missing required command or an interrupted check is `BLOCKED`. Never edit files during validation. Never use model judgment to change a command result.
-
-When validating for the orchestrator, run the checks in the parent session. Compare worktree evidence before and after the checks as described in [native orchestration](../orchestrator/native.md#save-and-resume). Report stale input separately. A `PASS` applies only to the checks that ran and the recorded worktree state.
-
-Save a versioned `.workflow/validation-N.json` artifact when the filesystem is available. Include schema version, workflow ID when supplied, timestamp, input references, scope, status, role, summary, commands and check outcomes, and related artifacts. Keep full output in separate logs. Do not overwrite earlier results. If the filesystem is unavailable, return the same structure in the response and state that it was not saved.
-
-Report which checks ran, which did not, the exact status of each, and the next stage only when requested. A failed or blocked check does not authorize code changes.
+Never edit files during validation, and never alter command exit outcomes with model judgment.
