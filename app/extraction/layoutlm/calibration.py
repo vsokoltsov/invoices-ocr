@@ -82,10 +82,12 @@ class LayoutLMValidationCalibrator:
             for value, result in trials.items():
                 if result.entity_precision < floor:
                     continue
-                candidate = (
-                    0.70 * result.entity_f1
-                    + 0.30 * result.entity_report["macro avg"]["f1-score"]
-                )
+                head_entities = self.model.layout.groups[head]
+                macro_f1 = sum(
+                    result.entity_report.get(entity, {}).get("f1-score", 0.0)
+                    for entity in head_entities
+                ) / len(head_entities)
+                candidate = 0.70 * result.entity_f1 + 0.30 * macro_f1
                 if candidate > best_score:
                     best_score, best_bias = candidate, value
             current[head] = best_bias
@@ -110,6 +112,14 @@ class LayoutLMValidationCalibrator:
             result = evaluator.compute(loader)
             document = result.document_metrics
             assert document is not None
+            if result.line_items_only:
+                candidate = (
+                    0.50 * document["spatial_occurrence_f1"]
+                    + 0.50 * document["bipartite_row_f1_2d"]
+                )
+                if candidate > best_score:
+                    best_score, best_conf = candidate, confidence
+                continue
             missing = [
                 field["missing_rate"]
                 for field in document["fields"]

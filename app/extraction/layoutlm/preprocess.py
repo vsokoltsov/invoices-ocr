@@ -94,28 +94,38 @@ class CollectAnnotations(DocumentStep):
         page_count = int(row.json_data["metadata"]["page_count"])
         annotations = []
         for field, entity in self.fields.items():
-            annotation = row.json_data
-            for key in field.split("."):
-                annotation = annotation.get(key)
+            if field.startswith("items."):
+                candidates = [
+                    item.get("fields", {}).get(field.removeprefix("items."))
+                    for item in row.json_data.get("items", [])
+                ]
+            else:
+                annotation = row.json_data
+                for key in field.split("."):
+                    annotation = annotation.get(key)
+                    if annotation is None:
+                        break
+                candidates = [annotation]
+            for annotation in candidates:
                 if annotation is None:
-                    break
-            if annotation is None:
-                continue
-            if len(annotation["pages"]) != len(annotation["bbox"]):
-                raise ValueError(f"Annotation lengths differ: {field}")
-            for page, box in zip(annotation["pages"], annotation["bbox"], strict=True):
-                page = int(page)
-                if not 0 <= page < page_count:
-                    raise ValueError(f"Invalid annotation page: {page}")
-                annotations.append(
-                    {
-                        "field": entity,
-                        "optional": field in self.auxiliary_fields,
-                        "priority": int(field in self.auxiliary_fields),
-                        "page": page,
-                        "box": BoxGeometry.validate_box(box),
-                    }
-                )
+                    continue
+                if len(annotation["pages"]) != len(annotation["bbox"]):
+                    raise ValueError(f"Annotation lengths differ: {field}")
+                for page, box in zip(
+                    annotation["pages"], annotation["bbox"], strict=True
+                ):
+                    page = int(page)
+                    if not 0 <= page < page_count:
+                        raise ValueError(f"Invalid annotation page: {page}")
+                    annotations.append(
+                        {
+                            "field": entity,
+                            "optional": field in self.auxiliary_fields,
+                            "priority": int(field in self.auxiliary_fields),
+                            "page": page,
+                            "box": BoxGeometry.validate_box(box),
+                        }
+                    )
         return annotations
 
 

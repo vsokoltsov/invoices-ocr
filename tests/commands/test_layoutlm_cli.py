@@ -386,3 +386,20 @@ def test_train_layoutlm_parses_o_bias_and_min_selection_confidence(settings):
     bad_args = parser.parse_args(["train", "layoutlm", "--o-bias", "nan", "0", "0"])
     with pytest.raises(ValidationError):
         cli.layoutlm_params(bad_args)
+
+
+def test_line_item_options_reach_train_evaluate_and_preprocess(settings):
+    """Use the line-item flag with all three LayoutLM commands."""
+    parser = cli.build_parser(settings)
+    train = parser.parse_args(["train", "layoutlm", "--line-items-only"])
+    evaluate = parser.parse_args(
+        ["evaluate", "layoutlm", "--line-items-only", "--publish-clearml"]
+    )
+    preprocess = parser.parse_args(
+        ["preprocess", "layoutlm", "--line-items-only", "--no-xy-cut"]
+    )
+    assert cli.layoutlm_params(train).line_items_only is True
+    assert cli.layoutlm_params(evaluate).line_items_only is True
+    assert evaluate.publish_clearml is True
+    assert preprocess.LINE_ITEMS_ONLY is True
+    assert preprocess.use_xy_cut is False

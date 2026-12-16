@@ -6,6 +6,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from app.extraction.batches import TensorBatchAdapter
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.evaluation import TokenClassificationEvaluation
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.dataset import InvoiceDataset
@@ -206,7 +207,9 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             "grouped_bio_crf" if getattr(self.model, "crf", None) else "token_argmax"
         )
         _, _, documents = DocumentJSONInspector(
-            metric_schema,
+            self.schema
+            if any(path in self.schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY)
+            else metric_schema,
             decoder=decoder,
             o_bias=getattr(getattr(self.model, "crf", None), "o_bias", None),
             min_selection_confidence=getattr(
@@ -214,8 +217,28 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             ),
         ).inspect(pd.DataFrame(self._words), self._pages, epoch=0)
         documents.pop("epoch")
+        items = any(
+            path in self.schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY
+        )
+        if items:
+            invalid = 0
+            total = 0
+            for sequence in self.metrics.predicted_sequences:
+                previous = "O"
+                for label in sequence:
+                    total += 1
+                    if label.startswith("I-") and previous not in {
+                        f"B-{label[2:]}",
+                        label,
+                    }:
+                        invalid += 1
+                    previous = label
+            documents["invalid_bio_rate"] = invalid / total if total else 0.0
         return replace(
-            result, document_metrics=documents, checkpoint_metric=self.checkpoint_metric
+            result,
+            document_metrics=documents,
+            checkpoint_metric=self.checkpoint_metric,
+            line_items_only=items,
         )
 
     @property

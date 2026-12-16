@@ -1,0 +1,171 @@
+"""Check one-to-one item matching without annotated row IDs in predictions."""
+
+from app.extraction.line_item_evaluation import LineItemRowEvaluator
+
+
+def test_bipartite_rows_ignore_order_and_require_all_cells() -> None:
+    predicted = [
+        {
+            "fields": {
+                "description": "Beta",
+                "quantity": "2",
+                "unit_price": "4.00",
+                "total_price": "8.00",
+            }
+        },
+        {
+            "fields": {
+                "description": "Alpha",
+                "quantity": "1",
+                "unit_price": "3.00",
+                "total_price": "3.00",
+            }
+        },
+    ]
+    reference = [
+        {
+            "line_item_id": "first",
+            "fields": {
+                key: {"value": value} for key, value in predicted[1]["fields"].items()
+            },
+        },
+        {
+            "line_item_id": "second",
+            "fields": {
+                key: {"value": value} for key, value in predicted[0]["fields"].items()
+            },
+        },
+    ]
+    score = LineItemRowEvaluator().evaluate(predicted, reference)
+    assert score["bipartite_row_f1_2d"] == 1.0
+    predicted[0]["fields"]["quantity"] = "4"
+    assert (
+        LineItemRowEvaluator().evaluate(predicted, reference)["bipartite_row_f1_2d"]
+        == 0.5
+    )
+
+
+def test_spatial_cells_match_page_and_box() -> None:
+    """Count only cells with matching field, page, and geometry."""
+    cells = [
+        {"label": "items.quantity", "page": 0, "bbox": [100, 100, 200, 200]},
+        {"label": "items.quantity", "page": 1, "bbox": [100, 100, 200, 200]},
+    ]
+    reference = [
+        {
+            "fields": {
+                "quantity": {
+                    "value": "2",
+                    "pages": [0],
+                    "bbox": [[0.1, 0.1, 0.2, 0.2]],
+                }
+            }
+        }
+    ]
+    assert LineItemRowEvaluator().spatial_f1(cells, reference) == 2 / 3
+
+
+def test_table_region_iou_and_cell_error_counts() -> None:
+    """Keep box and row errors separate in the report."""
+    reference = {
+        "line_item_headers": {},
+        "items": [
+            {
+                "line_item_id": "gold-only",
+                "fields": {
+                    "quantity": {
+                        "value": "2",
+                        "pages": [0],
+                        "bbox": [[0.1, 0.1, 0.2, 0.2]],
+                    }
+                },
+            }
+        ],
+    }
+    evaluator = LineItemRowEvaluator()
+    regions = [{"page": 0, "bbox": [100, 100, 200, 200]}]
+    assert evaluator.region_iou(regions, reference) == 1.0
+    errors = evaluator.error_decomposition([], [], reference)
+    assert errors["missed_cells"] == 1
+    assert errors["row_grouping_errors"] == 0
+
+
+def test_row_grouping_error_requires_complete_cell_extraction() -> None:
+    """Count a split row only when all gold cells are present."""
+    reference = {
+        "items": [
+            {
+                "fields": {
+                    "description": {
+                        "value": "Widget",
+                        "pages": [0],
+                        "bbox": [[0.1, 0.1, 0.2, 0.2]],
+                    },
+                    "quantity": {
+                        "value": "2",
+                        "pages": [0],
+                        "bbox": [[0.5, 0.1, 0.6, 0.2]],
+                    },
+                }
+            }
+        ]
+    }
+    cells = [
+        {"label": "items.description", "page": 0, "bbox": [100, 100, 200, 200]},
+        {"label": "items.quantity", "page": 0, "bbox": [500, 100, 600, 200]},
+    ]
+    rows = [
+        {"fields": {"description": "Widget"}},
+        {"fields": {"quantity": "2"}},
+    ]
+    errors = LineItemRowEvaluator().error_decomposition(cells, rows, reference)
+    assert errors["missed_cells"] == 0
+    assert errors["row_grouping_errors"] == 1
+
+
+def test_assignment_prefers_complete_row_over_crossed_partial_matches() -> None:
+    """Keep an exact row when partial cross matches have the same cell total."""
+    predicted = [
+        {
+            "fields": {
+                "description": "Alpha",
+                "quantity": "1",
+                "unit_price": "10",
+                "total_price": "10",
+            }
+        },
+        {
+            "fields": {
+                "description": "Alpha",
+                "quantity": "2",
+                "unit_price": "10",
+                "total_price": "10",
+            }
+        },
+    ]
+    reference = [
+        {
+            "fields": {
+                "description": "Alpha",
+                "quantity": "1",
+                "unit_price": "20",
+                "total_price": "20",
+            }
+        },
+        {
+            "fields": {
+                "description": "Alpha",
+                "quantity": "1",
+                "unit_price": "10",
+                "total_price": "10",
+            }
+        },
+    ]
+    assert LineItemRowEvaluator().evaluate(predicted, reference)["correct_rows"] == 1
+
+
+def test_null_gold_field_rejects_extra_predicted_value() -> None:
+    """Treat a prediction for a null gold cell as an extra cell."""
+    predicted = [{"fields": {"description": "Alpha", "quantity": "2"}}]
+    reference = [{"fields": {"description": "Alpha", "quantity": None}}]
+    assert LineItemRowEvaluator().evaluate(predicted, reference)["correct_rows"] == 0

@@ -235,6 +235,16 @@ class InvoiceJSONBuilder:
                         and not AddressReconstructor._blocks_vertical_merge(
                             [prior], span, False, context_words
                         )
+                        and len(
+                            AddressReconstructor.group_lines(
+                                [
+                                    word
+                                    for member in (prior, span)
+                                    for word in member.get("source_words", [member])
+                                ]
+                            )
+                        )
+                        <= 2
                         and not any(
                             word.get("document_id", span.get("document_id"))
                             == span.get("document_id")

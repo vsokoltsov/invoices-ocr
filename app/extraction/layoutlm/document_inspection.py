@@ -6,9 +6,11 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.address import AddressReconstructor
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.head_layout import ClassifierMode
+from app.extraction.layoutlm.line_items import LineItemRowClusterer, TableRegionDetector
 from app.extraction.layoutlm.occurrence import (
     FieldOccurrenceEvaluator,
     FieldValueNormalizer,
@@ -17,6 +19,7 @@ from app.extraction.layoutlm.prediction import InvoiceJSONBuilder, LayoutLMSpanD
 from app.extraction.layoutlm.reports import EpochReports
 from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS, public_schema
 from app.extraction.layoutlm.total import TotalSelector
+from app.extraction.line_item_evaluation import LineItemRowEvaluator
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -129,6 +132,8 @@ class DocumentJSONInspector:
             if document_id in references and references[document_id] != source:
                 raise ValueError(f"Conflicting source JSON for document {document_id}")
             references[document_id] = source
+        if any(field in self.schema.field_to_entity for field in ITEM_FIELD_TO_ENTITY):
+            return self._inspect_items(words, references, epoch=epoch)
         classifier = ClassifierMode.SINGLE
         if "head" in words:
             classifier = ClassifierMode.GROUPED
@@ -278,7 +283,7 @@ class DocumentJSONInspector:
         prediction_payload = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 7,
+                "version": 8,
                 "decoder": self.decoder,
                 "o_bias": self.o_bias,
                 "reading_order": "xy-cut-v2",
@@ -405,6 +410,106 @@ class DocumentJSONInspector:
             "fields": metrics,
         }
         return prediction_payload, frame, metric_payload
+
+    def _inspect_items(
+        self, words: pd.DataFrame, references: dict[str, dict], *, epoch: int
+    ) -> tuple[dict, pd.DataFrame, dict]:
+        """Build item rows from predicted cells and boundary marginals."""
+        spans = LayoutLMSpanDecoder(self.schema).decode(words)
+        auxiliary = []
+        for entity in self.schema.entity_to_field:
+            if not (
+                entity.startswith("ITEM_HEADER_")
+                or entity.startswith("TABLE_FOOTER_")
+                or entity in {"ITEM_UNIT_PRICE_NET", "ITEM_AMOUNT_NET"}
+            ):
+                continue
+            column = entity.lower()
+            if column not in words:
+                continue
+            for word in words.loc[words[column].ge(0.30)].to_dict("records"):
+                box = word["bbox"]
+                auxiliary.append(
+                    {
+                        "document_id": word["document_id"],
+                        "page": word["page"],
+                        "entity": entity,
+                        "bbox": json.loads(box) if isinstance(box, str) else list(box),
+                        "confidence": word[column],
+                    }
+                )
+        documents = []
+        scores = []
+        for document_id, source in references.items():
+            cells = [
+                span
+                for span in spans
+                if span["document_id"] == document_id
+                and span["label"] in ITEM_FIELD_TO_ENTITY
+                and span["confidence"] >= self.min_selection_confidence
+            ]
+            anchors = [span for span in auxiliary if span["document_id"] == document_id]
+            regions = TableRegionDetector().detect(cells, anchors)
+            rows = LineItemRowClusterer().cluster(cells, regions, anchors)
+            score = LineItemRowEvaluator().evaluate(rows, source.get("items", []))
+            score["spatial_occurrence_f1"] = LineItemRowEvaluator().spatial_f1(
+                cells, source.get("items", [])
+            )
+            score["table_region_iou"] = LineItemRowEvaluator().region_iou(
+                regions, source
+            )
+            score["error_decomposition"] = LineItemRowEvaluator().error_decomposition(
+                cells, rows, source
+            )
+            scores.append(score)
+            documents.append(
+                {
+                    "document_id": document_id,
+                    "table_regions": regions,
+                    "rows": rows,
+                    "entities": cells,
+                    "auxiliary_spans": anchors,
+                    "reference_json": source,
+                    "row_metrics": score,
+                }
+            )
+        row_f1 = sum(score["bipartite_row_f1_2d"] for score in scores) / len(scores)
+        predictions = {
+            "epoch": epoch,
+            "prediction_contract": {
+                "version": 1,
+                "mode": "line_items",
+                "table_geometry": "predicted header and footer anchors",
+                "row_grouping": "page-local geometric bands",
+            },
+            "documents": documents,
+        }
+        metrics = {
+            "epoch": epoch,
+            "documents": len(documents),
+            "bipartite_row_f1_2d": row_f1,
+            "spatial_occurrence_f1": sum(
+                score["spatial_occurrence_f1"] for score in scores
+            )
+            / len(scores),
+            "table_region_iou": sum(score["table_region_iou"] for score in scores)
+            / len(scores),
+            "error_decomposition": {
+                key: sum(score["error_decomposition"][key] for score in scores)
+                for key in (
+                    "missed_cells",
+                    "net_gross_column_swaps",
+                    "header_footer_bleed",
+                    "row_grouping_errors",
+                )
+            },
+            "item_description_mean_anls": sum(
+                score["item_description_mean_anls"] for score in scores
+            )
+            / len(scores),
+            "rows": scores,
+        }
+        return predictions, pd.DataFrame(), metrics
 
     def save(
         self,

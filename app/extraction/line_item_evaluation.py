@@ -1,0 +1,287 @@
+"""Match predicted line-item rows to annotated rows without source order hints."""
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+
+from scipy.optimize import linear_sum_assignment
+
+from app.extraction.enums import AUXILIARY_ITEM_NET_FIELDS
+from app.extraction.layoutlm.line_items import LineItemRowClusterer, TableRegionDetector
+from app.extraction.layoutlm.occurrence import FieldValueNormalizer
+
+
+def _decimal(value: object) -> Decimal | None:
+    """Normalize common numeric separators before exact decimal comparison."""
+    if value is None:
+        return None
+    text = re.sub(r"[^0-9,.-]", "", str(value))
+    if "," in text and "." in text:
+        text = (
+            text.replace(",", "")
+            if text.rfind(".") > text.rfind(",")
+            else text.replace(".", "").replace(",", ".")
+        )
+    elif "," in text:
+        text = (
+            text.replace(",", "")
+            if len(text.rsplit(",", 1)[-1]) == 3
+            else text.replace(",", ".")
+        )
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+@dataclass
+class LineItemRowEvaluator:
+    """Compute one-to-one row scores from public cell values."""
+
+    def evaluate(self, predicted: list[dict], reference: list[dict]) -> dict:
+        """Match rows by maximum correct cell count and report F1."""
+        gold = [
+            {
+                key: field.get("value") if isinstance(field, dict) else field
+                for key, field in item.get("fields", {}).items()
+                if key in {"description", "quantity", "unit_price", "total_price"}
+            }
+            for item in reference
+        ]
+        scores = []
+        complete = []
+        for row in predicted:
+            fields = row["fields"]
+            matches = []
+            full_matches = []
+            for expected in gold:
+                count = 0
+                required = sum(
+                    value is not None and value != "" for value in expected.values()
+                )
+                for key in ("quantity", "unit_price", "total_price"):
+                    actual = _decimal(fields.get(key))
+                    target = _decimal(expected.get(key))
+                    count += int(
+                        actual is not None and target is not None and actual == target
+                    )
+                description = fields.get("description")
+                target_description = expected.get("description")
+                if description and target_description:
+                    count += int(
+                        FieldValueNormalizer.best_anls(
+                            str(description), [str(target_description)]
+                        )
+                        >= 0.85
+                    )
+                matches.append(count)
+                full_matches.append(
+                    required > 0
+                    and count == required
+                    and not any(
+                        expected.get(key) in (None, "") and value
+                        for key, value in fields.items()
+                    )
+                )
+            scores.append(matches)
+            complete.append(full_matches)
+        assigned = []
+        if predicted and gold:
+            exact_bonus = 4 * min(len(predicted), len(gold)) + 1
+            left, right = linear_sum_assignment(
+                [
+                    [
+                        -(score + exact_bonus * int(complete[i][j]))
+                        for j, score in enumerate(row)
+                    ]
+                    for i, row in enumerate(scores)
+                ]
+            )
+            assigned = [(int(i), int(j)) for i, j in zip(left, right, strict=True)]
+        correct = sum(complete[i][j] for i, j in assigned)
+        description_scores = [
+            FieldValueNormalizer.best_anls(
+                str(predicted[i]["fields"].get("description", "")),
+                [str(gold[j].get("description", ""))],
+            )
+            for i, j in assigned
+        ]
+        precision = correct / len(predicted) if predicted else 0.0
+        recall = correct / len(gold) if gold else 0.0
+        return {
+            "bipartite_row_f1_2d": 2 * precision * recall / (precision + recall)
+            if precision + recall
+            else 0.0,
+            "row_precision": precision,
+            "row_recall": recall,
+            "correct_rows": correct,
+            "predicted_rows": len(predicted),
+            "reference_rows": len(gold),
+            "item_description_mean_anls": (
+                sum(description_scores) / len(description_scores)
+                if description_scores
+                else 0.0
+            ),
+        }
+
+    def spatial_f1(self, cells: list[dict], reference: list[dict]) -> float:
+        """Match public cell boxes on the same page with IoU at least 0.5."""
+        expected = []
+        for item in reference:
+            for key, field in item.get("fields", {}).items():
+                if key not in {"description", "quantity", "unit_price", "total_price"}:
+                    continue
+                if not isinstance(field, dict):
+                    continue
+                for page, box in zip(field.get("pages", []), field.get("bbox", [])):
+                    expected.append(
+                        (f"items.{key}", page, [value * 1000 for value in box])
+                    )
+        matches = []
+        for cell in cells:
+            row = []
+            for label, page, box in expected:
+                if cell["label"] != label or cell["page"] != page:
+                    row.append(0.0)
+                    continue
+                predicted = cell["bbox"]
+                width = max(0.0, min(predicted[2], box[2]) - max(predicted[0], box[0]))
+                height = max(0.0, min(predicted[3], box[3]) - max(predicted[1], box[1]))
+                intersection = width * height
+                area_predicted = (predicted[2] - predicted[0]) * (
+                    predicted[3] - predicted[1]
+                )
+                area_expected = (box[2] - box[0]) * (box[3] - box[1])
+                union = area_predicted + area_expected - intersection
+                row.append(intersection / union if union else 0.0)
+            matches.append(row)
+        correct = 0
+        if cells and expected:
+            left, right = linear_sum_assignment(
+                [[-score for score in row] for row in matches]
+            )
+            correct = sum(
+                matches[i][j] >= 0.5 for i, j in zip(left, right, strict=True)
+            )
+        return 2 * correct / (len(cells) + len(expected)) if cells or expected else 1.0
+
+    def region_iou(self, regions: list[dict], source: dict) -> float:
+        """Compare page regions with unions of annotated table boxes."""
+        expected: dict[int, list[list[float]]] = {}
+        annotations = list(source.get("line_item_headers", {}).values())
+        for item in source.get("items", []):
+            annotations.extend(item.get("fields", {}).values())
+        for field in annotations:
+            if not isinstance(field, dict):
+                continue
+            for page, box in zip(field.get("pages", []), field.get("bbox", [])):
+                expected.setdefault(int(page), []).append(
+                    [float(value) * 1000 for value in box]
+                )
+        predicted = {region["page"]: region["bbox"] for region in regions}
+        scores = []
+        for page in expected.keys() | predicted.keys():
+            boxes = expected.get(page, [])
+            if not boxes or page not in predicted:
+                scores.append(0.0)
+                continue
+            gold = [
+                min(box[0] for box in boxes),
+                min(box[1] for box in boxes),
+                max(box[2] for box in boxes),
+                max(box[3] for box in boxes),
+            ]
+            guess = predicted[page]
+            width = max(0.0, min(gold[2], guess[2]) - max(gold[0], guess[0]))
+            height = max(0.0, min(gold[3], guess[3]) - max(gold[1], guess[1]))
+            intersection = width * height
+            area_gold = (gold[2] - gold[0]) * (gold[3] - gold[1])
+            area_guess = (guess[2] - guess[0]) * (guess[3] - guess[1])
+            union = area_gold + area_guess - intersection
+            scores.append(intersection / union if union else 0.0)
+        return sum(scores) / len(scores) if scores else 1.0
+
+    def error_decomposition(
+        self, cells: list[dict], rows: list[dict], source: dict
+    ) -> dict[str, int]:
+        """Count missed cells, net swaps, boundary bleed, and split rows."""
+
+        def overlaps(cell: dict, page: int, box: list[float]) -> bool:
+            """Test page identity and half-overlapping boxes."""
+            if cell["page"] != page:
+                return False
+            guess = cell["bbox"]
+            width = max(0.0, min(guess[2], box[2]) - max(guess[0], box[0]))
+            height = max(0.0, min(guess[3], box[3]) - max(guess[1], box[1]))
+            intersection = width * height
+            union = (
+                (guess[2] - guess[0]) * (guess[3] - guess[1])
+                + (box[2] - box[0]) * (box[3] - box[1])
+                - intersection
+            )
+            return bool(union and intersection / union >= 0.5)
+
+        public = {"description", "quantity", "unit_price", "total_price"}
+        gold_cells = []
+        net_cells = []
+        oracle_cells = []
+        for item_index, item in enumerate(source.get("items", [])):
+            for key, field in item.get("fields", {}).items():
+                if not isinstance(field, dict):
+                    continue
+                for page, box in zip(field.get("pages", []), field.get("bbox", [])):
+                    record = (item_index, int(page), [value * 1000 for value in box])
+                    if key in public:
+                        gold_cells.append((f"items.{key}", *record))
+                        oracle_cells.append(
+                            {
+                                "page": int(page),
+                                "label": f"items.{key}",
+                                "bbox": record[2],
+                                "text": str(field.get("value", "")),
+                                "confidence": 1.0,
+                            }
+                        )
+                    elif f"items.{key}" in AUXILIARY_ITEM_NET_FIELDS:
+                        net_cells.append(record)
+        boundary_cells = []
+        annotations = list(source.get("line_item_headers", {}).values())
+        annotations.extend(source.get("subtotal", {}).values())
+        for field in annotations:
+            if not isinstance(field, dict):
+                continue
+            for page, box in zip(field.get("pages", []), field.get("bbox", [])):
+                boundary_cells.append((int(page), [value * 1000 for value in box]))
+        gold_item_indices = {item_index for _, item_index, _, _ in gold_cells}
+        incomplete_items = set()
+        missed = 0
+        for label, item_index, page, box in gold_cells:
+            if not any(
+                cell["label"] == label and overlaps(cell, page, box) for cell in cells
+            ):
+                missed += 1
+                incomplete_items.add(item_index)
+        swaps = sum(
+            any(overlaps(cell, page, box) for _, page, box in net_cells)
+            for cell in cells
+        )
+        bleed = sum(
+            any(overlaps(cell, page, box) for page, box in boundary_cells)
+            for cell in cells
+        )
+        oracle_regions = TableRegionDetector().detect(oracle_cells, [])
+        oracle_rows = LineItemRowClusterer().cluster(oracle_cells, oracle_regions)
+        oracle_matches = self.evaluate(oracle_rows, source.get("items", []))[
+            "correct_rows"
+        ]
+        row_matches = self.evaluate(rows, source.get("items", []))["correct_rows"]
+        return {
+            "missed_cells": missed,
+            "net_gross_column_swaps": swaps,
+            "header_footer_bleed": bleed,
+            "row_grouping_errors": max(
+                0,
+                min(oracle_matches, len(gold_item_indices - incomplete_items))
+                - row_matches,
+            ),
+        }

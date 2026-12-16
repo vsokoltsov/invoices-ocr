@@ -156,6 +156,9 @@ class LayoutLMArtifacts(RunArtifacts):
         initial = self.output_dir / "initial_metrics.json"
         if initial.is_file():
             files["initial_metrics.json"] = initial
+        calibration = self.output_dir / "validation_calibration.json"
+        if calibration.is_file():
+            files["validation_calibration.json"] = calibration
         return {**files, "processor": self.processor_dir}
 
     def page_image_path(self, document_id: str, page: int, dpi: int) -> Path:

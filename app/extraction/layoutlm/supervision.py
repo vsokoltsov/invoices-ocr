@@ -2,6 +2,11 @@
 
 import torch
 
+from app.extraction.enums import (
+    AUXILIARY_ITEM_NET_FIELDS,
+    AUXILIARY_TABLE_BOUNDARY_FIELDS,
+    ITEM_FIELD_TO_ENTITY,
+)
 from app.extraction.schema import InvoiceLabelSchema
 
 AUXILIARY_AMOUNT_FIELDS = {
@@ -28,9 +33,13 @@ def grouped_training_schema(schema: InvoiceLabelSchema) -> InvoiceLabelSchema:
     fields = dict(schema.field_to_entity)
     injected = set(schema.injected_auxiliary_fields or ())
     auxiliary = (
-        AUXILIARY_GROUPED_FIELDS
-        if schema.grouped_schema_version == 2
-        else AUXILIARY_AMOUNT_FIELDS
+        {**AUXILIARY_ITEM_NET_FIELDS, **AUXILIARY_TABLE_BOUNDARY_FIELDS}
+        if any(path in schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY)
+        else (
+            AUXILIARY_GROUPED_FIELDS
+            if schema.grouped_schema_version == 2
+            else AUXILIARY_AMOUNT_FIELDS
+        )
     )
     for path, entity in auxiliary.items():
         if path not in fields and entity not in fields.values():
@@ -48,9 +57,13 @@ def public_schema(
     if not grouped:
         return schema
     auxiliary = (
-        AUXILIARY_GROUPED_FIELDS
-        if schema.grouped_schema_version == 2
-        else AUXILIARY_AMOUNT_FIELDS
+        {**AUXILIARY_ITEM_NET_FIELDS, **AUXILIARY_TABLE_BOUNDARY_FIELDS}
+        if any(path in schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY)
+        else (
+            AUXILIARY_GROUPED_FIELDS
+            if schema.grouped_schema_version == 2
+            else AUXILIARY_AMOUNT_FIELDS
+        )
     )
     injected = schema.injected_auxiliary_fields
     fields = (

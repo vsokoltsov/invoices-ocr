@@ -8,6 +8,7 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
 from app.datasets.split import DatasetsSplit
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.address import AddressReconstructor
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
@@ -165,7 +166,11 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         """Return the configured invoice BIO label mapping."""
         if self.initial_checkpoint is not None:
             return LayoutLMCheckpointLoader.schema(self.initial_checkpoint)
-        schema = InvoiceLabelSchema()
+        schema = (
+            InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY)
+            if self.params.line_items_only
+            else InvoiceLabelSchema()
+        )
         return (
             grouped_training_schema(schema)
             if self.classifier_mode == ClassifierMode.GROUPED

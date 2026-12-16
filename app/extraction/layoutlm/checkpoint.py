@@ -35,6 +35,7 @@ class LayoutLMCheckpoint:
     checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
     o_bias: tuple[float, ...] | None = None
     min_selection_confidence: float | None = None
+    line_items_only: bool = False
 
     def save(
         self,
@@ -96,6 +97,7 @@ class LayoutLMCheckpoint:
                     0.35 if resolved_min_conf is None else float(resolved_min_conf)
                 ),
                 "grouped_schema_version": self.schema.grouped_schema_version,
+                "line_items_only": self.line_items_only,
                 "injected_auxiliary_fields": (
                     sorted(self.schema.injected_auxiliary_fields)
                     if self.schema.injected_auxiliary_fields is not None

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.schema import InvoiceLabelSchema
 
 
@@ -61,6 +62,23 @@ class FieldHeadLayout:
             groups = (entities,)
         elif mode == ClassifierMode.INDEPENDENT:
             groups = tuple((entity,) for entity in entities)
+        elif any(path in schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY):
+            groups = (
+                ("ITEM_DESCRIPTION",),
+                tuple(
+                    entity
+                    for entity in entities
+                    if entity.startswith("ITEM_")
+                    and not entity.startswith("ITEM_HEADER_")
+                    and entity != "ITEM_DESCRIPTION"
+                ),
+                tuple(
+                    entity
+                    for entity in entities
+                    if entity.startswith("ITEM_HEADER_")
+                    or entity.startswith("TABLE_FOOTER_")
+                ),
+            )
         else:
             names = {
                 "CLIENT_NAME",

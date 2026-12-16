@@ -48,3 +48,19 @@ ITEM_FIELD_TO_ENTITY: dict[str, str] = {
     "items.unit_price": "ITEM_UNIT_PRICE_GROSS",
     "items.total_price": "ITEM_AMOUNT_GROSS",
 }
+
+AUXILIARY_ITEM_NET_FIELDS: dict[str, str] = {
+    "items.unit_price_net": "ITEM_UNIT_PRICE_NET",
+    "items.amount_net": "ITEM_AMOUNT_NET",
+}
+
+AUXILIARY_TABLE_BOUNDARY_FIELDS: dict[str, str] = {
+    "line_item_headers.description": "ITEM_HEADER_DESCRIPTION",
+    "line_item_headers.quantity": "ITEM_HEADER_QUANTITY",
+    "line_item_headers.unit_price": "ITEM_HEADER_UNIT_PRICE_GROSS",
+    "line_item_headers.total_price": "ITEM_HEADER_AMOUNT_GROSS",
+    "line_item_headers.unit_price_net": "ITEM_HEADER_UNIT_PRICE_NET",
+    "line_item_headers.amount_net": "ITEM_HEADER_AMOUNT_NET",
+    "subtotal.total": "TABLE_FOOTER_TOTAL",
+    "other_fields.amount_total_net": "TABLE_FOOTER_NET",
+}

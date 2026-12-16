@@ -1,4 +1,5 @@
 import argparse
+import shutil
 from collections.abc import Sequence
 from dataclasses import replace
 from enum import StrEnum
@@ -25,6 +26,7 @@ from app.datasets.docile.preprocess import DocileSource
 from app.extraction.bert.debug import BertPytorchDebugPipeline
 from app.extraction.bert.item_preprocess import ItemPreprocessor
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
+from app.extraction.enums import FIELD_TO_ENTITY, ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
@@ -199,6 +201,7 @@ def layoutlm_params(args: argparse.Namespace) -> LayoutLMTrainingParams:
     if not values["explicit_background_weight"]:
         values["background_weight"] = None
     values["calibrate_validation"] = getattr(args, "calibrate_validation", False)
+    values["line_items_only"] = getattr(args, "LINE_ITEMS_ONLY", False)
     return LayoutLMTrainingParams(**values)
 
 
@@ -221,6 +224,8 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     )
     checkpoint = source.load_checkpoint()
     LayoutLMCheckpointLoader.schema(checkpoint)
+    if args.LINE_ITEMS_ONLY and not checkpoint.get("line_items_only", False):
+        raise ValueError("--line-items-only requires a line-item checkpoint")
     if (
         getattr(args, "explicit_max_length_tokens", False)
         and args.MAX_LENGTH_TOKENS != checkpoint["max_length"]
@@ -247,10 +252,14 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
         initial_checkpoint=str(source.checkpoint_path),
         checkpoint_path=str(Path(args.OUTPUT_DIR) / "best.pt"),
         max_length_tokens=checkpoint["max_length"],
+        line_items_only=checkpoint.get("line_items_only", args.LINE_ITEMS_ONLY),
         o_bias=tuple(bias) if bias is not None else None,
         min_selection_confidence=confidence,
     )
     pipeline = LayoutLMTrainingPipeline(params)
+    if args.publish_clearml:
+        source_history = source.history_path
+        source.require_file(source_history)
     settings_override = {
         "o_bias": list(bias) if bias is not None else None,
         "min_selection_confidence": confidence,
@@ -261,6 +270,17 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     timings = StageTimings(Path(args.OUTPUT_DIR).expanduser() / "stage_timings.csv")
     with timings.measure("prepare_checkpoint"):
         pipeline.artifacts.save_checkpoint(checkpoint)
+        if args.publish_clearml:
+            shutil.copyfile(source_history, pipeline.artifacts.history_path)
+            for name in ("config.json", "split_manifest.csv"):
+                shutil.copyfile(
+                    source.output_dir / name, pipeline.artifacts.output_dir / name
+                )
+            shutil.copytree(
+                source.processor_dir,
+                pipeline.artifacts.processor_dir,
+                dirs_exist_ok=True,
+            )
     with timings.measure("load_source"):
         frame = pipeline.load_source()
     with timings.measure("split"):
@@ -276,6 +296,8 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
         loaders,
         timings=timings,
     )
+    if args.publish_clearml:
+        pipeline.publisher_step.publish(result)
     print(result.metrics_path)
 
 
@@ -364,7 +386,9 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
             ItemPreprocessor() if args.LINE_ITEMS_ONLY else BertPreprocessor()
         )
     else:
-        schema = InvoiceLabelSchema()
+        schema = InvoiceLabelSchema(
+            ITEM_FIELD_TO_ENTITY if args.LINE_ITEMS_ONLY else FIELD_TO_ENTITY
+        )
         if args.CLASSIFIER_MODE == ClassifierMode.GROUPED:
             schema = grouped_training_schema(schema)
         preprocessor = LayoutLMPreprocessor(
@@ -387,7 +411,7 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
         ),
         use_xy_cut=args.use_xy_cut
         if args.use_xy_cut is not None
-        else args.model != "bert" or not args.LINE_ITEMS_ONLY,
+        else not args.LINE_ITEMS_ONLY,
     )
     timings = StageTimings(output.with_name(f"{output.stem}_stage_timings.csv"))
     with timings.measure("preprocess"):
@@ -473,6 +497,9 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     )
     add_config_options(layoutlm, settings.LAYOUTLM)
     layoutlm.add_argument("--calibrate-validation", action="store_true")
+    layoutlm.add_argument(
+        "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
+    )
     layoutlm.set_defaults(handler=train_layoutlm)
 
     evaluate = commands.add_parser("evaluate", help="Score a saved model")
@@ -480,6 +507,10 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layoutlm_evaluate = evaluate_models.add_parser("layoutlm")
     add_config_options(layoutlm_evaluate, settings.LAYOUTLM)
     layoutlm_evaluate.add_argument("--calibrate-validation", action="store_true")
+    layoutlm_evaluate.add_argument(
+        "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
+    )
+    layoutlm_evaluate.add_argument("--publish-clearml", action="store_true")
     layoutlm_evaluate.set_defaults(handler=evaluate_layoutlm)
 
     from app.aggregates.pipeline import BertRunMode
@@ -561,8 +592,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         selected = (
             {"LINE_ITEMS_ONLY"}
             if model_name == "bert"
-            else {"MIN_WORD_COVERAGE", "CLASSIFIER_MODE"}
+            else {"MIN_WORD_COVERAGE", "CLASSIFIER_MODE", "LINE_ITEMS_ONLY"}
         )
+        if model_name == "layoutlm":
+            model_preprocess.add_argument(
+                "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
+            )
         add_config_options(
             model_preprocess,
             model_config,

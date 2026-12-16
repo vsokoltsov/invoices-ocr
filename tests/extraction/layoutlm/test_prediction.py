@@ -983,7 +983,7 @@ def test_prediction_contract_v6_documents_selection_rules_and_confidence_floor()
         words, pages, epoch=1
     )
     contract = payload["prediction_contract"]
-    assert contract["version"] == 7
+    assert contract["version"] == 8
     assert "strict ordered subsequence" in contract["selection"]
     assert "different page" in contract["selection"]
     assert "at least the shorter confidence minus 0.15" in contract["selection"]

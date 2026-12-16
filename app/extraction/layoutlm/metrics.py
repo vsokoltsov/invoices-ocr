@@ -69,6 +69,7 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
 
     document_metrics: dict | None = None
     checkpoint_metric: CheckpointMetric = CheckpointMetric.ENTITY_F1
+    line_items_only: bool = False
 
     @property
     def score(self) -> float:
@@ -77,6 +78,12 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
             self.checkpoint_metric == CheckpointMetric.DOCUMENT_HYBRID
             and self.document_metrics is not None
         ):
+            if self.line_items_only:
+                return (
+                    0.45 * self.entity_f1
+                    + 0.20 * self.document_metrics.get("spatial_occurrence_f1", 0.0)
+                    + 0.35 * self.document_metrics["bipartite_row_f1_2d"]
+                )
             spatial_f1 = self.document_metrics["occurrences"].get("spatial_f1")
             accuracy = self.document_metrics.get("normalized_document_accuracy")
             if spatial_f1 is not None and accuracy is not None:
@@ -102,6 +109,7 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
             checkpoint_metric=CheckpointMetric(
                 values.get("checkpoint_metric", CheckpointMetric.ENTITY_F1)
             ),
+            line_items_only=values.get("line_items_only", False),
         )
 
     @property
@@ -109,6 +117,37 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
         """Expose document scores to history and ClearML without nested reports."""
         result = dict(super(ValidationMetricsResult, self).scalars)
         if self.document_metrics is None:
+            return result
+        if self.line_items_only:
+            result["bipartite_row_f1_2d"] = float(
+                self.document_metrics["bipartite_row_f1_2d"]
+            )
+            result["spatial_occurrence_f1"] = float(
+                self.document_metrics["spatial_occurrence_f1"]
+            )
+            result["table_region_iou"] = float(
+                self.document_metrics["table_region_iou"]
+            )
+            result["numeric_columns_entity_f1"] = (
+                sum(
+                    self.entity_report.get(entity, {}).get("f1-score", 0.0)
+                    for entity in (
+                        "ITEM_QUANTITY",
+                        "ITEM_UNIT_PRICE_GROSS",
+                        "ITEM_AMOUNT_GROSS",
+                    )
+                )
+                / 3
+            )
+            result["item_description_f1"] = self.entity_report.get(
+                "ITEM_DESCRIPTION", {}
+            ).get("f1-score", 0.0)
+            result["item_description_mean_anls"] = float(
+                self.document_metrics.get("item_description_mean_anls", 0.0)
+            )
+            result["invalid_bio_rate"] = float(
+                self.document_metrics.get("invalid_bio_rate", 0.0)
+            )
             return result
         occurrences = self.document_metrics["occurrences"]
         for key in (

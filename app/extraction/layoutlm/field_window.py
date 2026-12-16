@@ -5,6 +5,11 @@ from dataclasses import dataclass
 
 import torch
 
+from app.extraction.enums import (
+    AUXILIARY_ITEM_NET_FIELDS,
+    AUXILIARY_TABLE_BOUNDARY_FIELDS,
+    ITEM_FIELD_TO_ENTITY,
+)
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.supervision import AUXILIARY_AMOUNT_FIELDS
 
@@ -65,7 +70,15 @@ class FieldWindow:
         )
         auxiliary: dict[int, dict[str, torch.Tensor]] = {}
         if layout is not None and layout.mode == ClassifierMode.GROUPED:
-            for entity in AUXILIARY_AMOUNT_FIELDS.values():
+            auxiliary_fields = (
+                {**AUXILIARY_ITEM_NET_FIELDS, **AUXILIARY_TABLE_BOUNDARY_FIELDS}
+                if any(
+                    path in layout.schema.field_to_entity
+                    for path in ITEM_FIELD_TO_ENTITY
+                )
+                else AUXILIARY_AMOUNT_FIELDS
+            )
+            for entity in auxiliary_fields.values():
                 if entity not in layout.schema.entity_to_field:
                     continue
                 head = layout.head_for_entity(entity)
