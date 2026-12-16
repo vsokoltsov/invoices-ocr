@@ -365,6 +365,9 @@ uv run python -m commands.cli train layoutlm \
 | `--o-bias HEAD0 HEAD1 HEAD2` | Subtract one bias from the `O` emission of each grouped CRF head. The default uses the checkpoint setting when one exists. |
 | `--min-selection-confidence` | Minimum candidate confidence for document field selection (default: `0.35` for a new run). |
 | `--calibrate-validation` | Tune grouped CRF `O` biases and document selection confidence on the validation split before test evaluation. Disabled by default. |
+| `--save-last-checkpoint` | Write `--output-dir/last.pt` after each completed epoch. Disabled by default. |
+| `--save-epoch-checkpoints` | Write `--output-dir/checkpoints/epoch_XX.pt` after each completed epoch. Disabled by default. |
+| `--max-visualizations` | Maximum diagnostic page overlays per inspection (default: `16`). |
 | `--window-stride` | Maximum token pieces shared by adjacent windows (default: `128`). |
 | `--use-official-split` / `--no-use-official-split` | Use official DocILE partitions and vendor-grouped validation when available (default: enabled). |
 | `--classifier-dropout` | Dropout probability before the classifier head (default: `0.2`). |
@@ -387,6 +390,10 @@ select one `O` bias per grouped CRF head. It then selects a document confidence
 threshold from validation predictions. It saves the selected settings in
 `best.pt` and `--output-dir/validation_calibration.json` before the held-out
 test evaluation. The calibration step requires a grouped CRF checkpoint.
+With a diagnostic directory, validation reports are saved there and held-out
+test reports are saved in its `test/` subdirectory. Page overlays use the
+cached page images. With a model debug directory, test attribution output is
+saved in its `test/` subdirectory.
 
 New grouped runs and grouped preprocessing use label schema v3. This schema
 adds only `other_fields.amount_total_net` and `other_fields.amount_due` as
@@ -762,19 +769,21 @@ The item branch uses `layoutlm-items-training` and corresponding
 loader to the evaluation task to tune the saved grouped CRF checkpoint before
 test scoring.
 
-Run `./infra/scripts/layoutlm/train.sh` for the body pipeline or
-`./infra/scripts/layoutlm/train_items.sh` for the item pipeline. Both scripts
+Run `./infra/scripts/layoutlm/train.sh` for body training or
+`./infra/scripts/layoutlm/train_items.sh` for item training. Both scripts
 reuse cached raw data and page images, create a prepared export when needed, and
-start the four ClearML tasks. Their defaults are project `ocr`, execution
-`local`, and queue `default`. Set `CLEARML_PROJECT`,
-`CLEARML_EXECUTION`, and `CLEARML_QUEUE` to change them.
+start `train layoutlm` with validation and test diagnostics, `last.pt`, and
+per-epoch checkpoints. Set `EXECUTION_MODE=pipeline` to start the four ClearML
+tasks. Pipeline defaults are project `ocr`, execution `local`, and queue
+`default`. Set `CLEARML_PROJECT`, `CLEARML_EXECUTION`, and `CLEARML_QUEUE`
+to change them.
 `./infra/scripts/layoutlm/evaluate_body.sh` evaluates the saved body checkpoint
 with validation calibration and `--publish-clearml`.
 
 The publish task registers distinct `layoutlmv3-body-best` and
 `layoutlmv3-items-best` models with Published status. Available
 `validation_calibration.json` and `stage_timings.csv` files are attached to
-the ClearML task with other run artifacts.
+the ClearML task with available diagnostic summaries and `last.pt`.
 
 ### Orchestration settings
 
