@@ -13,9 +13,9 @@ RAW_DIR="./data/raw/docile-clearml"
 RAW_PARQUET="${RAW_DIR}/raw.parquet"
 IMAGES_BUNDLE_DIR="./data/docile-images-bundle"
 IMAGES_DIR="${IMAGES_BUNDLE_DIR}/images"
-PREPROCESSED_PARQUET="./data/interim/docile-layoutlm-items-v1.parquet"
+PREPROCESSED_PARQUET="./data/interim/docile-layoutlm-items-v2.parquet"
 
-RUN_NAME="layoutlm_items_v1_$(date +%Y%m%d_%H%M%S)"
+RUN_NAME="layoutlm_items_v2_$(date +%Y%m%d_%H%M%S)"
 RUN_DIR="./runs/${RUN_NAME}"
 mkdir -p "${RUN_DIR}" ./data/raw ./data/interim
 
@@ -80,7 +80,7 @@ uv run --env-file .env python -m commands.cli "${COMMAND[@]}" \
     --classifier-dropout 0.2 \
     --bbox-jitter 8 \
     --lr-scheduler cosine \
-    --learning-rate 1.5e-5 \
+    --learning-rate 1.2e-5 \
     --classifier-lr-multiplier 2.5 \
     --weight-decay 0.02 \
     --warmup-ratio 0.1 \
