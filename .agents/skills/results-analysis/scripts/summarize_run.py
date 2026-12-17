@@ -253,15 +253,61 @@ class RunPlotter:
         plt.close(fig)
         return path
 
+    def plot_row_errors(self, errors: dict[str, int]) -> Path | None:
+        """Plot line-item error counts with one bar for each exported measure."""
+        if not errors:
+            return None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        fig, ax = plt.subplots(figsize=(8, 3.5))
+        bars = ax.barh(
+            [key.replace("_", " ").capitalize() for key in errors],
+            list(errors.values()),
+            color="#146379",
+        )
+        ax.invert_yaxis()
+        ax.bar_label(bars, padding=4)
+        ax.margins(x=0.15)
+        ax.set_title("Line-item error counts")
+        ax.set_xlabel("Count")
+        fig.tight_layout()
+        path = self.output_dir / "line_item_errors.png"
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        return path
+
 
 class RunAnalyzer:
     """Inspect an OCR experiment directory, generate plots, and write reports."""
 
     def __init__(self, run_dir: Path, baseline_dir: Path | None = None) -> None:
-        self.run_dir = run_dir.expanduser().resolve()
+        self.run_name = run_dir.name
+        self.run_dir = self._metrics_dir(run_dir)
+        self.baseline_name = baseline_dir.name if baseline_dir is not None else None
         self.baseline_dir = (
-            baseline_dir.expanduser().resolve() if baseline_dir is not None else None
+            self._metrics_dir(baseline_dir) if baseline_dir is not None else None
         )
+
+    @staticmethod
+    def _metrics_dir(directory: Path) -> Path:
+        """Find metrics in a flat export or a training run's output directory."""
+        root = directory.expanduser().resolve()
+        filenames = ("config.json", "history.csv", "test_metrics.json")
+        if not any((root / name).is_file() for name in filenames) and any(
+            (root / "output" / name).is_file() for name in filenames
+        ):
+            return root / "output"
+        return root
+
+    def _document_metrics(self) -> dict[str, Any]:
+        """Read the latest document metrics from the preferred diagnostic split."""
+        path = self._locate_diagnostic_file("document_metrics.jsonl")
+        return (self._read_last_jsonl(path) or {}) if path is not None else {}
+
+    def _is_line_items(self, metrics: dict[str, Any]) -> bool:
+        """Identify line-item exports, including exports without a contract file."""
+        path = self._locate_diagnostic_file("prediction_contract.json")
+        contract = (self._read_json(path) or {}) if path is not None else {}
+        return contract.get("mode") == "line_items" or "bipartite_row_f1_2d" in metrics
 
     def _read_json(self, path: Path) -> dict[str, Any] | None:
         if not path.is_file():
@@ -298,7 +344,7 @@ class RunAnalyzer:
         raw_name = config.get("model_name") or config.get("MODEL_NAME")
         if isinstance(raw_name, str) and raw_name.strip():
             return self._slug(raw_name.split("/")[-1])
-        return self._slug(self.run_dir.name)
+        return self._slug(self.run_name)
 
     def infer_run_date(self, override: str | None = None) -> str:
         """Determine the YYYY-MM-DD run date from override, artifacts, or today."""
@@ -368,7 +414,7 @@ class RunAnalyzer:
         if path is None:
             return []
         rows = self._read_csv_rows(path)
-        if not rows:
+        if not rows or "bipartite_row_f1_2d" in rows[0]:
             return []
         latest_epoch = max(int(row.get("epoch", "0")) for row in rows)
         active = [row for row in rows if int(row.get("epoch", "0")) == latest_epoch]
@@ -472,9 +518,13 @@ class RunAnalyzer:
             if path is not None:
                 generated["entity_f1"] = path
 
-        decomposed = self.decompose_fields()
-        if decomposed:
-            path = plotter.plot_field_decomposition(decomposed)
+        metrics = self._document_metrics()
+        if self._is_line_items(metrics):
+            path = plotter.plot_row_errors(metrics.get("error_decomposition", {}))
+            if path is not None:
+                generated["line_item_errors"] = path
+        else:
+            path = plotter.plot_field_decomposition(self.decompose_fields())
             if path is not None:
                 generated["field_error_decomposition"] = path
 
@@ -491,7 +541,7 @@ class RunAnalyzer:
         h1 = "#" * heading_level
         h2 = "#" * (heading_level + 1)
         plot_links = plot_links or {}
-        lines = [f"{h1} {title or f'Run Summary: `{self.run_dir.name}`'}", ""]
+        lines = [f"{h1} {title or f'Run Summary: `{self.run_name}`'}", ""]
 
         config = self._read_json(self.run_dir / "config.json")
         if config is not None:
@@ -520,7 +570,7 @@ class RunAnalyzer:
                 if base_splits:
                     same = splits == base_splits
                     lines.append(
-                        f"- **Identical split membership vs `{self.baseline_dir.name}`**: `{same}`"
+                        f"- **Identical split membership vs `{self.baseline_name}`**: `{same}`"
                     )
 
         history = self.summarize_history()
@@ -533,14 +583,10 @@ class RunAnalyzer:
             )
 
         test_metrics = self._read_json(self.run_dir / "test_metrics.json")
-        doc_jsonl_path = self._locate_diagnostic_file("document_metrics.jsonl")
-        doc_metrics = (
-            self._read_last_jsonl(doc_jsonl_path)
-            if doc_jsonl_path is not None
-            else None
-        )
+        doc_metrics = self._document_metrics()
+        line_items = self._is_line_items(doc_metrics)
 
-        if doc_metrics is not None and history is not None:
+        if doc_metrics and history is not None and not line_items:
             eval_epoch = doc_metrics.get("epoch")
             if eval_epoch and eval_epoch != history["best_val_f1_epoch"]:
                 lines.append(
@@ -572,7 +618,7 @@ class RunAnalyzer:
                 if base_test is not None and "entity_f1" in base_test:
                     delta = test_metrics["entity_f1"] - base_test["entity_f1"]
                     lines.append(
-                        f"- **Delta vs `{self.baseline_dir.name}`**: "
+                        f"- **Delta vs `{self.baseline_name}`**: "
                         f"strict entity F1 `{delta:+.2%}` "
                         f"(`{base_test['entity_f1']:.2%}` -> `{test_metrics['entity_f1']:.2%}`)"
                     )
@@ -596,7 +642,9 @@ class RunAnalyzer:
                     [f"![Per-Entity Strict BIO F1]({plot_links['entity_f1']})", ""]
                 )
 
-        if doc_metrics is not None:
+        if line_items and doc_metrics:
+            lines.extend(self._format_line_items(doc_metrics, h2, plot_links))
+        elif doc_metrics:
             occ = doc_metrics["occurrences"]
             doc_summary = (
                 f"- **Documents**: `{doc_metrics['documents']}` | "
@@ -627,7 +675,7 @@ class RunAnalyzer:
                 ]
             )
 
-        decomposed = self.decompose_fields()
+        decomposed = [] if line_items else self.decompose_fields()
         if decomposed:
             lines.extend(
                 [
@@ -661,6 +709,47 @@ class RunAnalyzer:
 
         return "\n".join(lines).rstrip() + "\n"
 
+    @staticmethod
+    def _format_line_items(
+        metrics: dict[str, Any], heading: str, plot_links: dict[str, str]
+    ) -> list[str]:
+        """Render row metrics and error counts from a line-item diagnostic export."""
+        lines = [
+            f"{heading} Line-Item Summary (epoch `{metrics.get('epoch')}`)",
+            "",
+            f"- Documents — {metrics['documents']:,}",
+        ]
+        for key, label in (
+            ("bipartite_row_f1_2d", "Mean document row F1"),
+            ("spatial_occurrence_f1", "Spatial occurrence F1"),
+            ("item_description_mean_anls", "Description mean ANLS"),
+            ("table_region_iou", "Mean table region IoU"),
+        ):
+            if metrics.get(key) is not None:
+                lines.append(f"- {label} — {metrics[key]:.2%}")
+        rows = metrics.get("rows", [])
+        if rows:
+            counts = (
+                sum(row[key] for row in rows)
+                for key in ("correct_rows", "predicted_rows", "reference_rows")
+            )
+            correct, predicted, reference = counts
+            lines.append(
+                f"- Matched / predicted / reference rows — "
+                f"{correct:,} / {predicted:,} / {reference:,}"
+            )
+        errors = metrics.get("error_decomposition", {})
+        if errors:
+            lines.extend(["", "| Error measure | Count |", "| --- | ---: |"])
+            for key, count in errors.items():
+                lines.append(f"| {key.replace('_', ' ').capitalize()} | {count:,} |")
+            lines.extend(["", "Error counts can overlap.", ""])
+        if "line_item_errors" in plot_links:
+            lines.extend(
+                [f"![Line-item error counts]({plot_links['line_item_errors']})", ""]
+            )
+        return lines
+
     def write_report(
         self,
         reports_dir: Path,
@@ -680,7 +769,7 @@ class RunAnalyzer:
             report_path.read_text(encoding="utf-8") if report_path.is_file() else ""
         )
         run_index = len(re.findall(r"(?m)^## Run \d+:", existing)) + 1
-        label = run_label or self.run_dir.name
+        label = run_label or self.run_name
         plot_subdir = (
             reports_dir
             / "assets"
