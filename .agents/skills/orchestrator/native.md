@@ -27,6 +27,7 @@ Use `default_profile` (`economy`) when the user does not name a profile. If the 
    - Dispatch **one** `OCR worker` subagent with the plan path (or explicit task scope), pre-existing user files to preserve, `.workflow/<id>/worker-1.json` output path, and the [worker skill](../worker/SKILL.md).
    - Include `docs/` updates (following [documentation](../documentation/SKILL.md)) in the same worker assignment whenever `fold_docs_into_worker` is enabled and the plan changes CLI flags, scripts, or user-facing behavior.
    - Require the worker to finish all assigned in-scope items in one pass without partial micro-handoffs, and forbid running the full repository `pytest` suite inside the worker (allow only targeted `pytest <touched_test_files> -q`).
+   - Exclude host-protected `.agents/` paths from default worker implementation scope unless explicitly authorized by the user on a host that allows writing them. If any item hits a sandbox write restriction, finish all remaining writable in-scope items (including `docs/` and tests) before reporting `completed_with_blockers` with only the locked path.
    - If the worker stops early with incomplete items, message the **same** worker ID to finish remaining items rather than spawning cold workers. Respect `max_worker_spawns` (`2`).
 
 3. **Two-Tier Deterministic Validation (Parent, `validate.py`)**:
@@ -51,6 +52,15 @@ Use `default_profile` (`economy`) when the user does not name a profile. If the 
 
 6. **Standalone Documentation Stage (Optional)**:
    - Dispatch a separate `OCR documentation` subagent only when the user requested a docs-only stage or when `docs/` was excluded from the worker pass. Allow edits only under `docs/`, validate with `validate.py --mode fingerprint`, and verify `git diff -- docs/` in the existing reviewer thread (or parent when no reviewer was requested).
+
+7. **End-of-Run Token and Cost Report (Parent, 1 Command)**:
+   - After saving `native-state.json` (for completed, blocked, or failed runs), run:
+     ```bash
+     rtk uv run python .agents/skills/orchestrator/scripts/cost_report.py \
+       --workflow-id <id> \
+       --details
+     ```
+   - Include the reported uncached input, cached input, output/reasoning tokens, and API-equivalent USD cost in the final reply. If the host sandbox blocks access to `~/.codex/sessions` or `~/.gemini/antigravity-cli/brain`, report that limit and print the exact one-line terminal command for the user.
 
 ## State, Resume, and Cleanup
 

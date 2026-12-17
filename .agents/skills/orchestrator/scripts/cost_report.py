@@ -962,6 +962,12 @@ class CostReportFormatter:
                     f"{bucket.uncached_in:12,d} | {bucket.cached_in:13,d} | "
                     f"{bucket.output:10,d} | ${bucket.cost_usd:10.4f}"
                 )
+        if warnings and grand_total.turns == 0:
+            flag = f" --workflow-id {workflow_filter}" if workflow_filter else ""
+            lines.append(
+                "\nHost sandbox blocked session logs. Run outside sandbox to view exact cost:\n"
+                f"  uv run python .agents/skills/orchestrator/scripts/cost_report.py{flag} --details"
+            )
         return "\n".join(lines) + "\n"
 
 

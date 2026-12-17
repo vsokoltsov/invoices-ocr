@@ -9,7 +9,8 @@ Implement a supplied plan file end to end through the [orchestrator](../orchestr
 
 ## Scope
 
-- Implement the plan's code changes, tests, documentation (`docs/`), and run scripts in a single cohesive pass.
+- Implement the plan's writable repository code changes, tests, documentation (`docs/`), and run scripts in a single cohesive pass.
+- Exclude `.agents/` edits by default (host-protected skill/rule paths). Record any plan item targeting `.agents/` as an excluded host-protected item during preflight instead of attempting writes or blocking approval on it.
 - Do not run model training, calibration experiments, benchmark evaluation, or ClearML publication.
 - Preserve pre-existing user changes outside the plan targets.
 
@@ -39,11 +40,13 @@ Follow [native orchestration](../orchestrator/native.md) and [config.json](../or
 5. **Delta Fix Loop (`<= 2` Iterations)**:
    - If blocking in-scope findings exist, message the **same** worker to fix them, validate (`--mode scoped`, then `--mode final`), and message the **same** reviewer thread at `delta_effort` (`low`) with only the delta diff, new `validation-N.json`, and open finding IDs.
 
-6. **Save Final State and Report**:
+6. **Save Final State, Run Cost Summary, and Report**:
    - Confirm `git diff --name-only`, passing `validation-N.json`, and `APPROVED` review with all in-scope `verified_plan_items` marked `completed`.
-   - Save `.workflow/<id>/native-state.json` and report changed files, check results, scope exclusions, and artifact paths.
+   - Save `.workflow/<id>/native-state.json`.
+   - Run `rtk uv run python .agents/skills/orchestrator/scripts/cost_report.py --workflow-id <id> --details` and include the run's token totals and API-equivalent USD cost (or the exact terminal command if sandboxed) alongside changed files, check results, scope exclusions, and artifact paths.
 
 ## Autonomy and Recovery
 
 - The parent owns the entire workflow; a child finishing is an immediate handoff to the next stage, not a reason to end the turn.
+- If a plan item hits a host sandbox write lock (for example, a protected path outside writable roots), do not abort early while writable items remain. Complete, validate, and review all remaining writable in-scope items (including `docs/` and tests) first, then report `completed_with_blockers` listing only the sandbox-locked path.
 - Stop only for a concrete blocker, an exhausted fix budget (`max_fix_iterations: 2`), or a design ambiguity that requires user input. State the exact blocker and save `native-state.json` for resume.

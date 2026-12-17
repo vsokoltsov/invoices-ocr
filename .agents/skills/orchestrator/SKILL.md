@@ -21,5 +21,7 @@ Coordinate the selected OCR workflow stages in the active host session with mini
    - Run [validate.py](scripts/validate.py) directly in the parent session (`--mode preflight`, `--mode scoped` during fix loops, and `--mode final` once before approval). Do not write throwaway validation or hashing scripts in `.workflow/`.
 4. **Combined Documentation Handling**:
    - When an implementation plan includes CLI or user-facing changes, fold `docs/` updates into the worker's single implementation pass and verify them in the main independent review. Dispatch a separate [documentation](../documentation/SKILL.md) subagent only when documentation was excluded from worker scope or requested standalone.
-5. **Cleanup**:
+5. **End-of-Run Token and Cost Summary**:
+   - Before writing the final reply for any completed or stopped run, execute `rtk uv run python .agents/skills/orchestrator/scripts/cost_report.py --workflow-id <id> --details` in the parent session and include the run's token totals and API-equivalent USD cost in the final summary (or the exact terminal command if the host sandbox blocks `~/.codex/sessions` and `brain/`).
+6. **Cleanup**:
    - Preserve `.workflow/<id>/` while a run is active, failed, or blocked. After a successful run, the user can delete that run's `.workflow/<id>/` directory once they no longer need its logs.
