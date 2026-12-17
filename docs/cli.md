@@ -445,18 +445,23 @@ Run `./infra/scripts/layoutlm/evaluate_body.sh` to calibrate, evaluate, and publ
 `CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or
 `DEVICE` to change its inputs and output.
 
-Run `./infra/scripts/layoutlm/evaluate_items.sh` to calibrate and evaluate the
-saved `layoutlm_items_v1` checkpoint. It writes diagnostics under
-`items-v2-replay/diagnostics`.
+Run `./infra/scripts/layoutlm/evaluate_items.sh` to replay a saved `v1` or `v2`
+checkpoint offline. Set `RUN_DIR`, `CHECKPOINT_PATH`, and `DATASET_PATH` for the
+checkpoint version. The script uses the official split, matching window geometry,
+validation calibration, and full diagnostics. Set `PUBLISH_CLEARML=1` to publish
+the replay. It writes `prediction_contract.json` with contract version 2 and
+`document_fields.csv` with document-level field results.
 
 Run `./infra/scripts/layoutlm/train_items.sh` to prepare
-`docile-layoutlm-items-v2.parquet` and train a grouped item model. It uses
-`--no-xy-cut`, learning rate `1.2e-5`, ten epochs, validation calibration,
-and last and per-epoch checkpoint saves. Set `EXECUTION_MODE=pipeline` to run
-the four ClearML stages.
+`docile-layoutlm-items-v3.parquet` and train a grouped item model. It uses
+`--no-xy-cut`, learning rate `1.5e-5`, ten epochs, patience `5`, validation
+calibration, and last and per-epoch checkpoint saves. It writes the best
+checkpoint, model diagnostics, and visualizations under the run directory. Set
+`EXECUTION_MODE=pipeline` to run the four ClearML stages.
 
 Run `./infra/scripts/bert/train_items.sh` to train the BERT line-item control
-on the same official split and random seed. It uses
+on the same official split and random seed. Its pipeline mode uses the exact
+`BertRunMode.LINE_ITEMS` value, `line-items`. It uses
 `docile-bert-items-v1.parquet` and writes its checkpoint, diagnostics, and
 training history under the run directory. Each command writes
 `stage_timings.csv` in its output directory.
