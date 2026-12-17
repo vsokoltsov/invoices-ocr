@@ -443,10 +443,23 @@ source run's `history.csv`, `config.json`, `split_manifest.csv`, and
 Run `./infra/scripts/layoutlm/evaluate_body.sh` to calibrate, evaluate, and publish the existing
 `layoutlm_grouped_v6_20261215_105556` checkpoint. Set `RUN_DIR`,
 `CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or
-`DEVICE` to change its inputs and output. Run `./infra/scripts/layoutlm/train_items.sh` to
-prepare item data and train a new grouped item model. That script uses
-`--no-xy-cut`, learning rate `1.5e-5`, ten epochs, and validation
-calibration. Each command writes `stage_timings.csv` in its output directory.
+`DEVICE` to change its inputs and output.
+
+Run `./infra/scripts/layoutlm/evaluate_items.sh` to calibrate and evaluate the
+saved `layoutlm_items_v1` checkpoint. It writes diagnostics under
+`items-v2-replay/diagnostics`.
+
+Run `./infra/scripts/layoutlm/train_items.sh` to prepare
+`docile-layoutlm-items-v2.parquet` and train a grouped item model. It uses
+`--no-xy-cut`, learning rate `1.2e-5`, ten epochs, validation calibration,
+and last and per-epoch checkpoint saves. Set `EXECUTION_MODE=pipeline` to run
+the four ClearML stages.
+
+Run `./infra/scripts/bert/train_items.sh` to train the BERT line-item control
+on the same official split and random seed. It uses
+`docile-bert-items-v1.parquet` and writes its checkpoint, diagnostics, and
+training history under the run directory. Each command writes
+`stage_timings.csv` in its output directory.
 
 Run `./evaluate_v4c.sh` to use the documented `v4_continued` checkpoint with
 validation calibration. Set `RUN_DIR`, `CHECKPOINT_PATH`, `DATASET_PATH`,
