@@ -16,3 +16,15 @@ Run [scripts/validate.py](scripts/validate.py) directly from the repository root
 - **Validation (`.workflow/<id>/validation-N.json`)**: written automatically by `validate.py` with `status` (`PASS`, `FAIL`, or `BLOCKED`), `fingerprint_before`, `fingerprint_after`, and per-command exit codes and log paths.
 - **Reviewer (`.workflow/<id>/review-N.json`)**: `verdict` (`APPROVED`, `CHANGES_REQUESTED`, or `BLOCKED`), `summary`, `verified_plan_items` (confirming each in-scope plan item against actual files, including `docs/`), and `findings` (`id`, `severity`, `status`, `blocking`, `file`, `line`, `title`, `evidence`, `suggested_action`).
 - **Workflow (`native-state.json`)**: `status` (`in_progress`, `completed`, `changes_requested`, `blocked`, or `failed`), active subagent IDs for reuse, `fixes_used`, and artifact paths.
+
+## Token and Cost Accounting
+
+Run [scripts/cost_report.py](scripts/cost_report.py) in a host terminal (outside the sandbox so `~/.codex/sessions`, `~/.gemini/antigravity-cli/brain`, and `~/.claude/projects` are readable) to compute exact token counts and API-equivalent USD costs across `.workflow/<id>` runs and nested subagents:
+
+```bash
+uv run python .agents/skills/orchestrator/scripts/cost_report.py
+uv run python .agents/skills/orchestrator/scripts/cost_report.py --details
+uv run python .agents/skills/orchestrator/scripts/cost_report.py --workflow-id itemsv2 --details
+uv run python .agents/skills/orchestrator/scripts/cost_report.py --json-out .workflow/cost_report.json
+```
+
