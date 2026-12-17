@@ -77,6 +77,134 @@ def test_table_region_and_rows_use_predicted_header_footer() -> None:
     ]
 
 
+def test_description_right_of_quantity_attaches_to_row() -> None:
+    """Retain descriptions when quantity is the leftmost numeric cell."""
+    cells = [
+        {
+            "page": 0,
+            "label": "items.quantity",
+            "text": "2",
+            "bbox": [100, 100, 120, 120],
+        },
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "Widget",
+            "bbox": [250, 100, 350, 120],
+        },
+    ]
+    region = {"page": 0, "header_y": 0, "footer_y": 200, "columns": {}}
+    assert (
+        LineItemRowClusterer().cluster(cells, [region])[0]["fields"]["description"]
+        == "Widget"
+    )
+
+
+def test_net_and_tax_evidence_suppresses_single_gross_candidate() -> None:
+    """Drop a lone gross prediction when net or tax evidence explains it."""
+    region = {
+        "page": 0,
+        "header_y": 0,
+        "footer_y": 200,
+        "columns": {"amount_net": [650, 760]},
+    }
+    cell = {
+        "page": 0,
+        "label": "items.total_price",
+        "text": "12.00",
+        "bbox": [700, 100, 740, 120],
+        "confidence": 0.4,
+    }
+    anchor = {
+        "page": 0,
+        "entity": "ITEM_AMOUNT_NET",
+        "bbox": [700, 100, 740, 120],
+        "confidence": 0.9,
+    }
+    assert LineItemRowClusterer().cluster([cell], [region], [anchor]) == []
+    tax_anchor = {
+        "page": 0,
+        "entity": "ITEM_TAX",
+        "bbox": [700, 100, 740, 120],
+        "confidence": 0.9,
+    }
+    assert LineItemRowClusterer().cluster([cell], [region], [tax_anchor]) == []
+    tax_region = {
+        "page": 0,
+        "header_y": 0,
+        "footer_y": 200,
+        "columns": {"tax": [650, 760]},
+    }
+    assert LineItemRowClusterer().cluster([cell], [tax_region]) == []
+
+
+def test_descriptions_keep_complementary_numeric_rows_separate() -> None:
+    """Do not merge nearby numeric bands with distinct descriptions."""
+    cells = [
+        {
+            "page": 0,
+            "label": "items.quantity",
+            "text": "1",
+            "bbox": [500, 100, 520, 120],
+        },
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": [700, 100, 740, 120],
+        },
+        {
+            "page": 0,
+            "label": "items.unit_price",
+            "text": "5",
+            "bbox": [600, 130, 640, 150],
+        },
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "First",
+            "bbox": [100, 100, 180, 120],
+        },
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "Second",
+            "bbox": [100, 130, 190, 150],
+        },
+    ]
+    region = {"page": 0, "header_y": 0, "footer_y": 200, "columns": {}}
+    rows = LineItemRowClusterer().cluster(cells, [region])
+    assert [row["fields"]["description"] for row in rows] == ["First", "Second"]
+
+
+def test_price_label_swaps_do_not_mutate_input_cells() -> None:
+    """Keep decoded cell labels stable for later diagnostic scoring."""
+    cells = [
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "5",
+            "bbox": [400, 100, 430, 120],
+        },
+        {
+            "page": 0,
+            "label": "items.unit_price",
+            "text": "10",
+            "bbox": [700, 100, 740, 120],
+        },
+        {
+            "page": 0,
+            "label": "items.quantity",
+            "text": "2",
+            "bbox": [500, 100, 520, 120],
+        },
+    ]
+    before = [dict(cell) for cell in cells]
+    region = {"page": 0, "header_y": 0, "footer_y": 200, "columns": {}}
+    LineItemRowClusterer().cluster(cells, [region])
+    assert cells == before
+
+
 def test_item_inspection_exports_rows_and_region_without_row_ids() -> None:
     """Use predicted words for rows and keep row IDs in reference metadata only."""
     import pandas as pd
@@ -157,13 +285,49 @@ def test_item_grouped_heads_keep_boundary_labels_separate() -> None:
     schema = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
     layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
     assert len(layout.groups) == 3
-    assert layout.groups[0] == ("ITEM_DESCRIPTION", "ITEM_CODE", "ITEM_UOM")
+    assert layout.groups[0] == ("ITEM_DESCRIPTION",)
+    assert len(schema.entity_to_field) == 20
     assert {"ITEM_TAX", "ITEM_TAX_RATE"}.issubset(layout.groups[1])
     assert "ITEM_AMOUNT_NET" in layout.groups[1]
     assert "ITEM_HEADER_DESCRIPTION" in layout.groups[2]
     assert "ITEM_HEADER_TAX" in layout.groups[2]
     assert "TABLE_FOOTER_TOTAL" in layout.groups[2]
     assert layout.party_head_indices == ()
+
+
+def test_item_schema_versions_preserve_checkpoint_entity_orders() -> None:
+    """Keep v1 and v2 entity counts while building the clean v3 schema."""
+    from app.extraction.enums import (
+        AUXILIARY_ITEM_DISTRACTOR_FIELDS,
+        AUXILIARY_ITEM_NET_FIELDS,
+        AUXILIARY_TABLE_BOUNDARY_FIELDS,
+        ITEM_FIELD_TO_ENTITY,
+        LEGACY_AUXILIARY_ITEM_TEXT_FIELDS,
+    )
+    from app.extraction.layoutlm.supervision import (
+        grouped_training_schema,
+        public_schema,
+    )
+    from app.extraction.schema import InvoiceLabelSchema
+
+    v1 = InvoiceLabelSchema(
+        ITEM_FIELD_TO_ENTITY
+        | AUXILIARY_ITEM_NET_FIELDS
+        | AUXILIARY_TABLE_BOUNDARY_FIELDS
+    )
+    v2 = InvoiceLabelSchema(
+        v1.field_to_entity
+        | AUXILIARY_ITEM_DISTRACTOR_FIELDS
+        | LEGACY_AUXILIARY_ITEM_TEXT_FIELDS
+    )
+    v3 = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
+    assert len(v1.entity_to_field) == 14
+    assert len(v2.entity_to_field) == 22
+    assert len(v3.entity_to_field) == 20
+    assert "ITEM_CODE" in v2.entity_to_field
+    assert "ITEM_UOM" in v2.entity_to_field
+    assert v3.entity_to_field["ITEM_DESCRIPTION"] == "items.description"
+    assert public_schema(v3, grouped=True).field_to_entity == ITEM_FIELD_TO_ENTITY
 
 
 def test_header_only_page_has_region_without_rows() -> None:
@@ -229,7 +393,7 @@ def test_complementary_numeric_subrow_merges() -> None:
             "page": 0,
             "label": "items.unit_price",
             "text": "5",
-            "bbox": [600, 145, 640, 165],
+            "bbox": [600, 144, 640, 164],
         },
     ]
     region = {"page": 0, "header_y": 0, "footer_y": 200, "columns": {}}

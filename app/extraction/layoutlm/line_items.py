@@ -167,29 +167,53 @@ class TableRegionDetector:
 class LineItemRowClusterer:
     """Attach predicted numeric and description cells to horizontal row bands."""
 
+    min_numeric_score: float = 0.25
+
     @staticmethod
-    def _numeric_score(span: dict, region: dict, auxiliary: list[dict]) -> float:
-        """Lower a gross cell score when net evidence covers its column."""
-        box = span["bbox"]
-        center = (box[0] + box[2]) / 2
-        columns = region["columns"]
-        net_column = any(
-            interval[0] <= center <= interval[1]
-            for name, interval in columns.items()
-            if name.endswith("_net")
-        )
-        net_marginal = max(
+    def _distractor_marginal(span: dict, auxiliary: list[dict]) -> float:
+        """Return the strongest overlapping net or tax word confidence."""
+        distractors = {
+            "ITEM_UNIT_PRICE_NET",
+            "ITEM_AMOUNT_NET",
+            "ITEM_TAX",
+            "ITEM_TAX_RATE",
+        }
+        center = (span["bbox"][0] + span["bbox"][2]) / 2
+        return max(
             (
                 anchor.get("confidence", 0.0)
                 for anchor in auxiliary
                 if anchor["page"] == span["page"]
-                and anchor["entity"] in {"ITEM_UNIT_PRICE_NET", "ITEM_AMOUNT_NET"}
+                and anchor["entity"] in distractors
                 and anchor["bbox"][0] <= center <= anchor["bbox"][2]
-                and _overlap(box, anchor["bbox"]) > 0
+                and _overlap(span["bbox"], anchor["bbox"]) > 0
             ),
             default=0.0,
         )
-        return span.get("confidence", 0.0) - 0.3 * net_marginal - 0.3 * net_column
+
+    @staticmethod
+    def _numeric_score(span: dict, region: dict, auxiliary: list[dict]) -> float:
+        """Lower a gross cell score when net or tax evidence covers its column."""
+        if span["label"] not in {"items.unit_price", "items.total_price"}:
+            return span.get("confidence", 1.0)
+        box = span["bbox"]
+        center = (box[0] + box[2]) / 2
+        columns = region["columns"]
+        net_or_tax_column = any(
+            interval[0] <= center <= interval[1]
+            and (name.endswith("_net") or name.startswith("tax"))
+            and not any(
+                gross_interval[0] <= center <= gross_interval[1]
+                for gross_name, gross_interval in columns.items()
+                if gross_name.endswith("_gross")
+            )
+            for name, interval in columns.items()
+        )
+        return (
+            span.get("confidence", 1.0)
+            - 0.45 * LineItemRowClusterer._distractor_marginal(span, auxiliary)
+            - 0.35 * net_or_tax_column
+        )
 
     def cluster(
         self,
@@ -203,7 +227,7 @@ class LineItemRowClusterer:
         for region in regions:
             page = region["page"]
             candidates = [
-                span
+                dict(span)
                 for span in cells
                 if span["page"] == page
                 and span["label"] in PUBLIC_CELLS
@@ -258,29 +282,10 @@ class LineItemRowClusterer:
                 else:
                     matching.append(span)
             bands.sort(key=lambda band: min(cell["bbox"][1] for cell in band))
-            merged: list[list[dict]] = []
-            for band in bands:
-                if merged:
-                    previous = merged[-1]
-                    prior_labels = {cell["label"] for cell in previous}
-                    labels = {cell["label"] for cell in band}
-                    gap = min(cell["bbox"][1] for cell in band) - max(
-                        cell["bbox"][3] for cell in previous
-                    )
-                    if prior_labels.isdisjoint(labels) and gap <= 1.8 * word_height:
-                        previous.extend(band)
-                        continue
-                merged.append(band)
-            bands = merged
             descriptions = sorted(
                 (span for span in candidates if span["label"] == "items.description"),
                 key=lambda span: (span["bbox"][1], span["bbox"][0]),
             )
-            anchors = tuple(bands)
-            anchor_y = [
-                median((cell["bbox"][1] + cell["bbox"][3]) / 2 for cell in band)
-                for band in anchors
-            ]
             fragments: list[dict] = []
             for span in descriptions:
                 words = sorted(
@@ -317,6 +322,51 @@ class LineItemRowClusterer:
                             "source_words": line,
                         }
                     )
+            merged: list[list[dict]] = []
+            for band in bands:
+                if merged:
+                    previous = merged[-1]
+                    prior_labels = {cell["label"] for cell in previous}
+                    labels = {cell["label"] for cell in band}
+                    gap = min(cell["bbox"][1] for cell in band) - max(
+                        cell["bbox"][3] for cell in previous
+                    )
+                    centers = [
+                        median(
+                            (cell["bbox"][1] + cell["bbox"][3]) / 2 for cell in group
+                        )
+                        for group in (previous, band)
+                    ]
+                    aligned = [
+                        [
+                            fragment
+                            for fragment in fragments
+                            if abs(
+                                (fragment["bbox"][1] + fragment["bbox"][3]) / 2 - center
+                            )
+                            <= 0.9 * word_height
+                        ]
+                        for center in centers
+                    ]
+                    distinct_descriptions = any(
+                        first is not second
+                        for first in aligned[0]
+                        for second in aligned[1]
+                    )
+                    if (
+                        prior_labels.isdisjoint(labels)
+                        and gap <= 1.2 * word_height
+                        and not distinct_descriptions
+                    ):
+                        previous.extend(band)
+                        continue
+                merged.append(band)
+            bands = merged
+            anchors = tuple(bands)
+            anchor_y = [
+                median((cell["bbox"][1] + cell["bbox"][3]) / 2 for cell in band)
+                for band in anchors
+            ]
             unattached = []
             for span in fragments:
                 center = (span["bbox"][1] + span["bbox"][3]) / 2
@@ -326,10 +376,6 @@ class LineItemRowClusterer:
                     default=None,
                 )
                 if nearest is None or abs(center - anchor_y[nearest]) > 5 * word_height:
-                    unattached.append(span)
-                    continue
-                anchor_left = min(cell["bbox"][0] for cell in anchors[nearest])
-                if span["bbox"][0] > anchor_left + 2 * word_height:
                     unattached.append(span)
                     continue
                 lower = (
@@ -350,16 +396,15 @@ class LineItemRowClusterer:
             for span in sorted(unattached, key=lambda item: item["bbox"][1]):
                 center = (span["bbox"][1] + span["bbox"][3]) / 2
                 if (
-                    anchor_y
-                    and min(abs(center - value) for value in anchor_y)
-                    <= 2.2 * word_height
-                ):
-                    continue
-                if (
                     description_bands
                     and span["bbox"][1]
                     - max(item["bbox"][3] for item in description_bands[-1])
                     <= 1.5 * word_height
+                    and abs(
+                        span["bbox"][0]
+                        - min(item["bbox"][0] for item in description_bands[-1])
+                    )
+                    <= 3.0 * word_height
                 ):
                     description_bands[-1].append(span)
                 else:
@@ -394,7 +439,15 @@ class LineItemRowClusterer:
                         and total_column[0] <= unit_x <= total_column[1]
                         and unit_column[0] <= total_x <= unit_column[1]
                     )
-                    if len(page_columns) == 2:
+                    headers_confirm_assignment = bool(
+                        unit_column
+                        and total_column
+                        and unit_column[0] <= unit_x <= unit_column[1]
+                        and total_column[0] <= total_x <= total_column[1]
+                    )
+                    if len(page_columns) == 2 and (
+                        unit_x > total_x or not headers_confirm_assignment
+                    ):
                         unit_center = page_columns["items.unit_price"]
                         total_center = page_columns["items.total_price"]
                         current_distance = abs(unit_x - unit_center) + abs(
@@ -436,12 +489,24 @@ class LineItemRowClusterer:
                                 )
                             )
                         else:
-                            fields[key] = max(
-                                selected,
-                                key=lambda span: self._numeric_score(
-                                    span, region, auxiliary
-                                ),
-                            )["text"]
+                            if label in {"items.unit_price", "items.total_price"}:
+                                selected = [
+                                    span
+                                    for span in selected
+                                    if self._numeric_score(span, region, auxiliary)
+                                    >= self.min_numeric_score
+                                    and self._distractor_marginal(span, auxiliary)
+                                    < span.get("confidence", 1.0)
+                                ]
+                            if selected:
+                                fields[key] = max(
+                                    selected,
+                                    key=lambda span: self._numeric_score(
+                                        span, region, auxiliary
+                                    ),
+                                )["text"]
+                if not fields:
+                    continue
                 rows.append(
                     {
                         "page": page,

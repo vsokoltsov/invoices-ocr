@@ -7,8 +7,10 @@ from transformers import AutoModel, PreTrainedModel
 from app.extraction.enums import (
     AUXILIARY_ITEM_DISTRACTOR_FIELDS,
     AUXILIARY_ITEM_NET_FIELDS,
+    AUXILIARY_ITEM_TAX_FIELDS,
     AUXILIARY_TABLE_BOUNDARY_FIELDS,
     ITEM_FIELD_TO_ENTITY,
+    LEGACY_AUXILIARY_ITEM_TEXT_FIELDS,
 )
 from app.extraction.layoutlm.crf import GroupedBIOCRF
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
@@ -104,7 +106,9 @@ class LayoutLMFieldExtractor(nn.Module):
                 for path, entity in (
                     ITEM_FIELD_TO_ENTITY
                     | AUXILIARY_ITEM_NET_FIELDS
+                    | AUXILIARY_ITEM_TAX_FIELDS
                     | AUXILIARY_ITEM_DISTRACTOR_FIELDS
+                    | LEGACY_AUXILIARY_ITEM_TEXT_FIELDS
                     | AUXILIARY_TABLE_BOUNDARY_FIELDS
                 ).items()
             },

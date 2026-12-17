@@ -425,7 +425,13 @@ class DocumentJSONInspector:
             if not (
                 entity.startswith("ITEM_HEADER_")
                 or entity.startswith("TABLE_FOOTER_")
-                or entity in {"ITEM_UNIT_PRICE_NET", "ITEM_AMOUNT_NET"}
+                or entity
+                in {
+                    "ITEM_UNIT_PRICE_NET",
+                    "ITEM_AMOUNT_NET",
+                    "ITEM_TAX",
+                    "ITEM_TAX_RATE",
+                }
             ):
                 continue
             column = entity.lower()
@@ -494,7 +500,7 @@ class DocumentJSONInspector:
         predictions = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 1,
+                "version": 2,
                 "mode": "line_items",
                 "table_geometry": "predicted header and footer anchors",
                 "row_grouping": "page-local geometric bands",

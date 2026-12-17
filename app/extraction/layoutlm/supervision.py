@@ -7,6 +7,7 @@ from app.extraction.enums import (
     AUXILIARY_ITEM_NET_FIELDS,
     AUXILIARY_TABLE_BOUNDARY_FIELDS,
     ITEM_FIELD_TO_ENTITY,
+    LEGACY_AUXILIARY_ITEM_TEXT_FIELDS,
 )
 from app.extraction.schema import InvoiceLabelSchema
 
@@ -65,6 +66,7 @@ def public_schema(
         {
             **AUXILIARY_ITEM_NET_FIELDS,
             **AUXILIARY_ITEM_DISTRACTOR_FIELDS,
+            **LEGACY_AUXILIARY_ITEM_TEXT_FIELDS,
             **AUXILIARY_TABLE_BOUNDARY_FIELDS,
         }
         if any(path in schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY)
