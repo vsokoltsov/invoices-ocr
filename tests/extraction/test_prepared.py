@@ -598,3 +598,41 @@ def test_preprocess_selects_reading_order_before_creating_model_records(
     else:
         assert records[0]["words"] == expected_text.split()
     assert raw.read_bytes() == original
+
+
+def test_layoutlm_preprocess_loads_no_xy_cut_line_items_cache(tmp_path):
+    from app.extraction.enums import ITEM_FIELD_TO_ENTITY
+    from app.pipelines.layoutlm.preprocess import LayoutLMPreprocess
+
+    schema = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
+    preprocessor = LayoutLMPreprocessor(
+        schema.field_to_entity,
+        label2id=schema.label2id,
+        classifier_mode=ClassifierMode.GROUPED,
+        grouped_schema_version=schema.grouped_schema_version,
+        injected_auxiliary_fields=schema.injected_auxiliary_fields,
+    )
+    stored = ModelPreparation("layoutlm", preprocessor, reading_order="no-xy-cut")
+    configuration = stored.configuration
+    page = {
+        "document_id": "doc-items",
+        "words": ["Widget", "10.00"],
+        "boxes": [[10, 10, 100, 30], [200, 10, 260, 30]],
+        "labels": [[1, 0], [0, 0], [0, 0]],
+        "head_groups": configuration["head_groups"],
+    }
+    frame = pd.DataFrame(
+        {
+            "document_id": ["doc-items"],
+            "pdf_path": ["invoice.pdf"],
+            "prepared_records": [
+                json.dumps({"configuration": configuration, "records": [page]})
+            ],
+        }
+    )
+
+    step = LayoutLMPreprocess(preprocessor, LayoutLMArtifacts(tmp_path))
+    pages, rejected = step.prepare_partition(frame)
+    assert rejected.empty
+    assert len(pages) == 1
+    assert pages.iloc[0]["document_id"] == "doc-items"

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from app.datasets.split import DatasetsSplit
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
 from app.extraction.prepared import ModelPreparation
@@ -18,12 +19,15 @@ class LayoutLMPreprocess(PreprocessPartitions):
         preprocessor: Page preprocessor that assigns labels from OCR and annotation boxes.
         artifacts: Storage for rejection reports and document acceptance metadata.
         overfit: Prepare selected documents once and reuse pages for validation.
+        reading_order: Expected reading-order tag in prepared caches, or None to
+            infer from line-item fields.
     """
 
     record_name = "pages"
     preprocessor: InvoicePreprocessor
     artifacts: LayoutLMArtifacts
     overfit: bool = False
+    reading_order: str | None = None
 
     def run(self, split: DatasetsSplit) -> PreprocessResult:
         """Prepare selected documents once for a memorization run.
@@ -74,10 +78,20 @@ class LayoutLMPreprocess(PreprocessPartitions):
             Prepared pages with source JSON for document inspection, and the
             preprocessor's rejection DataFrame. Saved OCR labels are unchanged.
         """
+        fields = (
+            self.preprocessor.field_to_entity
+            if isinstance(self.preprocessor, InvoicePreprocessor)
+            else {}
+        )
+        resolved_order = self.reading_order or (
+            "no-xy-cut"
+            if any(field in fields for field in ITEM_FIELD_TO_ENTITY)
+            else "xy-cut-v2"
+        )
         preparation = ModelPreparation(
             "layoutlm",
             self.preprocessor,
-            reading_order=getattr(self.preprocessor, "reading_order", "xy-cut-v2"),
+            reading_order=resolved_order,
         )
         pages = preparation.load(frame)
         rejected = preparation.rejection_frame([])

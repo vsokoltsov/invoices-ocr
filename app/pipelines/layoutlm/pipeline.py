@@ -279,6 +279,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             ),
             self.artifacts,
             overfit=self.params.overfit,
+            reading_order="no-xy-cut" if self.params.line_items_only else "xy-cut-v2",
         )
 
     @cached_property
