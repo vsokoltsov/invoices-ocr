@@ -856,7 +856,78 @@ class WorkflowCostAggregator:
 
 
 class CostReportFormatter:
-    """Format workflow and model token costs as human-readable tables or JSON."""
+    """Format workflow and model token costs as human-readable tables, compact lines, or JSON."""
+
+    @staticmethod
+    def resolve_workflow_status(
+        rows: dict[str, WorkflowCostRow],
+        grand_total: BucketSummary,
+        warnings: list[str],
+        workflow_filter: str | None,
+    ) -> str:
+        """Determine the report status for the selected workflow or repository summary."""
+        if workflow_filter is not None:
+            row = rows.get(workflow_filter)
+            target_turns = row.summary.turns if row is not None else 0
+            if warnings and target_turns == 0:
+                return "sandbox_blocked_logs"
+            if row is None:
+                return "unknown_workflow"
+            return "ok"
+        if warnings and grand_total.turns == 0:
+            return "sandbox_blocked_logs"
+        return "ok"
+
+    @classmethod
+    def format_compact(
+        cls,
+        rows: dict[str, WorkflowCostRow],
+        grand_total: BucketSummary,
+        warnings: list[str],
+        workflow_filter: str | None,
+        json_out: Path | None,
+    ) -> str:
+        """Render a single-line cost summary that rtk will not deduplicate."""
+        label = workflow_filter or "all"
+        json_label = str(json_out) if json_out is not None else "none"
+        status = cls.resolve_workflow_status(
+            rows=rows,
+            grand_total=grand_total,
+            warnings=warnings,
+            workflow_filter=workflow_filter,
+        )
+        if status == "sandbox_blocked_logs":
+            flag = f" --workflow-id {workflow_filter}" if workflow_filter else ""
+            terminal_cmd = (
+                "rtk proxy uv run python "
+                f".agents/skills/orchestrator/scripts/cost_report.py{flag} --details"
+            )
+            return (
+                f"COST workflow={label} status={status} json={json_label} "
+                f'run_in_terminal="{terminal_cmd}"\n'
+            )
+
+        if workflow_filter is not None:
+            row = rows.get(workflow_filter)
+            summary = row.summary if row is not None else BucketSummary()
+            hosts = ",".join(sorted(row.hosts)) if row and row.hosts else "none"
+            parents = len(row.parent_threads) if row is not None else 0
+            subagents = len(row.subagent_threads) if row is not None else 0
+        else:
+            summary = grand_total
+            all_hosts = sorted({host for item in rows.values() for host in item.hosts})
+            hosts = ",".join(all_hosts) or "none"
+            parents = sum(len(item.parent_threads) for item in rows.values())
+            subagents = sum(len(item.subagent_threads) for item in rows.values())
+
+        return (
+            f"COST workflow={label} status={status} hosts={hosts} "
+            f"parents={parents} subagents={subagents} turns={summary.turns} "
+            f"uncached_in={summary.uncached_in} cached_in={summary.cached_in} "
+            f"output={summary.output} reasoning_out={summary.reasoning_out} "
+            f"total_tokens={summary.total_tokens} "
+            f"api_est_usd=${summary.cost_usd:.4f} json={json_label}\n"
+        )
 
     @staticmethod
     def format_table(
@@ -966,7 +1037,7 @@ class CostReportFormatter:
             flag = f" --workflow-id {workflow_filter}" if workflow_filter else ""
             lines.append(
                 "\nHost sandbox blocked session logs. Run outside sandbox to view exact cost:\n"
-                f"  uv run python .agents/skills/orchestrator/scripts/cost_report.py{flag} --details"
+                f"  rtk proxy uv run python .agents/skills/orchestrator/scripts/cost_report.py{flag} --details"
             )
         return "\n".join(lines) + "\n"
 
@@ -1028,6 +1099,11 @@ class CostReportCLI:
             help="Show individual parent and nested subagent threads per workflow.",
         )
         parser.add_argument(
+            "--compact",
+            action="store_true",
+            help="Emit a single-line token-compact summary that survives rtk line filtering.",
+        )
+        parser.add_argument(
             "--json-out",
             type=Path,
             default=None,
@@ -1062,10 +1138,41 @@ class CostReportCLI:
             [*codex_threads, *agy_threads, *claude_threads]
         )
 
+        status = CostReportFormatter.resolve_workflow_status(
+            rows=rows,
+            grand_total=grand_total,
+            warnings=warnings,
+            workflow_filter=args.workflow_id,
+        )
+
         if args.json_out is not None:
+            selected_row = rows.get(args.workflow_id) if args.workflow_id else None
+            selected_summary = (
+                selected_row.summary
+                if selected_row is not None
+                else (BucketSummary() if args.workflow_id else grand_total)
+            )
             payload = {
                 "repo_root": str(repo_root),
                 "generated_at": datetime.now(UTC).isoformat(),
+                "status": status,
+                "selected_workflow": (
+                    {
+                        "workflow_id": args.workflow_id,
+                        "status": status,
+                        "hosts": sorted(selected_row.hosts) if selected_row else [],
+                        "parent_threads": (
+                            len(selected_row.parent_threads) if selected_row else 0
+                        ),
+                        "subagent_threads": (
+                            len(selected_row.subagent_threads) if selected_row else 0
+                        ),
+                        **asdict(selected_summary),
+                        "total_tokens": selected_summary.total_tokens,
+                    }
+                    if args.workflow_id is not None
+                    else None
+                ),
                 "grand_total": {
                     **asdict(grand_total),
                     "total_tokens": grand_total.total_tokens,
@@ -1102,17 +1209,26 @@ class CostReportCLI:
             with args.json_out.open("w", encoding="utf-8") as handle:
                 json.dump(payload, handle, indent=2)
 
-        table = CostReportFormatter.format_table(
-            rows=rows,
-            other_row=other_row,
-            by_model=by_model,
-            grand_total=grand_total,
-            pricing=pricing,
-            warnings=warnings,
-            workflow_filter=args.workflow_id,
-            show_details=args.details,
-        )
-        sys.stdout.write(table)
+        if args.compact:
+            output_text = CostReportFormatter.format_compact(
+                rows=rows,
+                grand_total=grand_total,
+                warnings=warnings,
+                workflow_filter=args.workflow_id,
+                json_out=args.json_out,
+            )
+        else:
+            output_text = CostReportFormatter.format_table(
+                rows=rows,
+                other_row=other_row,
+                by_model=by_model,
+                grand_total=grand_total,
+                pricing=pricing,
+                warnings=warnings,
+                workflow_filter=args.workflow_id,
+                show_details=args.details,
+            )
+        sys.stdout.write(output_text)
         return 0
 
 

@@ -54,6 +54,8 @@ class ValidationReport:
     fingerprint_before: WorktreeFingerprint
     fingerprint_after: WorktreeFingerprint
     checks: list[CheckOutcome]
+    plan_path: str | None = None
+    plan_sha256: str | None = None
 
 
 class WorktreeInspector:
@@ -172,12 +174,63 @@ class WorkflowValidator:
         workflow_id: str,
         workflow_dir: Path | None,
         inspector: WorktreeInspector,
+        plan_path: str | None = None,
+        plan_sha256: str | None = None,
     ) -> None:
-        """Configure the validator with repository and workflow output paths."""
+        """Configure the validator with repository, workflow, and optional plan identity."""
         self.repo_root = repo_root
         self.workflow_id = workflow_id
         self.workflow_dir = workflow_dir
         self.inspector = inspector
+        self.plan_path = plan_path
+        self.plan_sha256 = plan_sha256
+
+    @staticmethod
+    def compute_plan_identity(plan_path: Path | None) -> tuple[str | None, str | None]:
+        """Resolve a plan file path and compute its SHA-256 digest."""
+        if plan_path is None:
+            return None, None
+        resolved = plan_path.expanduser().resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Plan file does not exist: {resolved}")
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        return str(resolved), digest
+
+    def verify_plan_isolation(self) -> None:
+        """Reject reusing a .workflow/<id> directory that belongs to a different plan hash."""
+        if self.workflow_dir is None or self.plan_sha256 is None:
+            return
+        if not self.workflow_dir.is_dir():
+            return
+        recommended_id = f"plan-{self.plan_sha256[:8]}"
+        state_file = self.workflow_dir / "native-state.json"
+        candidates = [
+            path
+            for path in [
+                state_file,
+                *sorted(self.workflow_dir.glob("preflight-*.json")),
+            ]
+            if path.is_file()
+        ]
+        for artifact in candidates:
+            try:
+                payload = json.loads(artifact.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            recorded_sha = payload.get("plan_sha256")
+            if isinstance(recorded_sha, str) and recorded_sha != self.plan_sha256:
+                raise ValueError(
+                    f"Workflow directory {self.workflow_dir} belongs to plan_sha256 "
+                    f"{recorded_sha[:8]}, not current plan {self.plan_sha256[:8]}. "
+                    f"Use a fresh workflow ID such as {recommended_id}."
+                )
+            if artifact == state_file and recorded_sha is None:
+                raise ValueError(
+                    f"Workflow directory {self.workflow_dir} contains legacy state without "
+                    f"plan_sha256. Use a fresh workflow ID such as {recommended_id}."
+                )
 
     def _next_attempt_dir(self, prefix: str) -> tuple[Path | None, Path | None]:
         """Allocate the next non-overlapping artifact path and log directory."""
@@ -302,6 +355,7 @@ class WorkflowValidator:
         self, mode: str, explicit_files: list[str]
     ) -> tuple[ValidationReport, Path | None]:
         """Run the requested mode, verify worktree stability, and write artifacts."""
+        self.verify_plan_isolation()
         before = self.inspector.fingerprint()
         prefix = "preflight" if mode == "preflight" else "validation"
         json_path, log_dir = (
@@ -334,6 +388,8 @@ class WorkflowValidator:
             fingerprint_before=before,
             fingerprint_after=after,
             checks=outcomes,
+            plan_path=self.plan_path,
+            plan_sha256=self.plan_sha256,
         )
         if json_path is not None:
             with json_path.open("w", encoding="utf-8") as handle:
@@ -374,6 +430,12 @@ class ValidationCLI:
             help="Optional .workflow/<id> directory for versioned JSON and logs.",
         )
         parser.add_argument(
+            "--plan-path",
+            type=Path,
+            default=None,
+            help="Optional plan file path used to compute plan_sha256 and enforce run isolation.",
+        )
+        parser.add_argument(
             "--exclude",
             nargs="*",
             default=(),
@@ -392,13 +454,45 @@ class ValidationCLI:
         """Run the selected mode and emit a token-compact JSON summary."""
         args = cls.build_parser().parse_args(argv)
         repo_root = args.repo_root.resolve()
-        workflow_dir = args.workflow_dir.resolve() if args.workflow_dir else None
+        try:
+            resolved_plan, plan_sha256 = WorkflowValidator.compute_plan_identity(
+                args.plan_path
+            )
+        except FileNotFoundError as error:
+            sys.stderr.write(f"{error}\n")
+            return 2
+
+        workflow_id = args.workflow_id
+        if workflow_id == "local" and plan_sha256 is not None:
+            workflow_id = f"plan-{plan_sha256[:8]}"
+
+        if args.workflow_dir is not None:
+            workflow_dir: Path | None = args.workflow_dir.resolve()
+        elif plan_sha256 is not None and args.mode != "fingerprint":
+            workflow_dir = (repo_root / ".workflow" / workflow_id).resolve()
+        else:
+            workflow_dir = None
+
         inspector = WorktreeInspector(repo_root, tuple(args.exclude))
         validator = WorkflowValidator(
-            repo_root, args.workflow_id, workflow_dir, inspector
+            repo_root=repo_root,
+            workflow_id=workflow_id,
+            workflow_dir=workflow_dir,
+            inspector=inspector,
+            plan_path=resolved_plan,
+            plan_sha256=plan_sha256,
         )
-        report, artifact_path = validator.run(args.mode, list(args.files))
+        try:
+            report, artifact_path = validator.run(args.mode, list(args.files))
+        except ValueError as error:
+            sys.stderr.write(f"{error}\n")
+            return 2
+
         compact_summary = {
+            "workflow_id": report.workflow_id,
+            "workflow_dir": str(workflow_dir) if workflow_dir is not None else None,
+            "plan_path": report.plan_path,
+            "plan_sha256": report.plan_sha256,
             "mode": report.mode,
             "status": report.status,
             "worktree_clean_across_run": report.worktree_clean_across_run,

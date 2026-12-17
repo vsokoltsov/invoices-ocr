@@ -12,16 +12,16 @@ Use `default_profile` (`economy`) when the user does not name a profile. If the 
 
 ## Token-Efficient Stage Flow
 
-1. **Preflight (Parent, 1 Command, 0 Subagents)**:
-   - Run:
+1. **Preflight and Plan Hash Isolation (Parent, 1 Command, 0 Subagents)**:
+   - Run (adding `--plan-path <plan_path>` whenever executing a plan file):
      ```bash
      rtk uv run python .agents/skills/orchestrator/scripts/validate.py \
        --mode preflight \
-       --workflow-id <id> \
-       --workflow-dir .workflow/<id>
+       --plan-path <plan_path>
      ```
-   - Record `head_commit` and pre-existing modified or untracked user files (`changed_files` in `preflight-1.json`). Pass pre-existing unrelated paths via `--exclude` on later validation calls so user edits stay untouched.
-   - On a fresh plan run, parse the plan file only; do not pre-read target codebase files in the parent session before dispatching the worker. Inspect existing source files in the parent only when resuming an interrupted `.workflow/<id>/native-state.json`.
+   - When `--plan-path` is given, `validate.py` computes `plan_sha256`, derives an isolated `workflow_id` (`plan-<sha8>` unless `--workflow-id` is set), and blocks reusing any `.workflow/<id>` directory from a different `plan_sha256`. When running without a plan file, pass `--workflow-id <id> --workflow-dir .workflow/<id>`.
+   - Record `workflow_id`, `plan_sha256`, `head_commit`, and pre-existing modified or untracked user files (`changed_files` in `preflight-1.json`). Pass pre-existing unrelated paths via `--exclude` on later validation calls so user edits stay untouched.
+   - On a fresh plan run, parse the current plan file only; do not pre-read target codebase files in the parent session and do not reuse `.workflow/` state or exclusions from an older `plan_sha256`. Inspect existing source files in the parent only when resuming an interrupted `.workflow/<id>/native-state.json` whose `plan_sha256` matches.
 
 2. **Implementation + In-Scope Documentation (1 Persistent Worker)**:
    - Dispatch **one** `OCR worker` subagent with the plan path (or explicit task scope), pre-existing user files to preserve, `.workflow/<id>/worker-1.json` output path, and the [worker skill](../worker/SKILL.md).
@@ -54,16 +54,19 @@ Use `default_profile` (`economy`) when the user does not name a profile. If the 
    - Dispatch a separate `OCR documentation` subagent only when the user requested a docs-only stage or when `docs/` was excluded from the worker pass. Allow edits only under `docs/`, validate with `validate.py --mode fingerprint`, and verify `git diff -- docs/` in the existing reviewer thread (or parent when no reviewer was requested).
 
 7. **End-of-Run Token and Cost Report (Parent, 1 Command)**:
-   - After saving `native-state.json` (for completed, blocked, or failed runs), run:
+   - For completed, blocked, or failed runs, execute:
      ```bash
      rtk uv run python .agents/skills/orchestrator/scripts/cost_report.py \
        --workflow-id <id> \
-       --details
+       --compact \
+       --json-out .workflow/<id>/cost.json
      ```
-   - Include the reported uncached input, cached input, output/reasoning tokens, and API-equivalent USD cost in the final reply. If the host sandbox blocks access to `~/.codex/sessions` or `~/.gemini/antigravity-cli/brain`, report that limit and print the exact one-line terminal command for the user.
+   - Request unsandboxed read permission for this single read-only command when the host supports sandbox escalation so `~/.codex/sessions`, `~/.gemini/antigravity-cli/brain`, and `~/.claude/projects` are readable. `--compact` emits one single summary line that `rtk` does not collapse while writing full thread details to `.workflow/<id>/cost.json`.
+   - Save `"cost_report"` (and `"plan_sha256"` when running a plan) into `.workflow/<id>/native-state.json`.
+   - Include `Status & Verdict`, `Changed Files`, `Validation`, `Exclusions`, and `Cost` (`turns`, `uncached_in`, `cached_in`, `output`, `reasoning_out`, `total_tokens`, `api_est_usd`, and `.workflow/<id>/cost.json`) in the final reply. If unsandboxed log access is denied (`status=sandbox_blocked_logs`), print `rtk proxy uv run python .agents/skills/orchestrator/scripts/cost_report.py --workflow-id <id> --details` in `Cost`.
 
 ## State, Resume, and Cleanup
 
-- Keep a compact `.workflow/<id>/native-state.json` containing `schema_version`, `workflow_id`, `status`, `host`, `profile`, `plan`, `baseline_commit`, `preexisting_user_files`, `agents` (role, agent ID, model, effort), `fixes_used`, `latest_fingerprint`, and `artifacts`.
-- On resume, read `native-state.json` and run `validate.py --mode fingerprint`. Reuse completed stages whose input fingerprint still matches; continue from the first incomplete stage.
+- Keep a compact `.workflow/<id>/native-state.json` containing `schema_version`, `workflow_id`, `status`, `host`, `profile`, `plan`, `plan_sha256`, `baseline_commit`, `preexisting_user_files`, `agents` (role, agent ID, model, effort), `fixes_used`, `latest_fingerprint`, `cost_report`, and `artifacts`.
+- On resume, verify that `plan_sha256` in `native-state.json` matches the current plan file before reusing state, then run `validate.py --mode fingerprint`. Reuse completed stages whose input fingerprint still matches; continue from the first incomplete stage. When starting a brand-new plan written to a reused file path, start a fresh `/new` chat session so earlier plan context does not pollute the session.
 - Keep `.workflow/<id>/` for active, failed, or blocked runs. After completion, the user can delete finished `.workflow/<id>/` directories.
