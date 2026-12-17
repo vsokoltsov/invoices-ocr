@@ -286,7 +286,11 @@ class DocumentJSONInspector:
                 "version": 8,
                 "decoder": self.decoder,
                 "o_bias": self.o_bias,
-                "reading_order": "xy-cut-v2",
+                "reading_order": "no-xy-cut"
+                if any(
+                    path.startswith("items.") for path in self.schema.field_to_entity
+                )
+                else "xy-cut-v2",
                 "min_selection_confidence": self.min_selection_confidence,
                 "selection": (
                     "Apply min_selection_confidence. Join adjacent party-name lines "
@@ -452,14 +456,27 @@ class DocumentJSONInspector:
             regions = TableRegionDetector().detect(cells, anchors)
             rows = LineItemRowClusterer().cluster(cells, regions, anchors)
             score = LineItemRowEvaluator().evaluate(rows, source.get("items", []))
-            score["spatial_occurrence_f1"] = LineItemRowEvaluator().spatial_f1(
+            page_words = {
+                page: [
+                    json.loads(box) if isinstance(box, str) else list(box)
+                    for box in group["bbox"]
+                ]
+                for page, group in words.loc[
+                    words["document_id"].eq(document_id)
+                ].groupby("page")
+            }
+            evaluator = LineItemRowEvaluator()
+            score["spatial_occurrence_f1"] = evaluator.spatial_f1(
+                cells, source.get("items", []), page_words=page_words
+            )
+            score["raw_grid_spatial_occurrence_f1"] = evaluator.spatial_f1(
                 cells, source.get("items", [])
             )
             score["table_region_iou"] = LineItemRowEvaluator().region_iou(
                 regions, source
             )
-            score["error_decomposition"] = LineItemRowEvaluator().error_decomposition(
-                cells, rows, source
+            score["error_decomposition"] = evaluator.error_decomposition(
+                cells, rows, source, page_words=page_words
             )
             scores.append(score)
             documents.append(
@@ -503,13 +520,34 @@ class DocumentJSONInspector:
                     "row_grouping_errors",
                 )
             },
-            "item_description_mean_anls": sum(
-                score["item_description_mean_anls"] for score in scores
-            )
-            / len(scores),
+            "item_description_mean_anls": (
+                sum(
+                    score["item_description_mean_anls"]
+                    for score in scores
+                    if score["item_description_mean_anls"] is not None
+                )
+                / sum(
+                    score["item_description_mean_anls"] is not None for score in scores
+                )
+                if any(
+                    score["item_description_mean_anls"] is not None for score in scores
+                )
+                else None
+            ),
             "rows": scores,
         }
-        return predictions, pd.DataFrame(), metrics
+        fields = pd.DataFrame(
+            [
+                {
+                    "document_id": document["document_id"],
+                    "epoch": epoch,
+                    **score,
+                    **score["error_decomposition"],
+                }
+                for document, score in zip(documents, scores, strict=True)
+            ]
+        )
+        return predictions, fields, metrics
 
     def save(
         self,

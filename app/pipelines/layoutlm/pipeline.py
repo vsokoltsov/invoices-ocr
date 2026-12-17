@@ -223,7 +223,9 @@ class LayoutLMTrainingPipeline(ModelPipeline):
                 "use_crf": self.effective_use_crf,
                 "address_gap_ratio": None,
                 "address_gap_ratios": AddressReconstructor().gap_ratios,
-                "reading_order": "xy-cut-v2",
+                "reading_order": "no-xy-cut"
+                if self.params.line_items_only
+                else "xy-cut-v2",
                 "address_name_gap_ratio": 0.0 if self.independent_fields else 2.0,
                 "initial_epoch": self.initial_checkpoint["epoch"]
                 if self.initial_checkpoint

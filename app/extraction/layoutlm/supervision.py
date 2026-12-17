@@ -3,6 +3,7 @@
 import torch
 
 from app.extraction.enums import (
+    AUXILIARY_ITEM_DISTRACTOR_FIELDS,
     AUXILIARY_ITEM_NET_FIELDS,
     AUXILIARY_TABLE_BOUNDARY_FIELDS,
     ITEM_FIELD_TO_ENTITY,
@@ -33,7 +34,11 @@ def grouped_training_schema(schema: InvoiceLabelSchema) -> InvoiceLabelSchema:
     fields = dict(schema.field_to_entity)
     injected = set(schema.injected_auxiliary_fields or ())
     auxiliary = (
-        {**AUXILIARY_ITEM_NET_FIELDS, **AUXILIARY_TABLE_BOUNDARY_FIELDS}
+        {
+            **AUXILIARY_ITEM_NET_FIELDS,
+            **AUXILIARY_ITEM_DISTRACTOR_FIELDS,
+            **AUXILIARY_TABLE_BOUNDARY_FIELDS,
+        }
         if any(path in schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY)
         else (
             AUXILIARY_GROUPED_FIELDS
@@ -57,7 +62,11 @@ def public_schema(
     if not grouped:
         return schema
     auxiliary = (
-        {**AUXILIARY_ITEM_NET_FIELDS, **AUXILIARY_TABLE_BOUNDARY_FIELDS}
+        {
+            **AUXILIARY_ITEM_NET_FIELDS,
+            **AUXILIARY_ITEM_DISTRACTOR_FIELDS,
+            **AUXILIARY_TABLE_BOUNDARY_FIELDS,
+        }
         if any(path in schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY)
         else (
             AUXILIARY_GROUPED_FIELDS

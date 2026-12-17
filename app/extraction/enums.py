@@ -54,6 +54,17 @@ AUXILIARY_ITEM_NET_FIELDS: dict[str, str] = {
     "items.amount_net": "ITEM_AMOUNT_NET",
 }
 
+AUXILIARY_ITEM_DISTRACTOR_FIELDS: dict[str, str] = {
+    "items.code": "ITEM_CODE",
+    "items.units_of_measure": "ITEM_UOM",
+    "items.tax": "ITEM_TAX",
+    "items.tax_rate": "ITEM_TAX_RATE",
+    "line_item_headers.code": "ITEM_HEADER_CODE",
+    "line_item_headers.units_of_measure": "ITEM_HEADER_UOM",
+    "line_item_headers.tax": "ITEM_HEADER_TAX",
+    "line_item_headers.tax_rate": "ITEM_HEADER_TAX_RATE",
+}
+
 AUXILIARY_TABLE_BOUNDARY_FIELDS: dict[str, str] = {
     "line_item_headers.description": "ITEM_HEADER_DESCRIPTION",
     "line_item_headers.quantity": "ITEM_HEADER_QUANTITY",

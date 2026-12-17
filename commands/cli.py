@@ -409,7 +409,16 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
         ),
         output_path=Path(args.OUTPUT_PATH),
         model_step=ModelPreparation(
-            args.model, preprocessor, output.with_name(f"{output.stem}_rejected.csv")
+            args.model,
+            preprocessor,
+            output.with_name(f"{output.stem}_rejected.csv"),
+            reading_order="xy-cut-v2"
+            if (
+                args.use_xy_cut
+                if args.use_xy_cut is not None
+                else not args.LINE_ITEMS_ONLY
+            )
+            else "no-xy-cut",
         ),
         use_xy_cut=args.use_xy_cut
         if args.use_xy_cut is not None

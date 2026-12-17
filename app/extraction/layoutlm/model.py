@@ -5,6 +5,7 @@ from torch import nn
 from transformers import AutoModel, PreTrainedModel
 
 from app.extraction.enums import (
+    AUXILIARY_ITEM_DISTRACTOR_FIELDS,
     AUXILIARY_ITEM_NET_FIELDS,
     AUXILIARY_TABLE_BOUNDARY_FIELDS,
     ITEM_FIELD_TO_ENTITY,
@@ -103,6 +104,7 @@ class LayoutLMFieldExtractor(nn.Module):
                 for path, entity in (
                     ITEM_FIELD_TO_ENTITY
                     | AUXILIARY_ITEM_NET_FIELDS
+                    | AUXILIARY_ITEM_DISTRACTOR_FIELDS
                     | AUXILIARY_TABLE_BOUNDARY_FIELDS
                 ).items()
             },

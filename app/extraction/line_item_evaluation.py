@@ -38,6 +38,26 @@ def _decimal(value: object) -> Decimal | None:
 class LineItemRowEvaluator:
     """Compute one-to-one row scores from public cell values."""
 
+    @staticmethod
+    def _snap_box(box: list[float], words: list[list[float]]) -> list[float]:
+        """Use the union of OCR words mostly contained in a reference box."""
+        selected = []
+        for word in words:
+            area = max(0.0, word[2] - word[0]) * max(0.0, word[3] - word[1])
+            overlap = max(0.0, min(box[2], word[2]) - max(box[0], word[0])) * max(
+                0.0, min(box[3], word[3]) - max(box[1], word[1])
+            )
+            if area > 0 and overlap / area >= 0.5:
+                selected.append(word)
+        if not selected:
+            return box
+        return [
+            min(word[0] for word in selected),
+            min(word[1] for word in selected),
+            max(word[2] for word in selected),
+            max(word[3] for word in selected),
+        ]
+
     def evaluate(self, predicted: list[dict], reference: list[dict]) -> dict:
         """Match rows by maximum correct cell count and report F1."""
         gold = [
@@ -47,6 +67,11 @@ class LineItemRowEvaluator:
                 if key in {"description", "quantity", "unit_price", "total_price"}
             }
             for item in reference
+        ]
+        gold = [
+            row
+            for row in gold
+            if any(value not in (None, "") for value in row.values())
         ]
         scores = []
         complete = []
@@ -105,13 +130,21 @@ class LineItemRowEvaluator:
                 [str(gold[j].get("description", ""))],
             )
             for i, j in assigned
+            if gold[j].get("description") not in (None, "")
         ]
-        precision = correct / len(predicted) if predicted else 0.0
-        recall = correct / len(gold) if gold else 0.0
+        assigned_gold = {j for _, j in assigned}
+        description_scores.extend(
+            0.0
+            for j, row in enumerate(gold)
+            if row.get("description") not in (None, "") and j not in assigned_gold
+        )
+        empty = not predicted and not gold
+        precision = correct / len(predicted) if predicted else float(empty)
+        recall = correct / len(gold) if gold else float(empty)
         return {
             "bipartite_row_f1_2d": 2 * precision * recall / (precision + recall)
             if precision + recall
-            else 0.0,
+            else float(empty),
             "row_precision": precision,
             "row_recall": recall,
             "correct_rows": correct,
@@ -120,11 +153,16 @@ class LineItemRowEvaluator:
             "item_description_mean_anls": (
                 sum(description_scores) / len(description_scores)
                 if description_scores
-                else 0.0
+                else None
             ),
         }
 
-    def spatial_f1(self, cells: list[dict], reference: list[dict]) -> float:
+    def spatial_f1(
+        self,
+        cells: list[dict],
+        reference: list[dict],
+        page_words: dict[int, list[list[float]]] | None = None,
+    ) -> float:
         """Match public cell boxes on the same page with IoU at least 0.5."""
         expected = []
         for item in reference:
@@ -134,8 +172,15 @@ class LineItemRowEvaluator:
                 if not isinstance(field, dict):
                     continue
                 for page, box in zip(field.get("pages", []), field.get("bbox", [])):
+                    scaled = [value * 1000 for value in box]
                     expected.append(
-                        (f"items.{key}", page, [value * 1000 for value in box])
+                        (
+                            f"items.{key}",
+                            page,
+                            self._snap_box(scaled, page_words.get(page, []))
+                            if page_words is not None
+                            else scaled,
+                        )
                     )
         matches = []
         for cell in cells:
@@ -202,7 +247,11 @@ class LineItemRowEvaluator:
         return sum(scores) / len(scores) if scores else 1.0
 
     def error_decomposition(
-        self, cells: list[dict], rows: list[dict], source: dict
+        self,
+        cells: list[dict],
+        rows: list[dict],
+        source: dict,
+        page_words: dict[int, list[list[float]]] | None = None,
     ) -> dict[str, int]:
         """Count missed cells, net swaps, boundary bleed, and split rows."""
 
@@ -229,8 +278,18 @@ class LineItemRowEvaluator:
             for key, field in item.get("fields", {}).items():
                 if not isinstance(field, dict):
                     continue
-                for page, box in zip(field.get("pages", []), field.get("bbox", [])):
-                    record = (item_index, int(page), [value * 1000 for value in box])
+                values = field.get("source_values") or [field.get("value", "")]
+                for index, (page, box) in enumerate(
+                    zip(field.get("pages", []), field.get("bbox", []))
+                ):
+                    scaled = [value * 1000 for value in box]
+                    record = (
+                        item_index,
+                        int(page),
+                        self._snap_box(scaled, page_words.get(int(page), []))
+                        if page_words is not None
+                        else scaled,
+                    )
                     if key in public:
                         gold_cells.append((f"items.{key}", *record))
                         oracle_cells.append(
@@ -238,7 +297,11 @@ class LineItemRowEvaluator:
                                 "page": int(page),
                                 "label": f"items.{key}",
                                 "bbox": record[2],
-                                "text": str(field.get("value", "")),
+                                "text": str(
+                                    values[index]
+                                    if index < len(values)
+                                    else field.get("value", "")
+                                ),
                                 "confidence": 1.0,
                             }
                         )

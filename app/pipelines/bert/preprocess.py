@@ -4,6 +4,7 @@ import pandas as pd
 
 from app.datasets.split import DatasetsSplit
 from app.extraction.bert.artifacts import BertArtifacts
+from app.extraction.bert.item_preprocess import ItemPreprocessor
 from app.extraction.bert.preprocess import InvoicePreprocessor
 from app.extraction.prepared import ModelPreparation
 from app.pipelines.preprocess import PreprocessPartitions
@@ -33,7 +34,15 @@ class BertPreprocess(PreprocessPartitions):
         Returns:
             Prepared span records and a structured rejection report.
         """
-        accepted = ModelPreparation("bert", self.preprocessor).load(frame)
+        accepted = ModelPreparation(
+            "bert",
+            self.preprocessor,
+            reading_order=(
+                "no-xy-cut"
+                if isinstance(self.preprocessor, ItemPreprocessor)
+                else "xy-cut-v2"
+            ),
+        ).load(frame)
         failures = []
         if accepted is None:
             accepted, failures = self.preprocessor.run(frame)

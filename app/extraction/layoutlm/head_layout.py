@@ -64,13 +64,18 @@ class FieldHeadLayout:
             groups = tuple((entity,) for entity in entities)
         elif set(ITEM_FIELD_TO_ENTITY.values()).intersection(entities):
             groups = (
-                ("ITEM_DESCRIPTION",),
+                tuple(
+                    entity
+                    for entity in entities
+                    if entity in {"ITEM_DESCRIPTION", "ITEM_CODE", "ITEM_UOM"}
+                ),
                 tuple(
                     entity
                     for entity in entities
                     if entity.startswith("ITEM_")
                     and not entity.startswith("ITEM_HEADER_")
                     and entity != "ITEM_DESCRIPTION"
+                    and entity not in {"ITEM_CODE", "ITEM_UOM"}
                 ),
                 tuple(
                     entity

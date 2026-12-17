@@ -74,7 +74,11 @@ class LayoutLMPreprocess(PreprocessPartitions):
             Prepared pages with source JSON for document inspection, and the
             preprocessor's rejection DataFrame. Saved OCR labels are unchanged.
         """
-        preparation = ModelPreparation("layoutlm", self.preprocessor)
+        preparation = ModelPreparation(
+            "layoutlm",
+            self.preprocessor,
+            reading_order=getattr(self.preprocessor, "reading_order", "xy-cut-v2"),
+        )
         pages = preparation.load(frame)
         rejected = preparation.rejection_frame([])
         if pages is None:

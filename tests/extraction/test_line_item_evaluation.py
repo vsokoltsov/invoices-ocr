@@ -1,6 +1,23 @@
 """Check one-to-one item matching without annotated row IDs in predictions."""
 
+import pytest
+
 from app.extraction.line_item_evaluation import LineItemRowEvaluator
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, 1.0),
+        ({"amount_net": {"value": "4.00"}}, 1.0),
+        ({"code": {"value": "SKU-1"}}, 1.0),
+        ({"quantity": {"value": "2"}}, 0.0),
+    ],
+)
+def test_empty_public_items_do_not_lower_row_score(fields, expected) -> None:
+    reference = [{"fields": fields}]
+    score = LineItemRowEvaluator().evaluate([], reference)
+    assert score["bipartite_row_f1_2d"] == expected
 
 
 def test_bipartite_rows_ignore_order_and_require_all_cells() -> None:
@@ -63,6 +80,75 @@ def test_spatial_cells_match_page_and_box() -> None:
         }
     ]
     assert LineItemRowEvaluator().spatial_f1(cells, reference) == 2 / 3
+
+
+def test_spatial_cells_use_snapped_word_union() -> None:
+    """Match OCR word geometry when an annotation box has wide padding."""
+    cells = [{"label": "items.quantity", "page": 0, "bbox": [120, 120, 180, 180]}]
+    reference = [
+        {
+            "fields": {
+                "quantity": {"value": "2", "pages": [0], "bbox": [[0.1, 0.1, 0.2, 0.2]]}
+            }
+        }
+    ]
+    evaluator = LineItemRowEvaluator()
+    assert evaluator.spatial_f1(cells, reference) == 0.0
+    assert evaluator.spatial_f1(cells, reference, {0: [[120, 120, 180, 180]]}) == 1.0
+
+
+def test_description_anls_uses_only_gold_description_rows() -> None:
+    """Exclude numeric-only rows from the description mean."""
+    predicted = [{"fields": {"description": "Widget"}}, {"fields": {"quantity": "2"}}]
+    reference = [
+        {"fields": {"description": {"value": "Widget"}}},
+        {"fields": {"quantity": {"value": "2"}}},
+    ]
+    assert (
+        LineItemRowEvaluator().evaluate(predicted, reference)[
+            "item_description_mean_anls"
+        ]
+        == 1.0
+    )
+    assert (
+        LineItemRowEvaluator().evaluate([], [{"fields": {"quantity": {"value": "2"}}}])[
+            "item_description_mean_anls"
+        ]
+        is None
+    )
+
+
+def test_oracle_cells_use_each_source_value() -> None:
+    """Keep distinct source text for each description box."""
+    reference = {
+        "items": [
+            {
+                "fields": {
+                    "description": {
+                        "value": "First\nSecond",
+                        "source_values": ["First", "Second"],
+                        "pages": [0, 0],
+                        "bbox": [[0.1, 0.1, 0.2, 0.2], [0.1, 0.3, 0.2, 0.4]],
+                    }
+                }
+            }
+        ]
+    }
+    from app.extraction.layoutlm import line_items
+
+    original = line_items.LineItemRowClusterer.cluster
+    seen = []
+
+    def capture(self, cells, *args, **kwargs):
+        seen.extend(cell["text"] for cell in cells)
+        return original(self, cells, *args, **kwargs)
+
+    from pytest import MonkeyPatch
+
+    with MonkeyPatch.context() as patch:
+        patch.setattr(line_items.LineItemRowClusterer, "cluster", capture)
+        LineItemRowEvaluator().error_decomposition([], [], reference)
+    assert seen == ["First", "Second"]
 
 
 def test_table_region_iou_and_cell_error_counts() -> None:

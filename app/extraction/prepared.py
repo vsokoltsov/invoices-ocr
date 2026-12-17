@@ -33,6 +33,7 @@ class ModelPreparation(PreprocessStatistics):
     model: str
     preprocessor: BertPreprocessor | LayoutLMPreprocessor
     rejection_path: Path | None = None
+    reading_order: str = "xy-cut-v2"
     record_name = "records"
 
     @property
@@ -43,7 +44,7 @@ class ModelPreparation(PreprocessStatistics):
             return {
                 "version": 1,
                 "model": self.model,
-                "reading_order": "xy-cut-v2",
+                "reading_order": self.reading_order,
                 "fields": schema.field_to_entity,
                 "labels": schema.label2id,
             }
@@ -67,7 +68,7 @@ class ModelPreparation(PreprocessStatistics):
         return {
             "version": version,
             "model": self.model,
-            "reading_order": "xy-cut-v2",
+            "reading_order": self.reading_order,
             "fields": self.preprocessor.field_to_entity,
             "labels": self.preprocessor.label2id,
             "min_coverage": self.preprocessor.min_coverage,

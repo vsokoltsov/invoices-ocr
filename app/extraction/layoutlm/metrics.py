@@ -80,9 +80,9 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
         ):
             if self.line_items_only:
                 return (
-                    0.45 * self.entity_f1
+                    0.40 * self.entity_f1
                     + 0.20 * self.document_metrics.get("spatial_occurrence_f1", 0.0)
-                    + 0.35 * self.document_metrics["bipartite_row_f1_2d"]
+                    + 0.40 * self.document_metrics["bipartite_row_f1_2d"]
                 )
             spatial_f1 = self.document_metrics["occurrences"].get("spatial_f1")
             accuracy = self.document_metrics.get("normalized_document_accuracy")

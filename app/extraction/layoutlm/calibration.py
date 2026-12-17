@@ -70,7 +70,10 @@ class LayoutLMValidationCalibrator:
                 current[head] = 0.0
                 continue
             trials = {}
-            for value in dict.fromkeys((current[head], 0.00, 0.08, 0.16, 0.24, 0.32)):
+            values = (current[head], 0.00, 0.08, 0.16, 0.24, 0.32)
+            if self.model.layout.party_head_indices == ():
+                values += (0.40,)
+            for value in dict.fromkeys(values):
                 bias = current.copy()
                 bias[head] = value
                 predictions = self.model.crf.decode(
@@ -114,15 +117,18 @@ class LayoutLMValidationCalibrator:
         )
         best_conf = self.model.min_selection_confidence
         best_score = float("-inf")
-        for confidence in (0.30, 0.35, 0.40, 0.45, 0.50):
+        confidence_values = (0.30, 0.35, 0.40, 0.45, 0.50)
+        if self.model.layout.party_head_indices == ():
+            confidence_values = (0.25, *confidence_values)
+        for confidence in confidence_values:
             self.model.min_selection_confidence = confidence
             result = evaluator.compute(loader)
             document = result.document_metrics
             assert document is not None
             if result.line_items_only:
                 candidate = (
-                    0.50 * document["spatial_occurrence_f1"]
-                    + 0.50 * document["bipartite_row_f1_2d"]
+                    0.35 * document["spatial_occurrence_f1"]
+                    + 0.65 * document["bipartite_row_f1_2d"]
                 )
                 if candidate > best_score:
                     best_score, best_conf = candidate, confidence
