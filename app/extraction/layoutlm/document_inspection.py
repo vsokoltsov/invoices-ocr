@@ -500,10 +500,10 @@ class DocumentJSONInspector:
         predictions = {
             "epoch": epoch,
             "prediction_contract": {
-                "version": 2,
+                "version": 3,
                 "mode": "line_items",
                 "table_geometry": "predicted header and footer anchors",
-                "row_grouping": "page-local geometric bands",
+                "row_grouping": "page-local geometric bands with single-anchor BIO description preservation",
             },
             "documents": documents,
         }

@@ -24,6 +24,9 @@ def test_replay_checks_baseline_and_ignores_references_in_prediction() -> None:
     }
     result = replay.compare([document], LineItemRowClusterer())
     assert result["bootstrap_95"] == [0.0, 0.0]
+    assert result["selection_status"] == "rejected"
+    assert result["documents"][0]["strict_bio_status"] == "verified_unchanged_cells"
+    assert result["documents"][0]["spatial_status"] == "verified_equal"
     document["rows"] = [{"fields": {"description": "wrong"}}]
     with pytest.raises(ValueError, match="Baseline rows differ"):
         replay.compare([document], LineItemRowClusterer())
@@ -78,3 +81,66 @@ def test_loader_uses_epoch_added_by_exporter(
     else:
         with pytest.raises(ValueError, match="450 accepted validation IDs"):
             command.load(export, manifest)
+
+
+def test_replay_approves_preserved_description() -> None:
+    replay = ValidationReplay()
+    cells: list[dict] = [
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "First wrapped Last",
+            "bbox": [100, 100, 180, 170],
+            "source_words": [
+                {"text": text, "bbox": [100, top, 180, top + 20]}
+                for text, top in [("First", 100), ("wrapped", 125), ("Last", 150)]
+            ],
+        }
+    ]
+    cells.extend(
+        {
+            "page": 0,
+            "label": "items.quantity",
+            "text": str(index),
+            "bbox": [500, top, 520, top + 20],
+        }
+        for index, top in enumerate((100, 190), 1)
+    )
+    candidate = replay.predict(cells, [], LineItemRowClusterer())
+    reference = [
+        {
+            "fields": {
+                key: {
+                    "value": value,
+                    "pages": [0],
+                    "bbox": [
+                        [
+                            n / 1000
+                            for n in next(
+                                cell["bbox"]
+                                for cell in cells
+                                if cell["label"] == f"items.{key}"
+                                and cell["text"] == value
+                            )
+                        ]
+                    ],
+                }
+                for key, value in row["fields"].items()
+            }
+        }
+        for row in candidate
+    ]
+    document = {
+        "document_id": "one",
+        "entities": cells,
+        "auxiliary_spans": [],
+        "rows": replay.predict(
+            cells, [], LineItemRowClusterer(preserve_single_anchor_descriptions=False)
+        ),
+        "reference_json": {"items": reference},
+    }
+    result = replay.compare([document], LineItemRowClusterer())
+    assert all(result["guardrails"].values())
+    assert result["selection_status"] == "approved"
+    assert result["documents"][0]["strict_bio_status"] == "verified_unchanged_cells"
+    assert result["documents"][0]["spatial_status"] == "verified_equal"

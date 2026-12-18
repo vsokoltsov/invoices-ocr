@@ -172,6 +172,8 @@ class LineItemRowClusterer:
     omit_net_amount: bool = False
     use_description_geometry: bool = False
     include_provenance: bool = False
+    preserve_single_anchor_descriptions: bool = True
+    single_anchor_margin: float = 0.6
 
     def _consistent_net_column(
         self, span: dict, region: dict, candidates: list[dict]
@@ -288,7 +290,9 @@ class LineItemRowClusterer:
             )
             bands: list[list[dict]] = []
             for span in numeric:
-                center = (span["bbox"][1] + span["bbox"][3]) / 2
+                center = span.get(
+                    "_anchor_center_y", (span["bbox"][1] + span["bbox"][3]) / 2
+                )
                 matching = None
                 for band in bands:
                     nearest = min(
@@ -318,6 +322,10 @@ class LineItemRowClusterer:
                 else:
                     matching.append(span)
             bands.sort(key=lambda band: min(cell["bbox"][1] for cell in band))
+            prelim_anchor_y = [
+                median((cell["bbox"][1] + cell["bbox"][3]) / 2 for cell in band)
+                for band in bands
+            ]
             descriptions = sorted(
                 (span for span in candidates if span["label"] == "items.description"),
                 key=lambda span: (span["bbox"][1], span["bbox"][0]),
@@ -343,6 +351,28 @@ class LineItemRowClusterer:
                         lines[-1].append(word)
                 if len(lines) == 1:
                     fragments.append(span)
+                    continue
+                overlapping_anchors = sum(
+                    span["bbox"][1] - self.single_anchor_margin * word_height
+                    <= center
+                    <= span["bbox"][3] + self.single_anchor_margin * word_height
+                    for center in prelim_anchor_y
+                )
+                if (
+                    self.preserve_single_anchor_descriptions
+                    and overlapping_anchors <= 1
+                ):
+                    fragments.append(
+                        {
+                            **span,
+                            "_anchor_center_y": (
+                                min(word["bbox"][1] for word in lines[0])
+                                + max(word["bbox"][3] for word in lines[0])
+                            )
+                            / 2,
+                            "_fragment_index": len(fragments),
+                        }
+                    )
                     continue
                 for line in lines:
                     fragments.append(
@@ -379,7 +409,11 @@ class LineItemRowClusterer:
                             fragment
                             for fragment in fragments
                             if abs(
-                                (fragment["bbox"][1] + fragment["bbox"][3]) / 2 - center
+                                fragment.get(
+                                    "_anchor_center_y",
+                                    (fragment["bbox"][1] + fragment["bbox"][3]) / 2,
+                                )
+                                - center
                             )
                             <= 0.9 * word_height
                         ]
@@ -406,7 +440,9 @@ class LineItemRowClusterer:
             ]
             unattached = []
             for span in fragments:
-                center = (span["bbox"][1] + span["bbox"][3]) / 2
+                center = span.get(
+                    "_anchor_center_y", (span["bbox"][1] + span["bbox"][3]) / 2
+                )
                 nearest = min(
                     range(len(anchors)),
                     key=lambda index: abs(center - anchor_y[index]),
@@ -449,7 +485,9 @@ class LineItemRowClusterer:
                     unattached.append(span)
             description_bands: list[list[dict]] = []
             for span in sorted(unattached, key=lambda item: item["bbox"][1]):
-                center = (span["bbox"][1] + span["bbox"][3]) / 2
+                center = span.get(
+                    "_anchor_center_y", (span["bbox"][1] + span["bbox"][3]) / 2
+                )
                 if (
                     description_bands
                     and span["bbox"][1]

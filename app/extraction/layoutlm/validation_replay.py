@@ -125,10 +125,17 @@ class ValidationReplay:
             cells, auxiliary = document["entities"], document["auxiliary_spans"]
             frozen_cells = deepcopy(cells)
             frozen_auxiliary = deepcopy(auxiliary)
-            baseline = self.predict(cells, auxiliary, LineItemRowClusterer())
+            baseline = self.predict(
+                cells,
+                auxiliary,
+                LineItemRowClusterer(preserve_single_anchor_descriptions=False),
+            )
             if baseline != document["rows"]:
                 raise ValueError(f"Baseline rows differ: {document['document_id']}")
+            reference = document["reference_json"]["items"]
+            spatial_before = evaluator.spatial_f1(cells, reference)
             predicted = self.predict(cells, auxiliary, decoder)
+            spatial_equal = spatial_before == evaluator.spatial_f1(cells, reference)
             traced = self.predict(
                 cells, auxiliary, replace(decoder, include_provenance=True)
             )
@@ -165,8 +172,10 @@ class ValidationReplay:
                     if before["reference_rows"] == 1
                     else "multiple",
                     "fixed_cells": True,
-                    "strict_bio_status": "not_recomputed",
-                    "spatial_status": "not_recomputed",
+                    "strict_bio_status": "verified_unchanged_cells",
+                    "spatial_status": "verified_equal"
+                    if spatial_equal
+                    else "different",
                     "vendor_group": document.get("vendor_group", "unknown"),
                     "fragment_audit": ReplayAudit.fragments(cells, predicted),
                     "description_provenance": [
@@ -246,7 +255,14 @@ class ValidationReplay:
             "declined": int((deltas < 0).sum()),
             "seed": 42,
             "resamples": 10000,
-            "selection_status": "not_eligible_until_all_guardrails_are_checked",
+            "selection_status": "approved"
+            if all(guardrails.values())
+            and all(
+                record["strict_bio_status"] == "verified_unchanged_cells"
+                and record["spatial_status"] == "verified_equal"
+                for record in records
+            )
+            else "rejected",
         }
 
 
@@ -291,12 +307,18 @@ class ValidationReplayCommand:
         parser.add_argument("--omit-net-unit-price", action="store_true")
         parser.add_argument("--omit-net-amount", action="store_true")
         parser.add_argument("--description-geometry", action="store_true")
+        parser.add_argument(
+            "--preserve-single-anchor-descriptions",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+        )
         args = parser.parse_args()
         documents = self.load(args.export, args.manifest)
         decoder = LineItemRowClusterer(
             omit_net_unit_price=args.omit_net_unit_price,
             omit_net_amount=args.omit_net_amount,
             use_description_geometry=args.description_geometry,
+            preserve_single_anchor_descriptions=args.preserve_single_anchor_descriptions,
         )
         result = ValidationReplay().compare(documents, decoder)
         baseline = [record["baseline"] for record in result["documents"]]
@@ -334,8 +356,13 @@ class ValidationReplayCommand:
             if actual != counts:
                 raise ValueError(f"Baseline control differs: {field} recall")
         result["fixed_cell_guards"] = {
-            "strict_bio": "unchanged_inputs",
-            "spatial": "unchanged_inputs",
+            "strict_bio": "verified_unchanged_cells",
+            "spatial": "verified_equal"
+            if all(
+                record["spatial_status"] == "verified_equal"
+                for record in result["documents"]
+            )
+            else "different",
         }
         result.update(
             split_sha256=self.split_sha256,

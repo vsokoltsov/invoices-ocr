@@ -1,5 +1,7 @@
 """Check table geometry and row grouping from predicted cells."""
 
+import pytest
+
 from app.extraction.layoutlm.line_items import LineItemRowClusterer, TableRegionDetector
 
 
@@ -260,6 +262,10 @@ def test_item_inspection_exports_rows_and_region_without_row_ids() -> None:
     }
     prediction, document_fields, metrics = DocumentJSONInspector(schema).inspect(
         words, [{"document_id": "doc", "reference_json": reference}], epoch=1
+    )
+    assert prediction["prediction_contract"]["version"] == 3
+    assert prediction["prediction_contract"]["row_grouping"] == (
+        "page-local geometric bands with single-anchor BIO description preservation"
     )
     assert metrics["bipartite_row_f1_2d"] == 1.0
     assert metrics["spatial_occurrence_f1"] == 1.0
@@ -642,3 +648,52 @@ def test_net_omission_keeps_equal_values_when_gross_header_exists() -> None:
         len(LineItemRowClusterer(omit_net_unit_price=True).cluster(cells, [region]))
         == 2
     )
+
+
+@pytest.mark.parametrize(
+    ("last_top", "preserve", "expected"),
+    [
+        (150, True, ["First wrapped Last", None]),
+        (170, True, ["First wrapped", "Last"]),
+        (150, False, ["First wrapped", "Last"]),
+    ],
+)
+def test_single_anchor_description_stays_on_top_row(
+    last_top: int, preserve: bool, expected: list[str | None]
+) -> None:
+    words = [
+        {"text": text, "bbox": [100, top, 180, top + 20]}
+        for text, top in [("First", 100), ("wrapped", 125), ("Last", last_top)]
+    ]
+    cells = [
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "First wrapped Last",
+            "bbox": [100, 100, 180, last_top + 20],
+            "source_words": words,
+        }
+    ]
+    cells.extend(
+        {
+            "page": 0,
+            "label": "items.quantity",
+            "text": str(index),
+            "bbox": [500, top, 520, top + 20],
+        }
+        for index, top in enumerate((100, 190), 1)
+    )
+    region = {"page": 0, "header_y": 0, "footer_y": 240, "columns": {}}
+    rows = LineItemRowClusterer(
+        preserve_single_anchor_descriptions=preserve, include_provenance=True
+    ).cluster(cells, [region])
+    assert [row["fields"].get("description") for row in rows] == expected
+    provenance = [
+        fragment for row in rows for fragment in row["description_provenance"]
+    ]
+    assert len(
+        {
+            (fragment["source_index"], fragment["fragment_index"])
+            for fragment in provenance
+        }
+    ) == len(provenance)
