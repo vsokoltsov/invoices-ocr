@@ -18,6 +18,35 @@ from rapidfuzz.distance import Levenshtein
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+DOD_TARGETS: dict[tuple[str, str], dict[str, tuple[float, str]]] = {
+    ("bert", "invoice_body"): {
+        "test_entity_f1": (0.74, ">="),
+        "test_macro_entity_f1": (0.68, ">="),
+    },
+    ("bert", "line_items"): {
+        "test_entity_f1": (0.75, ">="),
+        "item_amount_gross_f1": (0.78, ">="),
+        "item_quantity_f1": (0.78, ">="),
+        "item_unit_price_gross_f1": (0.75, ">="),
+        "item_description_f1": (0.70, ">="),
+        "bipartite_row_f1": (0.60, ">="),
+    },
+    ("layoutlm", "invoice_body"): {
+        "test_entity_f1": (0.85, ">="),
+        "test_macro_entity_f1": (0.82, ">="),
+        "spatial_occurrence_f1": (0.80, ">="),
+        "normalized_document_accuracy": (0.20, ">="),
+    },
+    ("layoutlm", "line_items"): {
+        "test_entity_f1": (0.83, ">="),
+        "numeric_columns_entity_f1": (0.85, ">="),
+        "item_description_f1": (0.78, ">="),
+        "spatial_occurrence_f1": (0.83, ">="),
+        "item_description_mean_anls": (0.88, ">="),
+        "bipartite_row_f1_2d": (0.73, ">="),
+    },
+}
+
 
 @dataclass(frozen=True)
 class FieldDiagnosticSummary:
@@ -408,6 +437,184 @@ class RunAnalyzer:
                 return candidate
         return None
 
+    def _infer_track(
+        self, config: dict[str, Any] | None, line_items: bool
+    ) -> tuple[str, str]:
+        """Classify the active benchmark track into (family, task)."""
+        raw_model = str((config or {}).get("model_name") or self.run_name).lower()
+        if "bert" in raw_model and "layoutlm" not in raw_model:
+            family = "bert"
+        elif "mt5" in raw_model or "t5" in raw_model:
+            family = "mt5"
+        else:
+            family = "layoutlm"
+        task = "line_items" if line_items else "invoice_body"
+        return family, task
+
+    def _summarize_entity_errors(self) -> dict[str, dict[str, int]]:
+        """Aggregate entity_errors.csv counts by entity label and error_type."""
+        path = self._locate_diagnostic_file("entity_errors.csv")
+        if path is None:
+            return {}
+        rows = self._read_csv_rows(path)
+        if not rows:
+            return {}
+        latest_epoch = max(int(row.get("epoch", "0") or 0) for row in rows)
+        summary: dict[str, dict[str, int]] = {}
+        for row in rows:
+            if int(row.get("epoch", "0") or 0) != latest_epoch:
+                continue
+            label = row.get("label") or row.get("field") or "UNKNOWN"
+            err_type = row.get("error_type") or "unknown"
+            bucket = summary.setdefault(label, {})
+            bucket[err_type] = bucket.get(err_type, 0) + 1
+        return summary
+
+    def build_planning_handoff(
+        self,
+        *,
+        report_path: Path | None = None,
+        run_label: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a structured machine-readable summary for the improvement-plan skill."""
+        config = self._read_json(self.run_dir / "config.json") or {}
+        test_metrics = self._read_json(self.run_dir / "test_metrics.json") or {}
+        doc_metrics = self._document_metrics()
+        history = self.summarize_history()
+        line_items = self._is_line_items(doc_metrics)
+        family, task = self._infer_track(config, line_items)
+
+        entity_report = test_metrics.get("entity_report", {})
+        numeric_entities = (
+            "ITEM_QUANTITY",
+            "ITEM_UNIT_PRICE_GROSS",
+            "ITEM_AMOUNT_GROSS",
+        )
+        numeric_scores = [
+            float(entity_report[name]["f1-score"])
+            for name in numeric_entities
+            if name in entity_report
+        ]
+        observed: dict[str, float] = {}
+        if "entity_f1" in test_metrics:
+            observed["test_entity_f1"] = float(test_metrics["entity_f1"])
+        if "macro avg" in entity_report:
+            observed["test_macro_entity_f1"] = float(
+                entity_report["macro avg"]["f1-score"]
+            )
+        if numeric_scores and len(numeric_scores) == len(numeric_entities):
+            observed["numeric_columns_entity_f1"] = sum(numeric_scores) / len(
+                numeric_scores
+            )
+        for ent_key, metric_key in (
+            ("ITEM_DESCRIPTION", "item_description_f1"),
+            ("ITEM_QUANTITY", "item_quantity_f1"),
+            ("ITEM_UNIT_PRICE_GROSS", "item_unit_price_gross_f1"),
+            ("ITEM_AMOUNT_GROSS", "item_amount_gross_f1"),
+        ):
+            if ent_key in entity_report:
+                observed[metric_key] = float(entity_report[ent_key]["f1-score"])
+        if line_items:
+            for key in (
+                "bipartite_row_f1_2d",
+                "spatial_occurrence_f1",
+                "item_description_mean_anls",
+                "table_region_iou",
+            ):
+                if doc_metrics.get(key) is not None:
+                    observed[key] = float(doc_metrics[key])
+            if "bipartite_row_f1_2d" in observed and family == "bert":
+                observed["bipartite_row_f1"] = observed["bipartite_row_f1_2d"]
+        elif doc_metrics:
+            occ = doc_metrics.get("occurrences", {})
+            if occ.get("spatial_f1") is not None:
+                observed["spatial_occurrence_f1"] = float(occ["spatial_f1"])
+            if doc_metrics.get("normalized_document_accuracy") is not None:
+                observed["normalized_document_accuracy"] = float(
+                    doc_metrics["normalized_document_accuracy"]
+                )
+
+        targets = DOD_TARGETS.get((family, task), {})
+        dod_gates: list[dict[str, Any]] = []
+        for metric_name, (threshold, comparator) in targets.items():
+            actual = observed.get(metric_name)
+            if actual is None:
+                continue
+            passed = actual >= threshold if comparator == ">=" else actual <= threshold
+            deficit = (
+                max(0.0, threshold - actual)
+                if comparator == ">="
+                else max(0.0, actual - threshold)
+            )
+            dod_gates.append(
+                {
+                    "metric": metric_name,
+                    "actual": round(actual, 6),
+                    "target": threshold,
+                    "comparator": comparator,
+                    "passed": passed,
+                    "deficit": round(deficit, 6),
+                }
+            )
+        dod_gates.sort(key=lambda item: float(item["deficit"]), reverse=True)
+
+        baseline_delta: float | None = None
+        plateau_triggered = False
+        if self.baseline_dir is not None and "test_entity_f1" in observed:
+            base_test = self._read_json(self.baseline_dir / "test_metrics.json") or {}
+            if "entity_f1" in base_test:
+                baseline_delta = round(
+                    observed["test_entity_f1"] - float(base_test["entity_f1"]), 6
+                )
+                plateau_triggered = baseline_delta < 0.010
+
+        splits = {k: len(v) for k, v in sorted(self.split_counts(self.run_dir).items())}
+        field_summaries = (
+            []
+            if line_items
+            else [
+                {
+                    "field": item.field,
+                    "expected": item.expected,
+                    "whitespace_correct": item.whitespace_correct,
+                    "format_or_ocr_equivalent": item.numeric_or_format_equivalent
+                    + item.high_anls_ocr_noise,
+                    "selection_error": item.selection_error,
+                    "missing_prediction": item.missing_prediction,
+                    "model_or_boundary_error": item.model_or_boundary_error,
+                    "anls_mean": round(item.anls_mean, 4),
+                }
+                for item in self.decompose_fields()
+            ]
+        )
+
+        return {
+            "schema_version": 1,
+            "run_name": run_label or self.run_name,
+            "run_dir": str(self.run_dir),
+            "baseline_name": self.baseline_name,
+            "report_path": str(report_path) if report_path is not None else None,
+            "track": {"family": family, "task": task},
+            "splits": splits,
+            "history": history,
+            "observed_metrics": {k: round(v, 6) for k, v in observed.items()},
+            "baseline_test_entity_f1_delta": baseline_delta,
+            "plateau_triggered_vs_baseline": plateau_triggered,
+            "dod_gates": dod_gates,
+            "open_dod_deficits": [gate for gate in dod_gates if not gate["passed"]],
+            "entity_error_counts": self._summarize_entity_errors(),
+            "line_item_error_decomposition": (
+                doc_metrics.get("error_decomposition", {}) if line_items else {}
+            ),
+            "body_field_decomposition": field_summaries,
+            "planning_constraints": {
+                "exclude_agents_dir": True,
+                "require_validation_replay_before_retraining": True,
+                "zero_reference_leakage_in_inference": True,
+                "max_tuning_iterations_after_plateau": 1,
+            },
+        }
+
     def decompose_fields(self) -> list[FieldDiagnosticSummary]:
         """Classify document field outcomes into OCR/format, selection, and model buckets."""
         path = self._locate_diagnostic_file("document_fields.csv")
@@ -707,7 +914,50 @@ class RunAnalyzer:
                     ]
                 )
 
+        handoff = self.build_planning_handoff()
+        lines.extend(self._format_planning_handoff(handoff, h2, plot_links))
+
         return "\n".join(lines).rstrip() + "\n"
+
+    @staticmethod
+    def _format_planning_handoff(
+        handoff: dict[str, Any], heading: str, plot_links: dict[str, str]
+    ) -> list[str]:
+        """Render a structured DoD gap and planning handoff section for improvement-plan."""
+        track = handoff["track"]
+        lines = [
+            f"{heading} Planning Handoff (`improvement-plan` Input)",
+            "",
+            f"- **Track**: `{track['family']}` / `{track['task']}`",
+            f"- **Plateau vs baseline (`< +0.010` test entity F1)**: `{handoff['plateau_triggered_vs_baseline']}`"
+            + (
+                f" (`delta = {handoff['baseline_test_entity_f1_delta']:+.4f}`)"
+                if handoff["baseline_test_entity_f1_delta"] is not None
+                else ""
+            ),
+        ]
+        if "analysis_handoff" in plot_links:
+            lines.append(
+                f"- **Structured handoff artifact**: [{Path(plot_links['analysis_handoff']).name}]({plot_links['analysis_handoff']})"
+            )
+        gates = handoff.get("dod_gates", [])
+        if gates:
+            lines.extend(
+                [
+                    "",
+                    "| DoD Gate | Actual | Target | Deficit | Status |",
+                    "| --- | ---: | ---: | ---: | :---: |",
+                ]
+            )
+            for gate in gates:
+                status = "PASS" if gate["passed"] else "OPEN"
+                lines.append(
+                    f"| `{gate['metric']}` | {gate['actual']:.2%} | "
+                    f"{gate['comparator']} {gate['target']:.2%} | "
+                    f"{gate['deficit']:.2%} | **{status}** |"
+                )
+        lines.append("")
+        return lines
 
     @staticmethod
     def _format_line_items(
@@ -777,6 +1027,11 @@ class RunAnalyzer:
             / f"run_{run_index}_{self._slug(label)}"
         )
         plots = self.generate_plots(plot_subdir)
+        handoff_path = plot_subdir / "analysis_handoff.json"
+        plot_subdir.mkdir(parents=True, exist_ok=True)
+        handoff = self.build_planning_handoff(report_path=report_path, run_label=label)
+        handoff_path.write_text(json.dumps(handoff, indent=2) + "\n", encoding="utf-8")
+        plots["analysis_handoff"] = handoff_path
         relative_links = {
             key: path.relative_to(reports_dir).as_posix() for key, path in plots.items()
         }
@@ -829,6 +1084,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional label for this run section when multiple runs share one date.",
     )
+    parser.add_argument(
+        "--handoff-json",
+        type=Path,
+        default=None,
+        help="Optional standalone output path for the structured planning handoff JSON.",
+    )
     return parser.parse_args()
 
 
@@ -836,6 +1097,13 @@ def main() -> None:
     """Entry point for CLI execution."""
     args = parse_args()
     analyzer = RunAnalyzer(args.run_dir, args.baseline_dir)
+    if args.handoff_json is not None:
+        args.handoff_json.parent.mkdir(parents=True, exist_ok=True)
+        payload = analyzer.build_planning_handoff(run_label=args.run_label)
+        args.handoff_json.write_text(
+            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+        )
+        print(f"Handoff JSON written: {args.handoff_json}")
     if args.reports_dir is not None:
         report_path, plots = analyzer.write_report(
             args.reports_dir,
@@ -846,7 +1114,7 @@ def main() -> None:
         print(f"Report written: {report_path}")
         for name, path in sorted(plots.items()):
             print(f"Plot ({name}): {path}")
-    else:
+    elif args.handoff_json is None:
         print(analyzer.format_report())
 
 

@@ -42,12 +42,13 @@ rtk uv run python .agents/skills/results-analysis/scripts/summarize_run.py \
   --run-label <short_run_label>
 ```
 
-The script generates PNG charts under
+The script generates PNG charts and a structured planning handoff artifact under
 `docs/reports/assets/<model_name>_<run_date>/run_<N>_<slug>/` whenever source
 data is present:
 - `learning_curves.png` — train/validation loss and validation F1/occurrence/accuracy curves with best-epoch markers.
 - `entity_f1.png` — per-entity strict BIO F1 horizontal bar chart with support counts.
-- `field_error_decomposition.png` — stacked bar chart of document-field outcomes across the three error layers.
+- `field_error_decomposition.png` (Invoice Body) or `line_item_errors.png` (Line Items) — error breakdown across extraction, selection/grouping, and OCR layers.
+- `analysis_handoff.json` — compact machine-readable Definition of Done gap table, plateau check against `--baseline-dir`, entity error counts, and benchmark constraints consumed directly by [improvement-plan](../improvement-plan/SKILL.md) (can also be exported standalone via `--handoff-json <path>`).
 
 ## 2. Verify Experimental Comparability First
 
@@ -128,5 +129,13 @@ Rules for report structure and multi-run days:
   5. **Root Causes & Next Actions**: prioritized, evidence-backed next steps
      distinguishing validation-tuned post-processing fixes from training or
      data-pipeline changes.
+  6. **Planning Handoff (`improvement-plan` Input)**: link `analysis_handoff.json`,
+     list every Definition of Done gate (`Actual`, `Target`, `Deficit`,
+     `PASS`/`OPEN`) sorted by deficit, record whether `plateau_triggered` holds
+     (`test_entity_f1` gain `< +0.010` vs. the prior architectural run), and
+     list structured candidate actions tagged by execution tier
+     (`validation_replay`, `control_baseline`, `training_or_pipeline`, or
+     `track_freeze`) so [improvement-plan](../improvement-plan/SKILL.md) can
+     generate an implementation plan without re-scanning raw diagnostic CSVs.
 - Keep validation-replay diagnostics clearly labeled as offline replays; reserve
   the `test` split for one evaluation of the chosen configuration.
