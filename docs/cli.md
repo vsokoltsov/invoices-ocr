@@ -445,12 +445,15 @@ Run `./infra/scripts/layoutlm/evaluate_body.sh` to calibrate, evaluate, and publ
 `CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or
 `DEVICE` to change its inputs and output.
 
-Run `./infra/scripts/layoutlm/evaluate_items.sh` to replay a saved `v1` or `v2`
-checkpoint offline. Set `RUN_DIR`, `CHECKPOINT_PATH`, and `DATASET_PATH` for the
-checkpoint version. The script uses the official split, matching window geometry,
+Run `./infra/scripts/layoutlm/evaluate_items.sh` to replay frozen `v3`
+checkpoint `layoutlm_items_v3_20261217_193902` with
+`./data/interim/docile-layoutlm-items-v3.parquet`. Set `RUN_NAME`, `RUN_DIR`,
+`CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or `DEVICE` to
+change the defaults. Output is logged to `${OUTPUT_DIR}/../evaluate.log`. The script uses the official split, matching window geometry,
 validation calibration, and full diagnostics. Set `PUBLISH_CLEARML=1` to publish
-the replay. It writes `prediction_contract.json` with contract version 2 and
-`document_fields.csv` with document-level field results.
+the replay. It writes `prediction_contract.json` with contract version 3 and
+`document_fields.csv` with document-level field results. Contract version 3
+identifies single-anchor BIO description preservation in the row grouping policy.
 
 Run `./infra/scripts/layoutlm/train_items.sh` to prepare
 `docile-layoutlm-items-v3.parquet` and train a grouped item model. It uses
@@ -942,7 +945,7 @@ Run `python -m app.extraction.layoutlm.validation_replay --export PATH --manifes
 
 The independent `--omit-net-unit-price` and `--omit-net-amount` flags default to false. These experiments have no validation approval. The report includes settings, input hashes, document changes and the paired 95% bootstrap interval (10,000 resamples, seed 42). Remaining guardrails must pass before a configuration can be selected. Do not use the test export or lower a cutoff to reconstruct filtered cells.
 
-`--description-geometry` is disabled by default. It requires description-column overlap when a header exists and limits the gap to the nearest numeric band to 1.5 word heights. The report includes occurrence-based gross value recall, raw references, normalized values, row-count strata and preliminary gain, complete-row and description guards. Selection remains blocked until all checks are complete.
+`--description-geometry` is disabled by default. It requires description-column overlap when a header exists and limits the gap to the nearest numeric band to 1.5 word heights. The report includes occurrence-based gross value recall, raw references, normalized values, row-count strata and preliminary gain, complete-row and description guards. The report sets `selection_status` to `approved` only when all five guardrails and both invariance checks pass; otherwise it is `rejected`.
 
 Each replay document now includes `price_audit`: candidate box, gross confidence, overlapping net or tax score, header group, column evidence, numeric score and rejection reason. This audit describes candidates, not final row selection.
 
@@ -950,8 +953,10 @@ Replay reports include description text-match traces and optional `full_head_evi
 
 Replay also records exact source indices and fragment indices for descriptions and rejects reused fragments. OCR evidence includes character edit ranges, whitespace comparison, decimal comparison and source-word availability. Cohort audits accept optional field-definition mappings and per-document `support` counts; eligibility requires equal definitions, equal common-cohort support and no split conflicts. Eligibility does not establish a measured model gap.
 
-The frozen-control command checks aggregate correct/predicted/reference row counts and mean row F1 before writing output. Fixed-cell guards reject decoder mutation. Strict BIO and spatial invariance are reported from unchanged cell inputs, not newly computed scores. Row failure audits use a separately labeled maximum-field-match assignment and report extra, missing and wrong fields, unpaired rows and possible split references. Vendor groups use supplied metadata; absent groups stay `unknown`.
+The frozen-control command checks aggregate correct/predicted/reference row counts and mean row F1 before writing output. Fixed-cell guards reject decoder mutation. Strict BIO invariance is verified through exact cell equality (`verified_unchanged_cells`). Spatial F1 is computed before and after prediction and must be equal (`verified_equal`). Row failure audits use a separately labeled maximum-field-match assignment and report extra, missing and wrong fields, unpaired rows and possible split references. Vendor groups use supplied metadata; absent groups stay `unknown`.
 
-The frozen-control command also checks description ANLS/support and both gross-field recall counts. Grouped summaries report document counts, mean changes and improvements/declines by row-count stratum and supplied vendor group. Strict BIO and spatial scores are explicitly not recomputed; fixed-input guards alone do not prove metric equality.
+The frozen-control command also checks description ANLS/support and both gross-field recall counts. Grouped summaries report document counts, mean changes and improvements/declines by row-count stratum and supplied vendor group. The frozen control disables single-anchor description preservation to retain the saved epoch-10 rows.
 
 The prediction JSONL is an append-only epoch history. `EpochReports.jsonl` adds the epoch to each record. Replay selects epoch 10 before checking the 450-document cohort; records without epoch metadata are rejected.
+
+Use `--preserve-single-anchor-descriptions` to preserve multi-line BIO descriptions with at most one numeric anchor. The audit CLI defaults to false; `--no-preserve-single-anchor-descriptions` disables it explicitly. Normal inference enables this rule by default and uses the first text line to attach the description to its row.
