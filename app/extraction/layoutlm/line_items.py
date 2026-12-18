@@ -168,6 +168,42 @@ class LineItemRowClusterer:
     """Attach predicted numeric and description cells to horizontal row bands."""
 
     min_numeric_score: float = 0.25
+    omit_net_unit_price: bool = False
+    omit_net_amount: bool = False
+    use_description_geometry: bool = False
+    include_provenance: bool = False
+
+    def _consistent_net_column(
+        self, span: dict, region: dict, candidates: list[dict]
+    ) -> bool:
+        """Permit omission only with a net header and two distinct aligned rows."""
+        label = span["label"]
+        enabled = {
+            "items.unit_price": self.omit_net_unit_price,
+            "items.total_price": self.omit_net_amount,
+        }
+        if not enabled.get(label, False):
+            return False
+        name = "unit_price" if label == "items.unit_price" else "amount"
+        columns = region["columns"]
+        interval = columns.get(f"{name}_net")
+        if interval is None or f"{name}_gross" in columns:
+            return False
+        center = (span["bbox"][0] + span["bbox"][2]) / 2
+        if not interval[0] <= center <= interval[1]:
+            return False
+        aligned = [
+            cell
+            for cell in candidates
+            if cell["label"] == label
+            and interval[0] <= (cell["bbox"][0] + cell["bbox"][2]) / 2 <= interval[1]
+        ]
+        return any(
+            _overlap(first["bbox"], second["bbox"]) == 0
+            for first in aligned
+            for second in aligned
+            if first is not second
+        )
 
     @staticmethod
     def _distractor_marginal(span: dict, auxiliary: list[dict]) -> float:
@@ -226,9 +262,9 @@ class LineItemRowClusterer:
         auxiliary = auxiliary or []
         for region in regions:
             page = region["page"]
-            candidates = [
-                dict(span)
-                for span in cells
+            candidates: list[dict] = [
+                {**span, "_source_index": source_index}
+                for source_index, span in enumerate(cells)
                 if span["page"] == page
                 and span["label"] in PUBLIC_CELLS
                 and region["header_y"] <= span["bbox"][1]
@@ -320,6 +356,7 @@ class LineItemRowClusterer:
                                 max(word["bbox"][3] for word in line),
                             ],
                             "source_words": line,
+                            "_fragment_index": len(fragments),
                         }
                     )
             merged: list[list[dict]] = []
@@ -388,7 +425,25 @@ class LineItemRowClusterer:
                     if nearest + 1 < len(anchors)
                     else float("inf")
                 )
-                if lower <= center < upper:
+                column = region["columns"].get("description")
+                in_column = column is None or min(span["bbox"][2], column[1]) > max(
+                    span["bbox"][0], column[0]
+                )
+                anchor_box = [
+                    min(cell["bbox"][0] for cell in anchors[nearest]),
+                    min(cell["bbox"][1] for cell in anchors[nearest]),
+                    max(cell["bbox"][2] for cell in anchors[nearest]),
+                    max(cell["bbox"][3] for cell in anchors[nearest]),
+                ]
+                gap = max(
+                    0.0,
+                    span["bbox"][1] - anchor_box[3],
+                    anchor_box[1] - span["bbox"][3],
+                )
+                geometry_ok = not self.use_description_geometry or (
+                    in_column and gap <= 1.5 * word_height
+                )
+                if lower <= center < upper and geometry_ok:
                     bands[nearest].append(span)
                 else:
                     unattached.append(span)
@@ -493,7 +548,10 @@ class LineItemRowClusterer:
                                 selected = [
                                     span
                                     for span in selected
-                                    if self._numeric_score(span, region, auxiliary)
+                                    if not self._consistent_net_column(
+                                        span, region, candidates
+                                    )
+                                    and self._numeric_score(span, region, auxiliary)
                                     >= self.min_numeric_score
                                     and self._distractor_marginal(span, auxiliary)
                                     < span.get("confidence", 1.0)
@@ -517,6 +575,23 @@ class LineItemRowClusterer:
                             max(cell["bbox"][3] for cell in band),
                         ],
                         "fields": fields,
+                        **(
+                            {
+                                "description_provenance": [
+                                    {
+                                        "source_index": cell["_source_index"],
+                                        "fragment_index": cell.get("_fragment_index"),
+                                        "bbox": cell["bbox"],
+                                        "text": cell["text"],
+                                        "source_words": cell.get("source_words", []),
+                                    }
+                                    for cell in band
+                                    if cell["label"] == "items.description"
+                                ]
+                            }
+                            if self.include_provenance
+                            else {}
+                        ),
                     }
                 )
         return rows

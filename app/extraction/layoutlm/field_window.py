@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 
 from app.extraction.enums import (
+    AUXILIARY_ITEM_DISTRACTOR_FIELDS,
     AUXILIARY_ITEM_NET_FIELDS,
     AUXILIARY_TABLE_BOUNDARY_FIELDS,
     ITEM_FIELD_TO_ENTITY,
@@ -71,7 +72,11 @@ class FieldWindow:
         auxiliary: dict[int, dict[str, torch.Tensor]] = {}
         if layout is not None and layout.mode == ClassifierMode.GROUPED:
             auxiliary_fields = (
-                {**AUXILIARY_ITEM_NET_FIELDS, **AUXILIARY_TABLE_BOUNDARY_FIELDS}
+                {
+                    **AUXILIARY_ITEM_NET_FIELDS,
+                    **AUXILIARY_ITEM_DISTRACTOR_FIELDS,
+                    **AUXILIARY_TABLE_BOUNDARY_FIELDS,
+                }
                 if any(
                     path in layout.schema.field_to_entity
                     for path in ITEM_FIELD_TO_ENTITY

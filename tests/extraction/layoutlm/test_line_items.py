@@ -550,3 +550,95 @@ def test_low_confidence_footer_does_not_cut_off_cells() -> None:
     assert (
         LineItemRowClusterer().cluster(cells, regions)[0]["fields"]["quantity"] == "2"
     )
+
+
+def test_net_column_omission_is_opt_in_and_keeps_gross_header() -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": [700, top, 740, top + 20],
+            "confidence": 0.99,
+        }
+        for top in (100, 150)
+    ]
+    region = {
+        "page": 0,
+        "header_y": 0,
+        "footer_y": 300,
+        "columns": {"amount_net": [690, 750]},
+    }
+    assert len(LineItemRowClusterer().cluster(cells, [region])) == 2
+    rule = LineItemRowClusterer(omit_net_amount=True)
+    assert rule.cluster(cells, [region]) == []
+    assert len(rule.cluster(cells[:1], [region])) == 1
+    region["columns"]["amount_gross"] = [800, 850]
+    assert len(rule.cluster(cells, [region])) == 2
+
+
+def test_description_geometry_keeps_distant_fragment_as_separate_row() -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.quantity",
+            "text": "2",
+            "bbox": [100, 100, 120, 110],
+        },
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "Right side",
+            "bbox": [200, 140, 300, 150],
+        },
+    ]
+    region = {"page": 0, "header_y": 0, "footer_y": 200, "columns": {}}
+    assert len(LineItemRowClusterer().cluster(cells, [region])) == 1
+    rows = LineItemRowClusterer(use_description_geometry=True).cluster(cells, [region])
+    assert len(rows) == 2
+    assert sum(row["fields"].get("description") == "Right side" for row in rows) == 1
+
+
+def test_description_provenance_keeps_source_index_without_changing_fields() -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "Widget",
+            "bbox": [100, 100, 200, 120],
+        }
+    ]
+    region = {"page": 0, "header_y": 0, "footer_y": 200, "columns": {}}
+    baseline = LineItemRowClusterer().cluster(cells, [region])
+    traced = LineItemRowClusterer(include_provenance=True).cluster(cells, [region])
+    assert traced[0]["fields"] == baseline[0]["fields"]
+    assert traced[0]["description_provenance"][0]["source_index"] == 0
+    assert "description_provenance" not in baseline[0]
+
+
+def test_net_omission_keeps_equal_values_when_gross_header_exists() -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.unit_price",
+            "text": "10",
+            "bbox": [700, top, 740, top + 20],
+            "confidence": 0.99,
+        }
+        for top in (100, 150)
+    ]
+    region = {
+        "page": 0,
+        "header_y": 0,
+        "footer_y": 200,
+        "columns": {"unit_price_net": [690, 750], "unit_price_gross": [400, 450]},
+    }
+    assert (
+        len(LineItemRowClusterer(omit_net_unit_price=True).cluster(cells, [region]))
+        == 2
+    )
+    region["columns"] = {}
+    assert (
+        len(LineItemRowClusterer(omit_net_unit_price=True).cluster(cells, [region]))
+        == 2
+    )
