@@ -934,3 +934,24 @@ exports include an `annotation_corrections` column containing JSON audit entries
 with selectors, replacement types, and review reasons. Existing prepared files
 are not patched automatically. Train using the newly prepared path; preserve
 uncorrected data for official benchmark evaluation.
+
+
+## Offline validation row replay
+
+Run `python -m app.extraction.layoutlm.validation_replay --export PATH --manifest PATH --output NEW_PATH` to check the frozen epoch 10 validation export. The command requires the recorded split SHA-256 and exactly 450 accepted validation documents. It rejects changed baseline rows. Output must be a new file.
+
+The independent `--omit-net-unit-price` and `--omit-net-amount` flags default to false. These experiments have no validation approval. The report includes settings, input hashes, document changes and the paired 95% bootstrap interval (10,000 resamples, seed 42). Remaining guardrails must pass before a configuration can be selected. Do not use the test export or lower a cutoff to reconstruct filtered cells.
+
+`--description-geometry` is disabled by default. It requires description-column overlap when a header exists and limits the gap to the nearest numeric band to 1.5 word heights. The report includes occurrence-based gross value recall, raw references, normalized values, row-count strata and preliminary gain, complete-row and description guards. Selection remains blocked until all checks are complete.
+
+Each replay document now includes `price_audit`: candidate box, gross confidence, overlapping net or tax score, header group, column evidence, numeric score and rejection reason. This audit describes candidates, not final row selection.
+
+Replay reports include description text-match traces and optional `full_head_evidence` classifications. Each evidence record uses `target_label`, a `probabilities` mapping, optional `split_span`, `threshold`, `ocr_text` and `reference_text`. Missing probabilities remain unknown. Text matches do not prove fragment provenance. `ReplayAudit.cohort` compares accepted document IDs and split membership through the Python API; field definitions and support still need verification before any BERT gap claim.
+
+Replay also records exact source indices and fragment indices for descriptions and rejects reused fragments. OCR evidence includes character edit ranges, whitespace comparison, decimal comparison and source-word availability. Cohort audits accept optional field-definition mappings and per-document `support` counts; eligibility requires equal definitions, equal common-cohort support and no split conflicts. Eligibility does not establish a measured model gap.
+
+The frozen-control command checks aggregate correct/predicted/reference row counts and mean row F1 before writing output. Fixed-cell guards reject decoder mutation. Strict BIO and spatial invariance are reported from unchanged cell inputs, not newly computed scores. Row failure audits use a separately labeled maximum-field-match assignment and report extra, missing and wrong fields, unpaired rows and possible split references. Vendor groups use supplied metadata; absent groups stay `unknown`.
+
+The frozen-control command also checks description ANLS/support and both gross-field recall counts. Grouped summaries report document counts, mean changes and improvements/declines by row-count stratum and supplied vendor group. Strict BIO and spatial scores are explicitly not recomputed; fixed-input guards alone do not prove metric equality.
+
+The prediction JSONL is an append-only epoch history. `EpochReports.jsonl` adds the epoch to each record. Replay selects epoch 10 before checking the 450-document cohort; records without epoch metadata are rejected.

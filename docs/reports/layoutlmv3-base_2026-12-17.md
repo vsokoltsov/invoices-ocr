@@ -165,3 +165,199 @@
    - Execute `infra/scripts/bert/train_items.sh` on the identical `4,890`-document split (`--line-items-only --no-xy-cut --use-official-split --random-seed 42`) to close the mandatory cross-model DoD gate `test_entity_f1 - bert_items_test_entity_f1 >= 0.05`.
 3. **Optional Single Controlled `v3` Retraining vs. Track Freeze (`max_tuning_iterations_after_plateau <= 1`)**:
    - Because `v1 -> v2` changed `test_entity_f1` by `< +0.010` (`80.99% -> 79.14%`), **do not** add further complex head classes. If one clean `v3` retraining pass is run after verifying Phase 1 offline on `v1` `best.pt`, revert **Head 0** to pure `("ITEM_DESCRIPTION",)` (removing noisy `ITEM_CODE` and `ITEM_UOM`), restore `learning_rate = 1.5e-05` (`early_stopping_patience = 5`), and add `o_bias` calibration support for Head-1 net-vs-gross precision; otherwise freeze `v1` `best.pt` + fixed 2D clusterer as the `LayoutLMv3 — Line Items` benchmark and advance to `mT5 — Line Items`.
+
+---
+
+## Run 2: `layoutlm_items_v3_20261217_193902`
+
+**Keep epoch 10 as the line-item baseline.** On the same 433 test documents, strict cell F1 rose by 2.60 percentage points (pp) to **81.74%**. Complete-row F1 rose by 6.07 pp to **51.04%**. The largest remaining gap is 21.96 pp to the row target. Correct descriptions now reach more rows, but gross amounts lose recall. Test the row decoder on saved validation predictions before any new training. See the [improvement plan](../plans/layoutlm-items-v3.md).
+
+### 1. Run metadata and comparability
+
+| Check | Evidence |
+| --- | --- |
+| Source | `data/interim/layoutlm_items_v3_20261217_193902`, [ClearML task](https://app.clear.ml/projects/1f8f45dbc586486a9554211cf68f2df0/tasks/4867183b64c0426fb3e88549e7591c3d/output/log). Run 1 above is the direct baseline, `layoutlm_items_v2_20261217_140140`. |
+| Cohort | Both manifests are byte-identical. All 4,890 IDs have accepted status. Training has 4,007 documents, validation has 450 and test has 433. The saved validation and test references match across runs. All 282,426 test word and head records match on document, page, window, word index, head, text, box and public gold label. |
+| Coverage | Preprocessing accepted 4,890 of 5,680 raw documents. It excluded 723 of 5,180 training documents and 67 of 500 official validation documents. Of the 790 exclusions, 769 involved an annotation with no assigned word. Rejection reasons can overlap. Scores cover the accepted set. |
+| Split | Both runs use the official split and seed 42. A check against `data/raw/docile-clearml/raw.parquet` with the project converter and `DatasetsSplit._vendor_key` found **zero** common vendor keys between training and internal validation. The official test subset shares **109** keys with training. The fallback uses a document ID when the seller name is missing. Do not describe the test set as vendor-disjoint. |
+| Selection | The maximum validation `document_hybrid` score matches the metadata in each `output/best.pt` (v2 epoch 5, 0.611927 and v3 epoch 10, 0.639180). The test JSON has no top-level epoch. Its scores and document rows match the test diagnostics, which identify epochs 5 and 10 respectively. The v3 test export has 683 windows and 94,142 words. |
+| Contracts | Both use `ocr_word_field_window_strict_iob2_v1`. The line-item prediction contract changed from version 1 to 2. Public labels and scoring rules agree. Row assembly, auxiliary supervision, training and calibration changed together. The document deltas measure the whole pipeline. |
+
+Both runs start from the pretrained `microsoft/layoutlmv3-base` backbone. They use grouped BIO heads with a CRF, batch size 16, cosine decay, warmup 0.10, weight decay 0.02, classifier dropout 0.20 and a classifier learning rate multiplier of 2.5. Both use `no-xy-cut`, 512 tokens, stride 128, word coverage 0.50 and box jitter 8.
+
+V3 removes the item code and unit of measure from the description head. It keeps their headers and the net and tax labels. The schema has 20 entities, down from 22. The learning rate rose from 1.2e-5 to 1.5e-5 and patience rose from 4 to 5. All 10 epochs ran. The recorded stages took 165.1 minutes, including 155.0 minutes of training, compared with 59.6 minutes overall for v2. The separate raw preprocessing log records another 791.5 seconds for v3.
+
+Both runs kept the three O biases at zero. V3 calibration selected 0.30 for `min_selection_confidence` and saved it in `best.pt`. V2 kept 0.35. The per-epoch validation exports use the initial 0.35. They cannot recover candidates below that threshold.
+
+### 2. Training and validation dynamics
+
+The selection score weights strict entity F1 by 40%, snapped spatial F1 by 20% and row F1 by 40%. Validation has 835 windows, 120,945 words and 6,354 public spans.
+
+| Epoch | Train loss | Val loss | Entity F1 | Numeric F1 | Description F1 | Spatial F1 | Row F1 | Description ANLS | Selection score |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.6580 | 0.1870 | 64.52% | 66.26% | 60.31% | 60.91% | 30.30% | 58.22% | 0.5011 |
+| 3 | 0.0680 | 0.1131 | 75.66% | 76.35% | 74.88% | 71.25% | 39.44% | 67.94% | 0.6029 |
+| 4 | 0.0537 | **0.1101** | 75.52% | 74.09% | 77.54% | 70.81% | 35.60% | 67.12% | 0.5861 |
+| 5 | 0.0441 | 0.1116 | **78.63%** | **79.69%** | 77.74% | 73.76% | 42.02% | 70.93% | 0.6301 |
+| 8 | 0.0276 | 0.1226 | 77.73% | 78.19% | 78.04% | 74.10% | 43.35% | **71.16%** | 0.6325 |
+| **10** | 0.0236 | 0.1217 | 78.47% | 78.85% | **78.79%** | **74.53%** | **44.05%** | 70.00% | **0.6392** |
+
+![Training loss and validation scores. The F1 marker shows the entity peak at epoch 5.](assets/layoutlmv3-base_2026-12-17/run_2_layoutlm_items_v3_20261217_193902/learning_curves.png)
+
+Loss diverged after epoch 4. Between epochs 5 and 10, entity precision rose from 73.53% to 75.44% while recall fell from 84.48% to 81.76%. Row F1 gained 2.03 pp. This explains the choice of epoch 10 despite the earlier entity peak. V3 validation entity F1 at selection was 0.21 pp below v2. The test gain in cell F1 did not repeat on validation.
+
+#### Offline validation replay
+
+I passed each export's saved `entities` and `auxiliary_spans` to `TableRegionDetector.detect` and `LineItemRowClusterer.cluster`. Only the evaluator used references. The current code reproduced every saved v3 validation row. This replay used 450 validation documents and no new model inference.
+
+| Inputs and row code | Correct / predicted / reference rows | Mean row F1 | Description ANLS, 302 documents |
+| --- | ---: | ---: | ---: |
+| V2 epoch 5 as exported | 1,021 / 2,644 / 2,645 | 37.68% | 57.04% |
+| Same v2 cells and anchors, current code | 1,091 / 2,646 / 2,645 | 39.95% | 67.35% |
+| V3 epoch 10 as exported | 1,097 / 2,639 / 2,645 | 44.05% | 70.00% |
+
+![Validation row F1 and description ANLS with both versions of the row code](assets/layoutlmv3-base_2026-12-17/run_2_layoutlm_items_v3_20261217_193902/validation_replay.png)
+
+The code change alone recovered 70 more complete rows on v2 inputs and added 10.31 pp of description ANLS. The next 4.11 pp of mean row F1 came with only six more correct rows in aggregate. Each document has equal weight regardless of row count. The comparison does not isolate a training hyperparameter.
+
+### 3. Held-out test metrics
+
+These results use the existing exports. Deltas use unrounded scores. The [project targets](../definitions_of_done.md) apply to the four public line-item fields.
+
+| Strict BIO entity | Support | V3 precision | V3 recall | V3 F1 | V2 F1 | Change (pp) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ITEM_DESCRIPTION` | 1,498 | 80.18% | 77.77% | **78.96%** | 73.98% | +4.98 |
+| `ITEM_QUANTITY` | 1,014 | 87.86% | 87.77% | **87.81%** | 87.54% | +0.27 |
+| `ITEM_UNIT_PRICE_GROSS` | 910 | 81.74% | 85.60% | **83.63%** | 80.66% | +2.97 |
+| `ITEM_AMOUNT_GROSS` | 1,141 | 74.84% | 82.65% | **78.55%** | 77.31% | +1.25 |
+| Micro | 4,563 | 80.72% | 82.77% | **81.74%** | 79.14% | +2.60 |
+| Macro | 4,563 | 81.15% | 83.45% | **82.24%** | 79.87% | +2.37 |
+
+![Strict test entity F1 and support](assets/layoutlmv3-base_2026-12-17/run_2_layoutlm_items_v3_20261217_193902/entity_f1.png)
+
+V3 matched 3,777 of 4,563 spans from 4,679 predictions. V2 matched 3,733 from 4,871. Micro precision rose by 4.09 pp and recall by 0.96 pp. Field-word micro and macro F1 reached 84.39% and 83.95%. The auxiliary schema changed, so loss and head-level word accuracy are poor measures of progress across these runs.
+
+| Metric | V2 | V3 | Change (pp) | Target and status |
+| --- | ---: | ---: | ---: | --- |
+| Strict micro F1 | 79.14% | 81.74% | +2.60 | 83%, short by 1.26 pp |
+| Numeric macro F1, 3,065 spans | 81.83% | 83.33% | +1.50 | 85%, short by 1.67 pp |
+| Description F1 | 73.98% | 78.96% | +4.98 | 78%, pass |
+| Description mean ANLS, 298 documents | 59.35% | 75.92% | +16.57 | 88%, short by 12.08 pp |
+| Snapped spatial occurrence F1 | 74.67% | 75.09% | +0.42 | 83%, short by 7.91 pp |
+| Raw grid spatial F1 | 42.73% | 42.77% | +0.04 | Diagnostic |
+| Table region IoU | 46.78% | 47.18% | +0.40 | Diagnostic |
+| Complete-row F1, mean over 433 documents | 44.98% | 51.04% | +6.07 | 73%, short by 21.96 pp |
+| Invalid BIO rate | 0 | 0 | 0 | At most 0.001, pass |
+
+The reading order and stride pass. The required 5 pp gain over BERT remains open because there is no matched BERT result here. The [v1 report](layoutlmv3-base_2026-12-16.md) lists 80.99% strict F1. V3 exceeds that by about 0.75 pp. V1 used different document scoring rules.
+
+Row matching uses one-to-one assignment, equal decimal values, description ANLS of at least 0.85 and no extra public field. The average document precision and recall were 51.10% and 51.64%. V3 matched **929 of 1,778** reference rows from 1,810 predictions, up from 839 of 1,778 from 1,862. Pooled row F1 was 51.78%. Of 54 documents without public rows, 40 had empty predictions and scored 1. On the other 379 documents, mean F1 was 47.76% versus 41.10% for v2.
+
+Row F1 rose on 77 documents and fell on 33. A paired document bootstrap with 10,000 resamples and seed 42 gives a 95% interval of **+3.07 to +9.08 pp** for the row change. The spatial interval spans **−1.38 to +2.25 pp**. Treat the spatial change as uncertain. These intervals omit training variance and dependence across documents from the same vendor.
+
+#### Additional value checks from saved predictions
+
+The line-item export lacks invoice-body occurrence and JSON accuracy metrics. These checks use the four public values. They exclude invoice addresses, invoice totals and account numbers. The counts differ from BIO support because a row value can cover several spans.
+
+| Derived check | V2 | V3 |
+| --- | ---: | ---: |
+| Value occurrence precision / recall / F1 | 75.01% / 74.39% / 74.70% | 77.59% / 77.99% / 77.79% |
+| Candidate value recall | 3,419 / 4,249 (80.47%) | 3,460 / 4,249 (81.43%) |
+| All rows exact | 118 / 433 (27.25%) | 131 / 433 (30.25%) |
+| All rows equal after whitespace cleanup | 122 / 433 (28.18%) | 137 / 433 (31.64%) |
+| All rows pass decimal and ANLS rules | 149 / 433 (34.41%) | 174 / 433 (40.18%) |
+
+For occurrence scores, match values once per field and document with the row evaluator's decimal and ANLS rules. Ignore row identity and geometry. V3 matched 3,314 of 4,249 values from 4,271 final fields. Candidate recall uses the saved cells before grouping. For each all-row check, require equal row counts and a complete one-to-one match under that rule. Empty pairs pass.
+
+### 4. Three-layer field error analysis
+
+Of 4,249 expected values, **3,266** passed in their assigned rows. Of those, 3,045 were exact, 17 more matched after whitespace cleanup and 204 more passed decimal comparison or the description ANLS threshold. The other **983** failed in the assigned row. The table partitions those failures by the evidence available.
+
+| Field | Expected | Passed in row | Match elsewhere | No match, OCR passes | No match, OCR fails |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Description | 1,377 | 892 | 150 | 237 | 98 |
+| Quantity | 821 | 717 | 46 | 47 | 11 |
+| Gross unit price | 910 | 772 | 30 | 92 | 16 |
+| Gross amount | 1,141 | 885 | 40 | 148 | 68 |
+| **Total** | **4,249** | **3,266** | **266** | **524** | **193** |
+
+![Failed fields by availability of a matching value and OCR agreement](assets/layoutlmv3-base_2026-12-17/run_2_layoutlm_items_v3_20261217_193902/row_field_errors.png)
+
+![Cell BIO span outcomes and 2D row failure decomposition](assets/layoutlmv3-base_2026-12-17/run_2_layoutlm_items_v3_20261217_193902/field_error_decomposition.png)
+
+**Frozen OCR and references.** When no matching value occurs in a saved cell or final row, collect OCR words with at least half their area in each reference box. Use page word order, join distinct description fragments and take the first numeric fragment. Compare with the same decimal and ANLS rules. The 193 failures can include OCR errors, reading order, box coverage, parsing and annotation errors. This check uses gold geometry only for diagnosis. It cannot prove a hard extraction ceiling.
+
+- In `0d0ecd36877b4b8cba6bc9d3`, the reference is `$29,212.99`. OCR and the predicted amount both read `$29,212,99`. The current parser produces different values.
+- In `092d50e934b94b7181a00d32`, `$ 56,745.00` and `$56,745.00` compare equal. Both rows pass. Changing the model to reproduce the space would add no row credit.
+
+**Selection and reconstruction.** Of the 266 failed fields with a match elsewhere, 264 have a matching cell of the same type in the document. Two descriptions match only after assembly in another row. Repeated values can satisfy several searches. This is a count of leads for inspection. The one-to-one counts in section 3 control for repeated values.
+
+- In `02074e661462419cb309bd7e`, the correct candidate `HOST EVENTS AND EXPERIENCES` absorbed `SPONSORSHIP` from the next line. ANLS fell to 0.692. The gross amount was correct.
+- In `016985e27277483dbc599e9b`, the decoder placed `$10.00` in a separate row below the description and quantity. Spatial F1 was 1 and row F1 was 0. The exported grouping counter was also 0.
+- In `02a5c4103d8a487c847c415f`, v3 kept `:30 WYQE SPOTS` to the right of quantity 10. V2 lost that description. The count of documents with description candidates but no description in any output row fell from 42 to zero.
+
+**Extraction and candidate filtering.** For 524 failed fields, the OCR text in the reference region passes, but the saved candidates and final fields lack a match. This includes errors before the confidence cutoff and fragmented spans. The export cannot separate all of them. In `036f86baa0874467908a999d`, `entity_errors.csv` lists four missed quarter descriptions. All four `41,483.70` words have gold `B-ITEM_AMOUNT_GROSS` and predicted public `O` in `word_predictions.csv` with confidence 0.9979–0.9992. The export has zero candidates and zero rows. A change to row assembly alone cannot recover them. Public O can include auxiliary classes. The file lacks the full O/B/I probability vector.
+
+| Strict span error records | Extra | Missed | Boundary | Wrong field |
+| --- | ---: | ---: | ---: | ---: |
+| Description | 207 | 253 | 161 | 0 |
+| Quantity | 116 | 119 | 10 | 2 |
+| Gross unit price | 149 | 99 | 9 | 48 |
+| Gross amount | 274 | 162 | 33 | 46 |
+| **V3** | **746** | **633** | **213** | **96** |
+| V2 | 914 | 607 | 315 | 132 |
+
+Boundary and wrong-field records include both false positives and false negatives. Description boundary records fell from 270 to 161. Gross amount extras fell from 354 to 274, but misses rose from 125 to 162. Gross amount recall fell from 84.49% to 82.65%. Across all test windows, 166 gross amount starts became public O and 20 became unit price starts.
+
+#### What prevented complete rows?
+
+I repeated the evaluator's assignment on saved rows. It maximizes complete matches first, then correct fields. The counts below agree with every exported complete-row count. Assignment ties can affect the failure classes.
+
+| One outcome per reference row | Validation, epoch 10 | Test, epoch 10 |
+| --- | ---: | ---: |
+| Complete | 1,097 | 929 |
+| All required values pass, extra fields only | 332 | 107 |
+| Description alone fails | 238 | 174 |
+| Gross amount alone fails | 144 | 83 |
+| Gross unit price alone fails | 38 | 47 |
+| Quantity alone fails | 19 | 33 |
+| Multiple failures or a failed value plus an extra field | 479 | 266 |
+| No assigned prediction | 298 | 139 |
+| **Total** | **2,645** | **1,778** |
+
+The test export separately counts 739 missed cell boxes, 241 predicted cells overlapping net boxes, 4 header or footer overlaps and 240 estimated grouping errors. V2 had 746, 285, 4 and 234. These counts overlap and use different units. The grouping estimate compares an oracle reconstruction with actual row matches and caps the oracle at the number of spatially complete items. It can miss true splits. A net overlap alone does not establish a wrong gross price.
+
+### 5. Root causes, validation-replay experiments, and next actions
+
+Offline validation replay on all 450 epoch-10 validation documents (`10,000` paired bootstrap resamples, seed `42`, zero `test` tuning) separated working decoder changes from dead ends:
+
+| Validation decoder experiment (`n = 450` docs, `2,645` gold rows) | Complete / pred / ref rows | Mean row F1 | Delta (`95%` bootstrap CI) | Docs `+ / -` | Description ANLS | All 5 guardrails |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| Frozen epoch-10 baseline (`LineItemRowClusterer()`) | `1,097 / 2,639 / 2,645` | `44.05%` | `0.00 pp` | `0 / 0` | `70.00%` | Control |
+| `--omit-net-unit-price` and/or `--omit-net-amount` | `1,097 / 2,639 / 2,645` | `44.05%` | `+0.00 pp` (`[0.00, 0.00]`) | `0 / 0` | `70.00%` | **FAIL** (`row_gain`) |
+| `--description-geometry` (`1.5 * word_height` gap + header `x` overlap) | `1,065 / 2,830 / 2,645` | `41.90%` | `-2.16 pp` (`[-3.66, -0.80]`) | `11 / 34` | `64.41%` | **FAIL** (regresses) |
+| Footer-net sum check (`sum(rows) == TABLE_FOOTER_NET < TABLE_FOOTER_TOTAL`) | `1,094 / 2,636 / 2,645` | `43.90%` | `-0.16 pp` | `1 / 2` | `70.00%` | **FAIL** |
+| **Preserve single-anchor multi-line BIO descriptions** (`<= 1` overlapping numeric band) | **`1,140 / 2,635 / 2,645`** | **`46.66%`** | **`+2.61 pp` (`[+1.40, +3.99]`)** | **`20 / 0`** | **`71.83%`** | **PASS (`5 / 5`)** |
+
+1. **Preserve single-anchor multi-line `B-/I-` `ITEM_DESCRIPTION` spans (`+2.61 pp` validation row F1, zero regressions).** `LineItemRowClusterer.cluster` unconditionally splits every multi-line `B-ITEM_DESCRIPTION..I-ITEM_DESCRIPTION` span into per-line fragments before symmetric Voronoi midpoint assignment (`(anchor_y[i] + anchor_y[i+1]) / 2`). On top-aligned multi-line rows, continuation lines cross the midpoint and attach to the next row, breaking both rows. Keeping a multi-line BIO span intact whenever `<= 1` numeric row anchor falls within `[y0 - 0.6 * word_height, y1 + 0.6 * word_height]` (anchoring on its first line's `y` center) recovers **43 complete validation rows** (`1,097 -> 1,140`) across **20 improved documents and 0 declined documents**.
+2. **Why column-header net omission (`--omit-net-*`) fired zero times.** On net-only invoices (`73` validation docs, `59` test docs), surface column headers read `"Amount"`, `"Price"`, or `"Total"`, so Head 2 predicts `ITEM_HEADER_AMOUNT_GROSS` on `92.7%` of net-only columns (`0` net-header-only columns). Even an **oracle** net/gross column gate lifts test row F1 by at most `+2.18 pp` (`51.04% -> 53.22%`), whereas oracle cell inputs through the current 2D clusterer reach **`90.43%`** document row F1 (`1,614 / 1,778` rows). Thus the remaining gap above `~54%` comes from missed/fragmented cell BIO extraction (`739` missed cells) and Frozen-OCR / reference discrepancies (`193` values), not header-rule thresholds.
+3. **Auxiliary export wiring and training runtime (`155.0 min` vs. `53.8 min`).** `FieldWindow` now exports all `AUXILIARY_ITEM_DISTRACTOR_FIELDS` (`ITEM_TAX`, `ITEM_TAX_RATE`, `ITEM_HEADER_CODE/UOM/TAX/TAX_RATE`). Both `v2` and `v3` executed `461` batches per epoch (`batch_size = 16`, `dataloader_num_workers = 4`), and `v3` used fewer CRF states (`43` vs. `47`), yet epoch-1 training time rose `3.1x` (`04m17s -> 13m25s`) due to slower GPU FP32 throughput without mixed-precision autocast (`bf16` / `fp16` with `float32` CRF reductions).
+4. **Benchmark closure and stopping rule.** Run 1 treated `v2` as the plateau trigger and `v3` used the one post-plateau tuning iteration (`max_tuning_iterations_after_plateau <= 1`). Keep `v3` epoch-10 weights frozen, ship the validation-approved single-anchor BIO description preservation + full spatial invariance check in `ValidationReplay`, run `infra/scripts/bert/train_items.sh` on the identical `4,890`-document split to close `test_entity_f1 - bert_items_test_entity_f1 >= 0.05`, and carry extractive/OCR ceilings into `mT5 — Line Items`. See [layoutlm-items-v4.md](../plans/layoutlm-items-v4.md) (superseding [layoutlm-items-v3.md](../plans/layoutlm-items-v3.md) after validation replay).
+
+### 6. Planning handoff (`improvement-plan` input)
+
+- **Track**: `layoutlm` / `line_items`
+- **Structured handoff artifact**: [analysis_handoff.json](assets/layoutlmv3-base_2026-12-17/run_2_layoutlm_items_v3_20261217_193902/analysis_handoff.json)
+- **Delta vs. `v2` (`layoutlm_items_v2_20261217_140140`)**: `+2.60 pp` strict `test_entity_f1` (`79.14% -> 81.74%`); `+0.75 pp` vs. `v1` (`80.99% -> 81.74%`, post-plateau `LayoutLMv3` retraining budget exhausted: freeze weights)
+
+| DoD Gate (`docs/definitions_of_done.md`) | Actual (`v3`) | Target | Deficit | Status | Action Tier |
+| --- | ---: | ---: | ---: | :---: | --- |
+| `bipartite_row_f1_2d` | `51.04%` | `>= 73.00%` | `21.96 pp` | **OPEN** | `validation_replay` (`+2.61 pp` BIO-span fix) + `mT5` benchmark |
+| `item_description_mean_anls` | `75.92%` | `>= 88.00%` | `12.08 pp` | **OPEN** | `validation_replay` (`+1.83 pp` BIO-span fix) + `mT5` benchmark |
+| `spatial_occurrence_f1` | `75.09%` | `>= 83.00%` | `7.91 pp` | **OPEN** | Frozen extractive ceiling (`track_freeze`) |
+| `numeric_columns_entity_f1` | `83.33%` | `>= 85.00%` | `1.67 pp` | **OPEN** | `validation_replay` (`0.30` calibrated replay) |
+| `test_entity_f1` | `81.74%` | `>= 83.00%` | `1.26 pp` | **OPEN** | Frozen extractive ceiling (`track_freeze`) |
+| `test_entity_f1 - bert_items_test_entity_f1` | Pending | `>= +5.00 pp` | Pending | **OPEN** | `control_baseline` (`infra/scripts/bert/train_items.sh`) |
+| `item_description_f1` | `78.96%` | `>= 78.00%` | `0.00 pp` | **PASS** | Completed (`+4.98 pp` vs `v2`) |
+| `invalid_bio_rate` | `0.0000` | `<= 0.001` | `0.0000` | **PASS** | Completed (`GroupedBIOCRF`) |
+| `use_xy_cut == False` (`window_stride == 128`) | `False` (`128`) | `False` (`128`) | `0` | **PASS** | Completed |

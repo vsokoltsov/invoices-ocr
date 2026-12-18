@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "run_name": "layoutlm_items_v3_20261217_193902",
+  "run_dir": "/Users/vadim.sokoltsov/learning/ocr/data/interim/layoutlm_items_v3_20261217_193902/output",
+  "baseline_name": "layoutlm_items_v2_20261217_140140",
+  "report_path": null,
+  "track": {
+    "family": "layoutlm",
+    "task": "line_items"
+  },
+  "splits": {
+    "test": 433,
+    "train": 4007,
+    "val": 450
+  },
+  "history": {
+    "epochs_logged": 10,
+    "first_epoch": 1,
+    "last_epoch": 10,
+    "best_val_f1_epoch": 5,
+    "best_val_entity_f1": 0.7862897319466823,
+    "min_val_loss_epoch": 4,
+    "min_val_loss": 0.11005614944326907,
+    "final_train_loss": 0.02364323296908649,
+    "final_val_loss": 0.12166184211276329
+  },
+  "observed_metrics": {
+    "test_entity_f1": 0.817356,
+    "test_macro_entity_f1": 0.822375,
+    "numeric_columns_entity_f1": 0.833312,
+    "item_description_f1": 0.789563,
+    "item_quantity_f1": 0.878145,
+    "item_unit_price_gross_f1": 0.836286,
+    "item_amount_gross_f1": 0.785506,
+    "bipartite_row_f1_2d": 0.51045,
+    "spatial_occurrence_f1": 0.75095,
+    "item_description_mean_anls": 0.7592,
+    "table_region_iou": 0.471778
+  },
+  "baseline_test_entity_f1_delta": 0.025963,
+  "plateau_triggered_vs_baseline": false,
+  "dod_gates": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.51045,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.21955
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.7592,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.1208
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.75095,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.07905
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.833312,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.016688
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.817356,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.012644
+    },
+    {
+      "metric": "item_description_f1",
+      "actual": 0.789563,
+      "target": 0.78,
+      "comparator": ">=",
+      "passed": true,
+      "deficit": 0.0
+    }
+  ],
+  "open_dod_deficits": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.51045,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.21955
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.7592,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.1208
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.75095,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.07905
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.833312,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.016688
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.817356,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.012644
+    }
+  ],
+  "entity_error_counts": {
+    "ITEM_DESCRIPTION": {
+      "boundary": 161,
+      "missed": 253,
+      "extra": 207
+    },
+    "ITEM_UNIT_PRICE_GROSS": {
+      "boundary": 9,
+      "extra": 149,
+      "missed": 99,
+      "wrong_field": 48
+    },
+    "ITEM_AMOUNT_GROSS": {
+      "missed": 162,
+      "boundary": 33,
+      "extra": 274,
+      "wrong_field": 46
+    },
+    "ITEM_QUANTITY": {
+      "missed": 119,
+      "extra": 116,
+      "boundary": 10,
+      "wrong_field": 2
+    }
+  },
+  "line_item_error_decomposition": {
+    "missed_cells": 739,
+    "net_gross_column_swaps": 241,
+    "header_footer_bleed": 4,
+    "row_grouping_errors": 240
+  },
+  "body_field_decomposition": [],
+  "planning_constraints": {
+    "exclude_agents_dir": true,
+    "require_validation_replay_before_retraining": true,
+    "zero_reference_leakage_in_inference": true,
+    "max_tuning_iterations_after_plateau": 1
+  }
+}
