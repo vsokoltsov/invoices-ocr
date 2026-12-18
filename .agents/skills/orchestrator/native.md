@@ -42,13 +42,13 @@ Use `default_profile` (`economy`) when the user does not name a profile. If the 
    - If a check fails, send the failing check log path to the **same** worker, re-verify quickly with `--mode scoped`, and run `--mode final` once all scoped checks pass.
 
 4. **Independent Review of Code, Docs, and Plan Coverage (1 Persistent Read-Only Reviewer)**:
-   - Dispatch **one** read-only `OCR review` subagent using the profile's `reviewer` settings, giving it the [review skill](../review/SKILL.md), plan path (if any), baseline commit, latest `validation-N.json` path, and scoped diff.
+   - Dispatch **one** read-only `OCR review` subagent using the profile's `reviewer` settings (`low` effort in `economy`), giving it the plan path (if any), baseline commit, and latest `validation-N.json` path. Do not spend parent turns writing extra `pre-fix.diff`, `before-fix.json`, or `delta.diff` snapshot files—let the reviewer inspect `rtk git diff` directly.
    - Do not pass worker reasoning as evidence. Instruct the reviewer not to rerun lint, type-check, or pytest commands already recorded in `validation-N.json`.
-   - Require JSON output containing `verdict` (`APPROVED`, `CHANGES_REQUESTED`, or `BLOCKED`), `findings`, and `verified_plan_items` (mapping each in-scope plan item to `completed` or `incomplete` with file evidence). Verify after review with `--mode fingerprint` that the worktree digest did not change.
+   - Require JSON output containing `verdict` (`APPROVED`, `CHANGES_REQUESTED`, or `BLOCKED`), `findings`, and `verified_plan_items` (mapping each in-scope plan item to `completed` or `incomplete` with file evidence). Do not run separate `validate.py --mode fingerprint` turns after read-only review.
 
 5. **Delta Fix Loop (`max_fix_iterations: 2`)**:
    - On `CHANGES_REQUESTED` with blocking in-scope findings, send the blocking findings to the **same** worker thread.
-   - After the fix, run `validate.py --mode scoped` (followed by `--mode final` once green), then message the **same** reviewer thread (`delta_effort: "low"`) with **only** the delta diff since the prior review, the new `validation-N.json`, and open finding IDs. Do not spawn a cold full-repository review or a separate `docs-review` subagent unless the original reviewer thread is unavailable.
+   - After the fix, run `validate.py --mode final` once (skip redundant `--mode scoped` + `--mode final` double runs), then message the **same** reviewer thread (`delta_effort: "low"`) with the new `validation-N.json` and open finding IDs. Do not spawn a cold full-repository review or a separate `docs-review` subagent unless the original reviewer thread is unavailable.
 
 6. **Standalone Documentation Stage (Optional)**:
    - Dispatch a separate `OCR documentation` subagent only when the user requested a docs-only stage or when `docs/` was excluded from the worker pass. Allow edits only under `docs/`, validate with `validate.py --mode fingerprint`, and verify `git diff -- docs/` in the existing reviewer thread (or parent when no reviewer was requested).

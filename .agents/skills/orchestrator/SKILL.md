@@ -18,7 +18,7 @@ Coordinate the selected OCR workflow stages in the active host session with mini
    - Default to the `economy` profile in [config.json](config.json). When `"model": "inherit"` is set, keep the user's active session model at `low` effort rather than escalating child agents to `high` effort.
    - Use `delta_effort` (`low`) on repeat review turns that check fixes.
 3. **Single-Command Deterministic Validation**:
-   - Run [validate.py](scripts/validate.py) directly in the parent session (`--mode preflight`, `--mode scoped` during fix loops, and `--mode final` once before approval). Do not write throwaway validation or hashing scripts in `.workflow/`.
+   - Run [validate.py](scripts/validate.py) directly in the parent session (`--mode preflight` once, and `--mode final` once per implementation/fix pass; skip redundant `--mode scoped` + `--mode final` double runs and extra `--mode fingerprint` turns). Do not write throwaway diff, snapshot, or hashing files in `.workflow/`.
 4. **Combined Documentation Handling**:
    - When an implementation plan includes CLI or user-facing changes, fold `docs/` updates into the worker's single implementation pass and verify them in the main independent review. Dispatch a separate [documentation](../documentation/SKILL.md) subagent only when documentation was excluded from worker scope or requested standalone.
 5. **End-of-Run Token and Cost Summary**:

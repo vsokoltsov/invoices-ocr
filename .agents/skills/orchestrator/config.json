@@ -11,16 +11,17 @@
       "worker": {
         "provider": "codex",
         "model": "inherit",
-        "fallback_model": "gpt-6.1-terra",
+        "fallback_model": "gpt-6-luna",
         "effort": "low",
         "options": {"agy": {"model": "flash"}, "claude": {"model": "sonnet"}}
       },
       "reviewer": {
         "provider": "codex",
-        "model": "gpt-6.1-sol",
-        "effort": "medium",
+        "model": "inherit",
+        "fallback_model": "gpt-6-luna",
+        "effort": "low",
         "delta_effort": "low",
-        "options": {"agy": {"model": "inherit"}, "claude": {"model": "sonnet"}}
+        "options": {"agy": {"model": "flash"}, "claude": {"model": "sonnet"}}
       },
       "documentation": {
         "provider": "codex",
