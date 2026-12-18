@@ -3,10 +3,10 @@ set -euo pipefail
 
 export PYTHONUNBUFFERED=1
 
-RUN_NAME="${RUN_NAME:-layoutlm_items_v1}"
+RUN_NAME="${RUN_NAME:-layoutlm_items_v3_20261217_193902}"
 RUN_DIR="${RUN_DIR:-./data/interim/${RUN_NAME}}"
 CHECKPOINT_PATH="${CHECKPOINT_PATH:-${RUN_DIR}/output/best.pt}"
-DATASET_PATH="${DATASET_PATH:-./data/interim/docile-layoutlm-items-v1.parquet}"
+DATASET_PATH="${DATASET_PATH:-./data/interim/docile-layoutlm-items-v3.parquet}"
 IMAGES_PATH="${IMAGES_PATH:-./data/docile-images-bundle/images}"
 OUTPUT_DIR="${OUTPUT_DIR:-${RUN_DIR}/replay/output}"
 DEVICE="${DEVICE:-cuda}"
@@ -14,6 +14,8 @@ PUBLISH_ARGS=()
 if [[ "${PUBLISH_CLEARML:-0}" == "1" ]]; then
     PUBLISH_ARGS=(--publish-clearml)
 fi
+
+mkdir -p "${OUTPUT_DIR}/.."
 
 uv run --env-file .env python -m commands.cli evaluate layoutlm \
     --line-items-only \
@@ -35,4 +37,4 @@ uv run --env-file .env python -m commands.cli evaluate layoutlm \
     --batch-size 16 \
     --dataloader-num-workers 4 \
     --device "${DEVICE}" \
-    "${PUBLISH_ARGS[@]}"
+    "${PUBLISH_ARGS[@]}" 2>&1 | tee "${OUTPUT_DIR}/../evaluate.log"
