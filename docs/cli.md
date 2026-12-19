@@ -445,6 +445,32 @@ Run `./infra/scripts/layoutlm/evaluate_body.sh` to calibrate, evaluate, and publ
 `CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or
 `DEVICE` to change its inputs and output.
 
+To extract line items from an accepted test invoice, run this script from the
+repository root.
+
+```sh
+./infra/scripts/layoutlm/predict_items.sh
+./infra/scripts/layoutlm/predict_items.sh invoice.pdf layoutlmv3-items-best
+```
+
+The script uses `datasets download clearml` to fetch the DocILE bundle and
+`models download` to fetch the newest published model with the specified name.
+The default model name is `layoutlmv3-items-best`. The model download includes
+the matching processor and published split manifest. With no PDF argument,
+the script picks the first accepted test invoice in that manifest. You can
+also provide a local PDF path or a DocILE document ID. Set
+`DOCILE_TEST_DATASET_ID` in the shell to use another dataset version. The
+script saves `items.json` in the repository root and prints it to stdout.
+
+Use the inference command directly when the PDF and model are already local.
+The processor defaults to the `processor/` directory beside the checkpoint.
+PDFs without a text layer need Tesseract language data.
+
+```sh
+uv run python -m commands.cli predict layoutlm-items \
+  --pdf invoice.pdf --checkpoint ./model/best.pt --output items.json
+```
+
 Run `./infra/scripts/layoutlm/evaluate_items.sh` to replay frozen `v3`
 checkpoint `layoutlm_items_v3_20261217_193902` with
 `./data/interim/docile-layoutlm-items-v3.parquet`. Set `RUN_NAME`, `RUN_DIR`,
@@ -454,6 +480,39 @@ validation calibration, and full diagnostics. Set `PUBLISH_CLEARML=1` to publish
 the replay. It writes `prediction_contract.json` with contract version 3 and
 `document_fields.csv` with document-level field results. Contract version 3
 identifies single-anchor BIO description preservation in the row grouping policy.
+
+Replay saved line-item validation exports with the standalone validator. The
+export needs its sibling `prediction_contract.json`; pass `--prediction-contract`
+to use another path. The validator accepts contract v2 (split row grouping)
+and v3 (single-anchor description preservation). `--control split` compares
+the split policy with the candidate. `--control saved` uses the source policy
+as the control and should report no gain for an unchanged candidate. Candidate
+flags include `--preserve-single-anchor-descriptions`, `--omit-net-unit-price`,
+`--omit-net-amount`, and `--description-geometry`. Preservation stays disabled
+by default in the CLI.
+
+```sh
+uv run python -m app.extraction.layoutlm.validation_replay \
+  --manifest ./data/interim/layoutlm_items_v3_20261217_193902/output/split_manifest.csv \
+  --export ./data/interim/layoutlm_items_v3_20261217_193902/diagnostics/document_predictions.jsonl \
+  --prediction-contract ./data/interim/layoutlm_items_v3_20261217_193902/diagnostics/prediction_contract.json \
+  --control split --preserve-single-anchor-descriptions \
+  --output ./data/interim/items-audit-dec17.json
+
+uv run python -m app.extraction.layoutlm.validation_replay \
+  --manifest ./data/interim/layoutlm_items_v3_20261218_120411/output/split_manifest.csv \
+  --export ./data/interim/layoutlm_items_v3_20261218_120411/diagnostics/document_predictions.jsonl \
+  --prediction-contract ./data/interim/layoutlm_items_v3_20261218_120411/diagnostics/prediction_contract.json \
+  --control split --preserve-single-anchor-descriptions \
+  --output ./data/interim/items-audit-dec18.json
+```
+
+Recall `support` counts parseable, nonempty reference values. `nonempty_support`
+also includes references that do not parse; `unparseable_count` reports that
+difference. Source contract checks verify that saved rows match the declared
+policy before candidate selection. A changed source is an invalid replay and
+fails before selection. A valid source with a candidate that misses a guardrail
+is a rejected candidate and still has a report.
 
 Run `./infra/scripts/layoutlm/train_items.sh` to prepare
 `docile-layoutlm-items-v3.parquet` and train a grouped item model. It uses
