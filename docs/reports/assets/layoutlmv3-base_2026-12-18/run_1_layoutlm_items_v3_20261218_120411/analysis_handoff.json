@@ -1,0 +1,686 @@
+{
+  "schema_version": 1,
+  "run_name": "layoutlm_items_v3_20261218_120411",
+  "run_dir": "/Users/vadim.sokoltsov/learning/ocr/data/interim/layoutlm_items_v3_20261218_120411/output",
+  "baseline_name": "layoutlm_items_v3_20261217_193902",
+  "report_path": "/Users/vadim.sokoltsov/learning/ocr/docs/reports/layoutlmv3-base_2026-12-18.md",
+  "track": {
+    "family": "layoutlm",
+    "task": "line_items"
+  },
+  "splits": {
+    "test": 433,
+    "train": 4007,
+    "val": 450
+  },
+  "history": {
+    "epochs_logged": 10,
+    "first_epoch": 1,
+    "last_epoch": 10,
+    "best_val_f1_epoch": 10,
+    "best_val_entity_f1": 0.7902431746978965,
+    "min_val_loss_epoch": 5,
+    "min_val_loss": 0.11131194045004003,
+    "final_train_loss": 0.02408400405821016,
+    "final_val_loss": 0.12274308280829978
+  },
+  "observed_metrics": {
+    "test_entity_f1": 0.81099,
+    "test_macro_entity_f1": 0.817867,
+    "numeric_columns_entity_f1": 0.836426,
+    "item_description_f1": 0.762191,
+    "item_quantity_f1": 0.884653,
+    "item_unit_price_gross_f1": 0.83121,
+    "item_amount_gross_f1": 0.793416,
+    "bipartite_row_f1_2d": 0.508263,
+    "spatial_occurrence_f1": 0.742489,
+    "item_description_mean_anls": 0.750803,
+    "table_region_iou": 0.477128,
+    "invalid_bio_rate": 0,
+    "use_xy_cut": false,
+    "window_stride": 128,
+    "train_val_vendor_overlap": 0,
+    "row_count_exact_match": 0.7875288683602771,
+    "bipartite_row_f1_le_15_rows": 0.475526
+  },
+  "baseline_test_entity_f1_delta": -0.006366,
+  "plateau_triggered_vs_baseline": true,
+  "dod_gates": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.508263,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.221737
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.750803,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.129197
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.742489,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.087511
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.81099,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.01901
+    },
+    {
+      "metric": "item_description_f1",
+      "actual": 0.762191,
+      "target": 0.78,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.017809
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.836426,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.013574
+    },
+    {
+      "metric": "use_xy_cut",
+      "actual": false,
+      "comparator": "==",
+      "target": false,
+      "passed": true,
+      "deficit": 0
+    },
+    {
+      "metric": "window_stride",
+      "actual": 128,
+      "comparator": "==",
+      "target": 128,
+      "passed": true,
+      "deficit": 0
+    },
+    {
+      "metric": "invalid_bio_rate",
+      "actual": 0,
+      "comparator": "<=",
+      "target": 0.001,
+      "passed": true,
+      "deficit": 0
+    }
+  ],
+  "open_dod_deficits": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.508263,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.221737
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.750803,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.129197
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.742489,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.087511
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.81099,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.01901
+    },
+    {
+      "metric": "item_description_f1",
+      "actual": 0.762191,
+      "target": 0.78,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.017809
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.836426,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.013574
+    }
+  ],
+  "entity_error_counts": {
+    "ITEM_DESCRIPTION": {
+      "extra": 260,
+      "missed": 263,
+      "boundary": 189
+    },
+    "ITEM_UNIT_PRICE_GROSS": {
+      "missed": 100,
+      "extra": 164,
+      "boundary": 13,
+      "wrong_field": 41
+    },
+    "ITEM_AMOUNT_GROSS": {
+      "missed": 135,
+      "extra": 285,
+      "boundary": 45,
+      "wrong_field": 37
+    },
+    "ITEM_QUANTITY": {
+      "extra": 118,
+      "missed": 104,
+      "boundary": 10,
+      "wrong_field": 4
+    }
+  },
+  "line_item_error_decomposition": {
+    "missed_cells": 718,
+    "net_gross_column_swaps": 262,
+    "header_footer_bleed": 4,
+    "row_grouping_errors": 242
+  },
+  "body_field_decomposition": [],
+  "planning_constraints": {
+    "exclude_agents_dir": true,
+    "require_validation_replay_before_retraining": true,
+    "zero_reference_leakage_in_inference": true,
+    "max_tuning_iterations_after_plateau": 1,
+    "post_plateau_training_budget_remaining": 0,
+    "test_policy": "Use saved predictions for analysis only. Do not select thresholds, models or policies on test."
+  },
+  "comparison": {
+    "run_type": "new training from pretrained backbone, same v3 architecture",
+    "baseline_role": "frozen checkpoint",
+    "metric_contract": "ocr_word_field_window_strict_iob2_v1",
+    "prediction_contract_versions": [
+      2,
+      3
+    ],
+    "identical_split_membership": true,
+    "manifest_sha256": "24302c9b58d7d87315e076ec8adbf39857a3956960264dfac7ea7f2738612d4c",
+    "best_epoch": [
+      10,
+      10
+    ],
+    "best_pt_sha256": [
+      "f964f8dbcf9eddab3634d481d7d2af17f733d9180d627a0626235b9bd6249ad2",
+      "cf86c7a222564fa5efbaeb0469714caff66be1666278d39fb9228cd459506d37"
+    ],
+    "epoch_10_weights_match_best": [
+      true,
+      true
+    ],
+    "validation_confidence": 0.35,
+    "test_confidence": [
+      0.3,
+      0.4
+    ],
+    "test_vendor_keys_shared_with_train": 109,
+    "test_documents_sharing_train_vendor": 234,
+    "test_row_f1_delta": -0.0021869356,
+    "paired_95_interval": [
+      -0.0249766,
+      0.01993482
+    ],
+    "improved": 35,
+    "declined": 37,
+    "complete_rows_gained": 46,
+    "complete_rows_lost": 46,
+    "clearml_task_id": "43c490daf8a64532a9a0962954614b0a",
+    "clearml_verification": "publish stage completed in train.log; remote files not inspected"
+  },
+  "row_evidence": {
+    "test": {
+      "counts": {
+        "docs": 433,
+        "gold": 1778,
+        "preds": 1811,
+        "correct": 929,
+        "final": 3374,
+        "final_n": 4329,
+        "candidate": 3493,
+        "candidate_n": 4775,
+        "exact": 128,
+        "space": 133,
+        "norm": 174,
+        "exact_value": 3076,
+        "space_value": 17,
+        "norm_value": 238
+      },
+      "outcomes": {
+        "complete": 929,
+        "total_price": 78,
+        "description": 175,
+        "unit_price": 46,
+        "extra_only": 133,
+        "unassigned": 131,
+        "mixed": 248,
+        "quantity": 38
+      },
+      "extras": {
+        "description": 38,
+        "unit_price": 47,
+        "total_price": 75,
+        "quantity": 22
+      },
+      "audit": {
+        "complete": 929,
+        "disagree": 0
+      },
+      "fields": {
+        "description": {
+          "final": 915,
+          "final_n": 1289,
+          "candidate": 990,
+          "candidate_n": 1493,
+          "support": 1377,
+          "in_row": 902,
+          "cell": 138,
+          "ocr_pass": 238,
+          "ocr_fail": 97,
+          "other_row": 2
+        },
+        "quantity": {
+          "final": 741,
+          "final_n": 849,
+          "candidate": 770,
+          "candidate_n": 1032,
+          "support": 821,
+          "in_row": 734,
+          "cell": 43,
+          "ocr_pass": 33,
+          "ocr_fail": 11
+        },
+        "unit_price": {
+          "final": 796,
+          "final_n": 948,
+          "candidate": 799,
+          "candidate_n": 964,
+          "support": 910,
+          "in_row": 779,
+          "ocr_pass": 85,
+          "cell": 30,
+          "invalid_reference": 5,
+          "ocr_fail": 16
+        },
+        "total_price": {
+          "final": 922,
+          "final_n": 1243,
+          "candidate": 934,
+          "candidate_n": 1286,
+          "support": 1141,
+          "invalid_reference": 39,
+          "ocr_fail": 68,
+          "in_row": 916,
+          "ocr_pass": 128,
+          "cell": 29
+        }
+      }
+    },
+    "validation": {
+      "counts": {
+        "docs": 450,
+        "gold": 2645,
+        "preds": 2678,
+        "correct": 1170,
+        "final": 4681,
+        "final_n": 6382,
+        "candidate": 4940,
+        "candidate_n": 7024,
+        "exact_value": 4268,
+        "exact": 99,
+        "space": 103,
+        "norm": 148,
+        "space_value": 31,
+        "norm_value": 322
+      },
+      "outcomes": {
+        "mixed": 450,
+        "complete": 1170,
+        "description": 209,
+        "total_price": 111,
+        "extra_only": 371,
+        "unit_price": 52,
+        "unassigned": 268,
+        "quantity": 14
+      },
+      "extras": {
+        "quantity": 37,
+        "total_price": 229,
+        "unit_price": 96,
+        "description": 108
+      },
+      "audit": {
+        "complete": 1169,
+        "disagree": 1
+      },
+      "fields": {
+        "description": {
+          "final": 1231,
+          "final_n": 1811,
+          "candidate": 1466,
+          "candidate_n": 2167,
+          "support": 1929,
+          "unavailable": 375,
+          "cell": 323,
+          "in_row": 1224,
+          "other_row": 7
+        },
+        "quantity": {
+          "final": 1167,
+          "final_n": 1426,
+          "candidate": 1180,
+          "candidate_n": 1653,
+          "support": 1319,
+          "in_row": 1166,
+          "unavailable": 106,
+          "cell": 47
+        },
+        "unit_price": {
+          "final": 968,
+          "final_n": 1223,
+          "candidate": 973,
+          "candidate_n": 1253,
+          "support": 1175,
+          "in_row": 946,
+          "unavailable": 167,
+          "cell": 62
+        },
+        "total_price": {
+          "final": 1315,
+          "final_n": 1922,
+          "candidate": 1321,
+          "candidate_n": 1951,
+          "support": 1651,
+          "in_row": 1285,
+          "cell": 152,
+          "unavailable": 214
+        }
+      }
+    },
+    "notes": [
+      "Use complete-row-first assignment. Field availability can reuse a repeated value. Candidate and final occurrence counts use one-to-one matching.",
+      "The validation audit did not reconstruct OCR. The test OCR failure group includes 44 unparseable references in 15 documents.",
+      "The grouping estimate counts rows. It is independent of the 242 failed values with a match elsewhere."
+    ]
+  },
+  "validation_replay": {
+    "method": "Saved epoch-10 cells. Verify exported rows against their source policy, then compare split vs preserve in memory. The CLI fails separately.",
+    "control": "split multiline spans",
+    "candidate": "preserve single-anchor spans",
+    "validation_export_sha256": [
+      "742960ddbae6f6eacb5fdc8b14c75469b2b52db9a7dcd42f4102b3ff6d4adc65",
+      "85b14599d24dddc0b943478262c841c96f8c87cd57293f4e69631a59ad24f037"
+    ],
+    "runs": [
+      {
+        "groups": {
+          "stratum": {
+            "multiple": {
+              "documents": 292,
+              "sum_delta": 7.747638146167559,
+              "improved": 16,
+              "declined": 0,
+              "mean_delta": 0.0265330073498889
+            },
+            "none": {
+              "documents": 39,
+              "sum_delta": 0,
+              "improved": 0,
+              "declined": 0,
+              "mean_delta": 0
+            },
+            "one": {
+              "documents": 119,
+              "sum_delta": 4,
+              "improved": 4,
+              "declined": 0,
+              "mean_delta": 0.03361344537815126
+            }
+          },
+          "vendor_group": {
+            "unknown": {
+              "documents": 450,
+              "sum_delta": 11.74763814616756,
+              "improved": 20,
+              "declined": 0,
+              "mean_delta": 0.026105862547039022
+            }
+          }
+        },
+        "guardrails": {
+          "unit_price": true,
+          "total_price": true,
+          "description": true,
+          "complete_rows": true,
+          "row_gain": true
+        },
+        "mean_delta": 0.02610586254703902,
+        "bootstrap_95": [
+          0.0140093487394958,
+          0.03993116494072376
+        ],
+        "improved": 20,
+        "declined": 0,
+        "seed": 42,
+        "resamples": 10000,
+        "selection_status": "approved",
+        "baseline": {
+          "correct_rows": 1097,
+          "predicted_rows": 2639,
+          "reference_rows": 2645,
+          "bipartite_row_f1_2d": 0.4405435755837232,
+          "bipartite_row_f1_2d_n": 450,
+          "item_description_mean_anls": 0.6999981000131702,
+          "item_description_mean_anls_n": 302,
+          "unit_price": [
+            972,
+            1167
+          ],
+          "total_price": [
+            1234,
+            1645
+          ]
+        },
+        "candidate": {
+          "correct_rows": 1140,
+          "predicted_rows": 2635,
+          "reference_rows": 2645,
+          "bipartite_row_f1_2d": 0.4666494381307622,
+          "bipartite_row_f1_2d_n": 450,
+          "item_description_mean_anls": 0.7183252618961821,
+          "item_description_mean_anls_n": 302,
+          "unit_price": [
+            972,
+            1167
+          ],
+          "total_price": [
+            1234,
+            1645
+          ]
+        },
+        "equality": {
+          "verified_unchanged_cells/verified_equal": 450
+        },
+        "changed_rows_docs": 39,
+        "source": "layoutlm_items_v3_20261217_193902"
+      },
+      {
+        "groups": {
+          "stratum": {
+            "multiple": {
+              "documents": 292,
+              "sum_delta": 7.586217214158391,
+              "improved": 16,
+              "declined": 0,
+              "mean_delta": 0.0259801959388986
+            },
+            "none": {
+              "documents": 39,
+              "sum_delta": 0,
+              "improved": 0,
+              "declined": 0,
+              "mean_delta": 0
+            },
+            "one": {
+              "documents": 119,
+              "sum_delta": 4,
+              "improved": 4,
+              "declined": 0,
+              "mean_delta": 0.03361344537815126
+            }
+          },
+          "vendor_group": {
+            "unknown": {
+              "documents": 450,
+              "sum_delta": 11.586217214158392,
+              "improved": 20,
+              "declined": 0,
+              "mean_delta": 0.025747149364796426
+            }
+          }
+        },
+        "guardrails": {
+          "unit_price": true,
+          "total_price": true,
+          "description": true,
+          "complete_rows": true,
+          "row_gain": true
+        },
+        "mean_delta": 0.025747149364796426,
+        "bootstrap_95": [
+          0.013869888662535723,
+          0.03915232401041225
+        ],
+        "improved": 20,
+        "declined": 0,
+        "seed": 42,
+        "resamples": 10000,
+        "selection_status": "approved",
+        "baseline": {
+          "correct_rows": 1127,
+          "predicted_rows": 2684,
+          "reference_rows": 2645,
+          "bipartite_row_f1_2d": 0.4373282680672457,
+          "bipartite_row_f1_2d_n": 450,
+          "item_description_mean_anls": 0.7089216585817041,
+          "item_description_mean_anls_n": 302,
+          "unit_price": [
+            968,
+            1167
+          ],
+          "total_price": [
+            1315,
+            1645
+          ]
+        },
+        "candidate": {
+          "correct_rows": 1170,
+          "predicted_rows": 2678,
+          "reference_rows": 2645,
+          "bipartite_row_f1_2d": 0.4630754174320421,
+          "bipartite_row_f1_2d_n": 450,
+          "item_description_mean_anls": 0.7261459915993513,
+          "item_description_mean_anls_n": 302,
+          "unit_price": [
+            968,
+            1167
+          ],
+          "total_price": [
+            1315,
+            1645
+          ]
+        },
+        "equality": {
+          "verified_unchanged_cells/verified_equal": 450
+        },
+        "changed_rows_docs": 37,
+        "source": "layoutlm_items_v3_20261218_120411"
+      }
+    ],
+    "value_recall_format": [
+      "matched",
+      "parseable_support"
+    ],
+    "nonempty_reference_counts": {
+      "unit_price": 1175,
+      "total_price": 1651,
+      "quantity": 1319
+    },
+    "unparseable_counts": {
+      "unit_price": 8,
+      "total_price": 6,
+      "quantity": 6
+    },
+    "cli_errors": [
+      "Baseline control differs: unit_price recall",
+      "Baseline rows differ: 02214b3dc57148efa42d1b85"
+    ],
+    "row_assignment_disagreement": {
+      "document_id": "7ca6e58e3cfb48879dfc1005",
+      "row_failure_audit": 6,
+      "evaluator": 7
+    },
+    "other_checks_against_saved_dec18": [
+      {
+        "setting": "both net omission options",
+        "changed_documents": 0,
+        "delta": 0
+      },
+      {
+        "setting": "description geometry",
+        "delta": -0.02202934,
+        "bootstrap_95": [
+          -0.03703841,
+          -0.007922
+        ],
+        "improved": 10,
+        "declined": 37
+      },
+      {
+        "setting": "filter saved cells at selected confidence 0.40",
+        "removed": 23,
+        "delta": 0.000110474,
+        "correct_rows": 1169,
+        "improved": 2,
+        "declined": 2
+      }
+    ]
+  },
+  "candidate_actions": [
+    {
+      "tier": "validation_replay",
+      "action": "Verify the source row policy separately from the comparison. Track nonempty and parseable price support. Use the evaluator assignment in the audit."
+    },
+    {
+      "tier": "validation_replay",
+      "action": "Keep preservation on. Reject net omission and tighter description geometry. Report extra-only rows by field before proposing another decoder."
+    },
+    {
+      "tier": "track_freeze",
+      "action": "Keep the Dec 17 epoch-10 weights frozen. Record Dec 18 separately and document the row failures and numeric parsing limits in the LayoutLMv3 model note."
+    }
+  ],
+  "plan_path": "docs/plans/layoutlm-items-validation-replay.md"
+}
