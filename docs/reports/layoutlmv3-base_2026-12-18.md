@@ -4,7 +4,7 @@
 
 **Keep the Dec 17 weights frozen and retain single-anchor description preservation.** The Dec 18 run trained a new model from the same pretrained backbone. It matched **929 of 1,778** test rows, the same count as Dec 17. Mean document row F1 changed from 51.04% to **50.83%** (−0.22 percentage points, or pp). The paired 95% interval includes zero. Strict entity F1 fell from 81.74% to **81.10%**, mainly because description precision fell.
 
-On the Dec 18 **validation** cells alone, preservation recovered **43 complete rows** and raised mean row F1 by **2.57 pp**. The test comparison also changes weights and the confidence cutoff. It cannot measure the effect of this rule alone. The [next plan](../plans/layoutlm-items-validation-replay.md) fixes the replay checks and makes the row failure audit use the same matching rule as the evaluator.
+On the Dec 18 **validation** cells alone, preservation recovered **43 complete rows** and raised mean row F1 by **2.57 pp**. The test comparison also changes weights and the confidence cutoff. It cannot measure the effect of this rule alone. The [next plan](../plans/layoutlm-items-v5.md) fixes the replay checks and makes the row failure audit use the same matching rule as the evaluator.
 
 ### 1. Run metadata and comparability
 
@@ -206,7 +206,7 @@ These counts overlap. A net overlap alone does not establish a gross-price swap.
 
 ### 6. Planning handoff (`improvement-plan` input)
 
-[Structured handoff](assets/layoutlmv3-base_2026-12-18/run_1_layoutlm_items_v3_20261218_120411/analysis_handoff.json) · [Definition of Done](../definitions_of_done.md#layoutlmv3) · [Implementation plan](../plans/layoutlm-items-validation-replay.md)
+[Structured handoff](assets/layoutlmv3-base_2026-12-18/run_1_layoutlm_items_v3_20261218_120411/analysis_handoff.json) · [Definition of Done](../definitions_of_done.md#layoutlmv3) · [Implementation plan](../plans/layoutlm-items-v5.md)
 
 The track is `layoutlm / line_items`. The same-architecture delta is −0.006366 in F1 units, below +0.010. Thus `plateau_triggered_vs_baseline = true`. Six LayoutLMv3 line-item targets remain open.
 

@@ -80,7 +80,7 @@ rtk uv run pytest -q tests/extraction/layoutlm/test_validation_replay.py tests/e
 rtk uv run ruff check .
 rtk uv run ruff format --check app/extraction/layoutlm/validation_replay.py app/extraction/layoutlm/replay_audit.py app/extraction/line_item_evaluation.py tests/extraction/layoutlm/test_validation_replay.py tests/extraction/layoutlm/test_replay_audit.py tests/extraction/test_line_item_evaluation.py
 rtk uv run ty check .
-rtk uv run python .agents/skills/orchestrator/scripts/validate.py --mode final --plan-path docs/plans/layoutlm-items-validation-replay.md --workflow-id "${WORKFLOW_ID}" --workflow-dir ".workflow/${WORKFLOW_ID}"
+rtk uv run python .agents/skills/orchestrator/scripts/validate.py --mode final --plan-path docs/plans/layoutlm-items-v5.md --workflow-id "${WORKFLOW_ID}" --workflow-dir ".workflow/${WORKFLOW_ID}"
 ```
 
 ## 5. Post-implementation operator runbook — excluded from worker scope

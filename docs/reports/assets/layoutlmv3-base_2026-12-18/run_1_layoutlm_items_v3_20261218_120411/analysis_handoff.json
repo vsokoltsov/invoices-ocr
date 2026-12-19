@@ -682,5 +682,5 @@
       "action": "Keep the Dec 17 epoch-10 weights frozen. Record Dec 18 separately and document the row failures and numeric parsing limits in the LayoutLMv3 model note."
     }
   ],
-  "plan_path": "docs/plans/layoutlm-items-validation-replay.md"
+  "plan_path": "docs/plans/layoutlm-items-v5.md"
 }
