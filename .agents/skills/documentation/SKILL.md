@@ -1,14 +1,12 @@
 ---
 name: documentation
-description: Update OCR project documentation under docs/ to match implemented changes, including CLI commands, options, defaults, and examples.
+description: Update or verify OCR documentation and CLI examples under docs/.
 ---
 
 # Documentation
 
-Use the reviewed diff or commit range, the affected code, and the current documentation to find user-facing changes. When invoked on its own, use the requested scope. Ask for the scope if it cannot be determined. When dispatched by the orchestrator, execute this role inline and return its result to the parent.
+Inspect the affected diff, relevant documentation sections and command registration. Follow the requested scope and preserve user edits. In verification mode report discrepancies without editing. Otherwise edit only affected pages under `docs/`. Skip changes when behavior is internal or already documented.
 
-Edit only files under `docs/`. Preserve existing user edits. Update the pages affected by the change and any examples that would now give the wrong result. Leave the documentation unchanged if it already describes the current behavior or the change is internal.
+For CLI changes verify names, defaults, required arguments and examples in [docs/cli.md](../../../docs/cli.md). Use targeted `--help` only when source inspection leaves ambiguity. Check setup, outputs and side effects. Never run training, evaluation or publication to verify examples.
 
-For a CLI change, update [docs/cli.md](../../../docs/cli.md). Check the command registration and option definitions for exact command names, parameter spellings, defaults, and required arguments. Use the relevant command's `--help` if available. Add or correct a usage example when it helps explain the change. Check setup, configuration, and output documentation when the same change affects them. Do not run training or commands that change external state to verify an example.
-
-Return `UPDATED`, `NO_CHANGES`, or `BLOCKED`, with the files changed, a short summary, and the evidence or checks used. If blocked, state what needs clarification.
+Return UPDATED, NO_CHANGES or BLOCKED with paths and concise evidence. In verification mode include the exact location and correction for each discrepancy.

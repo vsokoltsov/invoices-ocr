@@ -6,9 +6,12 @@ import argparse
 import csv
 import datetime as dt
 import json
+import operator
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -18,50 +21,48 @@ from rapidfuzz.distance import Levenshtein
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-DOD_TARGETS: dict[tuple[str, str], dict[str, tuple[float, str]]] = {
-    ("bert", "invoice_body"): {
-        "test_entity_f1": (0.74, ">="),
-        "test_macro_entity_f1": (0.68, ">="),
-    },
-    ("bert", "line_items"): {
-        "test_entity_f1": (0.75, ">="),
-        "item_amount_gross_f1": (0.78, ">="),
-        "item_quantity_f1": (0.78, ">="),
-        "item_unit_price_gross_f1": (0.75, ">="),
-        "item_description_f1": (0.70, ">="),
-        "bipartite_row_f1": (0.60, ">="),
-    },
-    ("layoutlm", "invoice_body"): {
-        "test_entity_f1": (0.85, ">="),
-        "test_macro_entity_f1": (0.82, ">="),
-        "spatial_occurrence_f1": (0.80, ">="),
-        "normalized_document_accuracy": (0.20, ">="),
-    },
-    ("layoutlm", "line_items"): {
-        "test_entity_f1": (0.83, ">="),
-        "numeric_columns_entity_f1": (0.85, ">="),
-        "item_description_f1": (0.78, ">="),
-        "spatial_occurrence_f1": (0.83, ">="),
-        "item_description_mean_anls": (0.88, ">="),
-        "bipartite_row_f1_2d": (0.73, ">="),
-    },
-}
+
+def load_targets(path: Path) -> dict[tuple[str, str], dict[str, tuple[float, str]]]:
+    """Read the benchmark bullets directly so the report uses the published limits."""
+    shared = {}
+    tracks = {}
+    family = ""
+    current = shared
+    for line in path.read_text().splitlines():
+        if line.startswith("## "):
+            family = line[3:].lower().removesuffix("v3")
+        elif line.startswith("### "):
+            current = shared.copy()
+            tracks[family, line[4:].lower().replace(" ", "_")] = current
+        elif line.startswith("* `"):
+            match = re.match(r"\* `([^`]+)` (>=|<=|==) `([\d.]+|True|False)`", line)
+            if not match:
+                raise ValueError(f"Unrecognized gate {line}")
+            name, op, value = match.groups()
+            current[name] = (float({"True": "1", "False": "0"}.get(value, value)), op)
+            for extra, target in re.findall(
+                r"`(\w+)` == `([\d.]+)`", line[match.end() :]
+            ):
+                current[extra] = (float(target), "==")
+    if len(tracks) != 6:
+        raise ValueError("Expected six benchmark tracks")
+    return tracks
 
 
-@dataclass(frozen=True)
+@dataclass
 class FieldDiagnosticSummary:
     """Aggregated error decomposition for one document field."""
 
     field: str
-    expected: int
-    whitespace_correct: int
-    numeric_or_format_equivalent: int
-    high_anls_ocr_noise: int
-    selection_error: int
-    missing_prediction: int
-    model_or_boundary_error: int
-    unexpected_when_absent: int
-    anls_mean: float
+    expected: int = 0
+    whitespace_correct: int = 0
+    numeric_or_format_equivalent: int = 0
+    high_anls_ocr_noise: int = 0
+    selection_error: int = 0
+    missing_prediction: int = 0
+    model_or_boundary_error: int = 0
+    unexpected_when_absent: int = 0
+    anls_mean: float = 0
 
 
 class TextEquivalence:
@@ -308,13 +309,83 @@ class RunPlotter:
 class RunAnalyzer:
     """Inspect an OCR experiment directory, generate plots, and write reports."""
 
-    def __init__(self, run_dir: Path, baseline_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        run_dir: Path,
+        baseline_dir: Path | None = None,
+        *,
+        architectural: bool = False,
+        summary_only: bool = False,
+        epoch: int | None = None,
+        baseline_epoch: int | None = None,
+        field: str | None = None,
+        family: str | None = None,
+        task: str | None = None,
+    ) -> None:
+        """Pin the diagnostics and selected epoch before reading any field data."""
+        self.summary_only = summary_only
+        self.architectural = architectural
+        self.baseline_epoch = baseline_epoch
+        self.field = field
+        self.family = family
+        self.task = task
+        self.samples: list[dict[str, str]] = []
         self.run_name = run_dir.name
         self.run_dir = self._metrics_dir(run_dir)
         self.baseline_name = baseline_dir.name if baseline_dir is not None else None
         self.baseline_dir = (
             self._metrics_dir(baseline_dir) if baseline_dir is not None else None
         )
+
+        root = self.run_dir
+        folders = [root / "diagnostics"]
+        if root.name == "output":
+            folders.append(root.parent / "diagnostics")
+        self.diagnostics = next(
+            (
+                d
+                for d in [*(p / "test" for p in folders), *folders, root]
+                if d.is_dir()
+                and any(
+                    (d / f).exists()
+                    for f in (
+                        "document_metrics.jsonl",
+                        "entity_errors.csv",
+                        "document_fields.csv",
+                        "prediction_contract.json",
+                    )
+                )
+            ),
+            root,
+        )
+        if not root.is_dir():
+            raise ValueError(f"Unknown run directory {root}")
+        self.config = self._read_json(root / "config.json") or {}
+        self.metrics = self._read_json(root / "test_metrics.json") or {}
+        self.contract = (
+            self._read_json(self.diagnostics / "prediction_contract.json") or {}
+        )
+        self.selected_epoch = (
+            epoch
+            or self.config.get("selected_epoch")
+            or self.metrics.get("selected_epoch")
+        )
+        self.epoch = self.selected_epoch or self.metrics.get("epoch")
+        self.issues: list[str] = []
+        if (
+            self.epoch is not None
+            and self.metrics.get("epoch", self.epoch) != self.epoch
+        ):
+            self.issues.append("test_epoch_mismatch")
+        if any(
+            x is not None and x != self.epoch
+            for x in (
+                self.config.get("selected_epoch"),
+                self.metrics.get("selected_epoch"),
+            )
+        ):
+            self.issues.append("selected_checkpoint_mismatch")
+        self.targets = load_targets(Path("docs/definitions_of_done.md"))
 
     @staticmethod
     def _metrics_dir(directory: Path) -> Path:
@@ -327,34 +398,49 @@ class RunAnalyzer:
             return root / "output"
         return root
 
+    @cache
     def _document_metrics(self) -> dict[str, Any]:
-        """Read the latest document metrics from the preferred diagnostic split."""
+        """Select one epoch and reject ambiguous multi-epoch exports."""
         path = self._locate_diagnostic_file("document_metrics.jsonl")
-        return (self._read_last_jsonl(path) or {}) if path is not None else {}
+        if not path:
+            return {}
+        selected = None
+        with path.open() as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if self.epoch is not None and row.get("epoch") != self.epoch:
+                    continue
+                if selected is not None:
+                    self.issues.append("ambiguous_diagnostic_epoch")
+                    return {}
+                selected = row
+        if not selected or selected.get("split", "test") != "test":
+            self.issues.append("diagnostic_split_or_epoch_mismatch")
+            return {}
+        self.epoch = selected.get("epoch")
+        return selected
 
     def _is_line_items(self, metrics: dict[str, Any]) -> bool:
         """Identify line-item exports, including exports without a contract file."""
+        if self.task:
+            return self.task == "line_items"
         path = self._locate_diagnostic_file("prediction_contract.json")
         contract = (self._read_json(path) or {}) if path is not None else {}
         return contract.get("mode") == "line_items" or "bipartite_row_f1_2d" in metrics
 
+    @cache
     def _read_json(self, path: Path) -> dict[str, Any] | None:
+        """Reuse a single snapshot of each input file."""
         if not path.is_file():
             return None
         with path.open(encoding="utf-8") as handle:
             return json.load(handle)
 
-    def _read_last_jsonl(self, path: Path) -> dict[str, Any] | None:
-        if not path.is_file():
-            return None
-        last: str | None = None
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                if line.strip():
-                    last = line
-        return json.loads(last) if last is not None else None
-
+    @cache
     def _read_csv_rows(self, path: Path) -> list[dict[str, str]]:
+        """Read only small manifests and history tables into memory."""
         if not path.is_file():
             return []
         with path.open(encoding="utf-8", newline="") as handle:
@@ -362,6 +448,7 @@ class RunAnalyzer:
 
     @staticmethod
     def _slug(value: str) -> str:
+        """Produce a safe path component for report assets."""
         cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", value.strip()).strip("-._")
         return cleaned.lower() or "model"
 
@@ -388,20 +475,34 @@ class RunAnalyzer:
                 return timestamp.strftime("%Y-%m-%d")
         return dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%d")
 
-    def split_counts(self, directory: Path) -> dict[str, set[str]]:
-        """Read document IDs per split when split_manifest.csv is available."""
+    @cache
+    def cohorts(
+        self, directory: Path
+    ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+        """Keep rejected IDs separate and reject duplicate membership."""
         groups: dict[str, set[str]] = {}
+        rejected: dict[str, set[str]] = {}
+        seen = set()
         for row in self._read_csv_rows(directory / "split_manifest.csv"):
-            split = row.get("split", "unknown")
-            doc_id = row.get("document_id", "")
-            if doc_id:
-                groups.setdefault(split, set()).add(doc_id)
-        return groups
+            doc_id = row["document_id"]
+            flag = row.get("accepted", "").lower()
+            if not doc_id or doc_id in seen or flag not in {"true", "false"}:
+                raise ValueError("Invalid or duplicate manifest membership")
+            seen.add(doc_id)
+            (groups if flag == "true" else rejected).setdefault(
+                row["split"], set()
+            ).add(doc_id)
+        return groups, rejected
+
+    def split_counts(self, directory: Path) -> dict[str, set[str]]:
+        """Return accepted IDs by split."""
+        return self.cohorts(directory)[0]
 
     def read_history_rows(self) -> list[dict[str, str]]:
         """Read raw per-epoch training history rows."""
         return self._read_csv_rows(self.run_dir / "history.csv")
 
+    @cache
     def summarize_history(self) -> dict[str, Any] | None:
         """Find best validation F1 and lowest validation loss epochs."""
         rows = self.read_history_rows()
@@ -425,17 +526,96 @@ class RunAnalyzer:
         }
 
     def _locate_diagnostic_file(self, filename: str) -> Path | None:
-        candidates = [
-            self.run_dir / "diagnostics" / "test" / filename,
-            self.run_dir / "diagnostics" / filename,
-            self.run_dir.parent / "diagnostics" / "test" / filename,
-            self.run_dir.parent / "diagnostics" / filename,
-            self.run_dir / filename,
-        ]
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-        return None
+        """Use a single diagnostic directory for this run."""
+        path = self.diagnostics / filename
+        return path if path.is_file() else None
+
+    def diagnostic_rows(self, path: Path) -> Iterator[dict[str, str]]:
+        """Stream the selected checkpoint and keep a bounded diagnostic sample."""
+        self._document_metrics()
+        if self.issues and any(
+            "mismatch" in issue or "ambiguous" in issue for issue in self.issues
+        ):
+            return
+        if self.epoch is None:
+            self.issues.append("unknown_epoch_" + path.name)
+            return
+        with path.open(newline="") as stream:
+            for row in csv.DictReader(stream):
+                if (
+                    row.get("epoch") != str(self.epoch)
+                    or row.get("split", "test") != "test"
+                ):
+                    continue
+                if self.field and (row.get("field") or row.get("label")) != self.field:
+                    continue
+                if len(self.samples) < 5 and row.get("whitespace_match") != "True":
+                    self.samples.append(
+                        {
+                            k: row[k][:100]
+                            for k in (
+                                "document_id",
+                                "field",
+                                "label",
+                                "error_type",
+                                "status",
+                                "predicted_value",
+                            )
+                            if k in row
+                        }
+                    )
+                yield row
+
+    @cache
+    def comparison(self) -> dict[str, Any]:
+        """Require comparable evaluation evidence before calculating a delta."""
+        reasons = []
+        delta = None
+        if self.baseline_dir is None:
+            reasons.append("no_baseline")
+        else:
+            base = RunAnalyzer(self.baseline_dir, epoch=self.baseline_epoch)
+            if self._infer_track(
+                self.config, self._is_line_items(self._document_metrics())
+            ) != base._infer_track(
+                base.config, base._is_line_items(base._document_metrics())
+            ):
+                reasons.append("different_track")
+            left = self.split_counts(self.run_dir)
+            right = base.split_counts(base.run_dir)
+            if not left.get("test") or left != right:
+                reasons.append("cohort_mismatch_or_missing")
+            if self.run_dir == base.run_dir:
+                reasons.append("same_run")
+            if self.metrics.get("metric_contract") in (
+                None,
+                "",
+                "unspecified",
+            ) or self.metrics["metric_contract"] != base.metrics.get("metric_contract"):
+                reasons.append("metric_contract_mismatch_or_missing")
+            if not self.contract or self.contract != base.contract:
+                reasons.append("prediction_contract_mismatch_or_missing")
+            for run in (self, base):
+                doc = run._document_metrics()
+                if (
+                    not run.selected_epoch
+                    or doc.get("epoch") != run.selected_epoch
+                    or run.issues
+                ):
+                    reasons.append("checkpoint_unverified")
+                if doc.get("documents") is not None and doc["documents"] != len(
+                    run.split_counts(run.run_dir).get("test", set())
+                ):
+                    reasons.append("support_mismatch")
+                if "entity_f1" not in run.metrics:
+                    reasons.append("missing_f1")
+                if run.metrics.get("split", "test") != "test":
+                    reasons.append("wrong_split")
+            if not reasons:
+                delta = float(self.metrics["entity_f1"]) - float(
+                    base.metrics["entity_f1"]
+                )
+        return dict(eligible=not reasons, reasons=sorted(set(reasons)), delta=delta)
 
     def _infer_track(
         self, config: dict[str, Any] | None, line_items: bool
@@ -449,21 +629,16 @@ class RunAnalyzer:
         else:
             family = "layoutlm"
         task = "line_items" if line_items else "invoice_body"
-        return family, task
+        return self.family or family, task
 
+    @cache
     def _summarize_entity_errors(self) -> dict[str, dict[str, int]]:
         """Aggregate entity_errors.csv counts by entity label and error_type."""
         path = self._locate_diagnostic_file("entity_errors.csv")
         if path is None:
             return {}
-        rows = self._read_csv_rows(path)
-        if not rows:
-            return {}
-        latest_epoch = max(int(row.get("epoch", "0") or 0) for row in rows)
         summary: dict[str, dict[str, int]] = {}
-        for row in rows:
-            if int(row.get("epoch", "0") or 0) != latest_epoch:
-                continue
+        for row in self.diagnostic_rows(path):
             label = row.get("label") or row.get("field") or "UNKNOWN"
             err_type = row.get("error_type") or "unknown"
             bucket = summary.setdefault(label, {})
@@ -476,7 +651,16 @@ class RunAnalyzer:
         report_path: Path | None = None,
         run_label: str | None = None,
     ) -> dict[str, Any]:
-        """Build a structured machine-readable summary for the improvement-plan skill."""
+        """Reuse the analyzed metrics across the report and standalone handoff."""
+        return {
+            **self._analysis(),
+            "run_name": run_label or self.run_name,
+            "report_path": str(report_path) if report_path else None,
+        }
+
+    @cache
+    def _analysis(self) -> dict[str, Any]:
+        """Compute each benchmark and diagnostic summary once."""
         config = self._read_json(self.run_dir / "config.json") or {}
         test_metrics = self._read_json(self.run_dir / "test_metrics.json") or {}
         doc_metrics = self._document_metrics()
@@ -534,44 +718,89 @@ class RunAnalyzer:
                     doc_metrics["normalized_document_accuracy"]
                 )
 
-        targets = DOD_TARGETS.get((family, task), {})
-        dod_gates: list[dict[str, Any]] = []
-        for metric_name, (threshold, comparator) in targets.items():
-            actual = observed.get(metric_name)
-            if actual is None:
-                continue
-            passed = actual >= threshold if comparator == ">=" else actual <= threshold
-            deficit = (
-                max(0.0, threshold - actual)
-                if comparator == ">="
-                else max(0.0, actual - threshold)
-            )
-            dod_gates.append(
-                {
-                    "metric": metric_name,
-                    "actual": round(actual, 6),
-                    "target": threshold,
-                    "comparator": comparator,
-                    "passed": passed,
-                    "deficit": round(deficit, 6),
-                }
-            )
-        dod_gates.sort(key=lambda item: float(item["deficit"]), reverse=True)
-
-        baseline_delta: float | None = None
-        plateau_triggered = False
-        if self.baseline_dir is not None and "test_entity_f1" in observed:
-            base_test = self._read_json(self.baseline_dir / "test_metrics.json") or {}
-            if "entity_f1" in base_test:
-                baseline_delta = round(
-                    observed["test_entity_f1"] - float(base_test["entity_f1"]), 6
+        targets = self.targets[family, task].copy()
+        if family == "layoutlm" and task == "invoice_body" and config.get("use_crf"):
+            targets["invalid_bio_rate"] = (0, "<=")
+        comparison = self.comparison()
+        baseline_delta = comparison["delta"]
+        eligible = (
+            comparison["eligible"]
+            and self.architectural
+            and family in {"bert", "layoutlm"}
+        )
+        plateau_triggered = round(baseline_delta, 12) < 0.010 if eligible else None
+        gates = []
+        for name, (threshold, op) in targets.items():
+            value = observed.get(name)
+            if value is None:
+                value = next(
+                    (
+                        src[name]
+                        for src in (test_metrics, doc_metrics, config)
+                        if isinstance(src.get(name), (int, float))
+                    ),
+                    None,
                 )
-                plateau_triggered = baseline_delta < 0.010
-
+            status = "UNMEASURED"
+            passed = None
+            deficit = None
+            if " - " in name:
+                lhs, rhs = name.split(" - ")
+                if (
+                    lhs in test_metrics
+                    and rhs in test_metrics
+                    and name.startswith("ocr_word_decoder")
+                ):
+                    value = round(
+                        float(test_metrics[lhs]) - float(test_metrics[rhs]), 12
+                    )
+                elif value is None and self.baseline_dir and "bert_items" in name:
+                    base_config = (
+                        self._read_json(self.baseline_dir / "config.json") or {}
+                    )
+                    if (
+                        "bert"
+                        in str(
+                            base_config.get("model_name", self.baseline_dir.name)
+                        ).lower()
+                    ):
+                        status = "INCOMPARABLE"
+            if self.issues and name not in {
+                "random_seed",
+                "use_official_split",
+                "train_val_vendor_overlap",
+                "use_xy_cut",
+                "window_stride",
+            }:
+                status = "INCOMPARABLE"
+                value = None
+            if value is not None:
+                observed[name] = float(value)
+                passed = {">=": operator.ge, "<=": operator.le, "==": operator.eq}[op](
+                    value, threshold
+                )
+                status = "PASS" if passed else "OPEN"
+                deficit = 0 if passed else round(abs(threshold - value), 6)
+            gates.append(
+                dict(
+                    metric=name,
+                    actual=value,
+                    target=threshold,
+                    comparator=op,
+                    passed=passed,
+                    status=status,
+                    deficit=deficit,
+                )
+            )
+        dod_gates = sorted(
+            gates,
+            key=lambda g: g["deficit"] if g["deficit"] is not None else -1,
+            reverse=True,
+        )
         splits = {k: len(v) for k, v in sorted(self.split_counts(self.run_dir).items())}
         field_summaries = (
             []
-            if line_items
+            if line_items or self.summary_only
             else [
                 {
                     "field": item.field,
@@ -589,11 +818,28 @@ class RunAnalyzer:
         )
 
         return {
-            "schema_version": 1,
-            "run_name": run_label or self.run_name,
+            "schema_version": 2,
+            "comparison": comparison,
+            "metric_contract": test_metrics.get("metric_contract"),
+            "prediction_contract": self.contract.get("version"),
+            "plateau": {
+                "eligible": eligible,
+                "triggered": plateau_triggered,
+                "reason": None
+                if eligible
+                else (
+                    "unverified_architectural_pair"
+                    if not self.architectural
+                    else "incomparable"
+                ),
+            },
+            "rejected": {k: len(v) for k, v in self.cohorts(self.run_dir)[1].items()},
+            "diagnostics": str(self.diagnostics),
+            "epoch": self.epoch,
+            "issues": self.issues,
+            "samples": self.samples,
             "run_dir": str(self.run_dir),
             "baseline_name": self.baseline_name,
-            "report_path": str(report_path) if report_path is not None else None,
             "track": {"family": family, "task": task},
             "splits": splits,
             "history": history,
@@ -601,8 +847,12 @@ class RunAnalyzer:
             "baseline_test_entity_f1_delta": baseline_delta,
             "plateau_triggered_vs_baseline": plateau_triggered,
             "dod_gates": dod_gates,
-            "open_dod_deficits": [gate for gate in dod_gates if not gate["passed"]],
-            "entity_error_counts": self._summarize_entity_errors(),
+            "open_dod_deficits": [
+                gate for gate in dod_gates if gate["status"] != "PASS"
+            ],
+            "entity_error_counts": {}
+            if self.summary_only
+            else self._summarize_entity_errors(),
             "line_item_error_decomposition": (
                 doc_metrics.get("error_decomposition", {}) if line_items else {}
             ),
@@ -615,98 +865,67 @@ class RunAnalyzer:
             },
         }
 
+    @cache
     def decompose_fields(self) -> list[FieldDiagnosticSummary]:
         """Classify document field outcomes into OCR/format, selection, and model buckets."""
         path = self._locate_diagnostic_file("document_fields.csv")
         if path is None:
             return []
-        rows = self._read_csv_rows(path)
-        if not rows or "bipartite_row_f1_2d" in rows[0]:
-            return []
-        latest_epoch = max(int(row.get("epoch", "0")) for row in rows)
-        active = [row for row in rows if int(row.get("epoch", "0")) == latest_epoch]
-
-        by_field: dict[str, list[dict[str, str]]] = {}
-        for row in active:
-            by_field.setdefault(row["field"], []).append(row)
-
-        summaries: list[FieldDiagnosticSummary] = []
-        for field, items in by_field.items():
+        groups: dict[str, FieldDiagnosticSummary] = {}
+        for item in self.diagnostic_rows(path):
+            field = item["field"]
+            stats = groups.setdefault(field, FieldDiagnosticSummary(field))
             is_amount = field in {"subtotal.total", "subtotal.tax"}
-            expected = 0
-            ws_ok = 0
-            fmt_eq = 0
-            high_anls = 0
-            sel_err = 0
-            missing = 0
-            model_err = 0
-            unexpected = 0
-            anls_scores: list[float] = []
+            is_expected = item.get("expected") == "True"
+            pred = item.get("predicted_value") or None
+            status = item.get("status", "")
+            if not is_expected:
+                if status == "unexpected":
+                    stats.unexpected_when_absent += 1
+                continue
 
-            for item in items:
-                is_expected = item.get("expected") == "True"
-                pred = item.get("predicted_value") or None
-                status = item.get("status", "")
-                if not is_expected:
-                    if status == "unexpected":
-                        unexpected += 1
-                    continue
+            stats.expected += 1
+            accepted_raw = item.get("accepted_reference_values", "[]")
+            accepted: list[str] = json.loads(accepted_raw) if accepted_raw else []
+            if not accepted and item.get("reference_value"):
+                accepted = [item["reference_value"]]
 
-                expected += 1
-                accepted_raw = item.get("accepted_reference_values", "[]")
-                accepted: list[str] = json.loads(accepted_raw) if accepted_raw else []
-                if not accepted and item.get("reference_value"):
-                    accepted = [item["reference_value"]]
+            anls = TextEquivalence.best_anls(pred, accepted)
+            stats.anls_mean += anls
 
-                anls = TextEquivalence.best_anls(pred, accepted)
-                anls_scores.append(anls)
+            if item.get("whitespace_match") == "True":
+                stats.whitespace_correct += 1
+                continue
+            if item.get("candidate_recovered") == "True":
+                stats.selection_error += 1
+                continue
+            if status == "missing" or not pred:
+                stats.missing_prediction += 1
+                continue
 
-                if item.get("whitespace_match") == "True":
-                    ws_ok += 1
-                    continue
-                if item.get("candidate_recovered") == "True":
-                    sel_err += 1
-                    continue
-                if status == "missing" or not pred:
-                    missing += 1
-                    continue
-
-                pred_alnum = TextEquivalence.compact_alnum(pred)
-                alnum_match = bool(pred_alnum) and any(
-                    pred_alnum == TextEquivalence.compact_alnum(ref) for ref in accepted
-                )
-                amount_match = False
-                if is_amount:
-                    pred_dec = TextEquivalence.canonical_amount(pred)
-                    amount_match = pred_dec is not None and any(
-                        pred_dec == TextEquivalence.canonical_amount(ref)
-                        for ref in accepted
-                    )
-
-                if alnum_match or amount_match:
-                    fmt_eq += 1
-                elif anls >= 0.90:
-                    high_anls += 1
-                else:
-                    model_err += 1
-
-            summaries.append(
-                FieldDiagnosticSummary(
-                    field=field,
-                    expected=expected,
-                    whitespace_correct=ws_ok,
-                    numeric_or_format_equivalent=fmt_eq,
-                    high_anls_ocr_noise=high_anls,
-                    selection_error=sel_err,
-                    missing_prediction=missing,
-                    model_or_boundary_error=model_err,
-                    unexpected_when_absent=unexpected,
-                    anls_mean=sum(anls_scores) / len(anls_scores)
-                    if anls_scores
-                    else 0.0,
-                )
+            pred_alnum = TextEquivalence.compact_alnum(pred)
+            alnum_match = bool(pred_alnum) and any(
+                pred_alnum == TextEquivalence.compact_alnum(ref) for ref in accepted
             )
-        return summaries
+            amount_match = False
+            if is_amount:
+                pred_dec = TextEquivalence.canonical_amount(pred)
+                amount_match = pred_dec is not None and any(
+                    pred_dec == TextEquivalence.canonical_amount(ref)
+                    for ref in accepted
+                )
+
+            if alnum_match or amount_match:
+                stats.numeric_or_format_equivalent += 1
+            elif anls >= 0.90:
+                stats.high_anls_ocr_noise += 1
+            else:
+                stats.model_or_boundary_error += 1
+
+        for stats in groups.values():
+            if stats.expected:
+                stats.anls_mean /= stats.expected
+        return list(groups.values())
 
     def generate_plots(self, plot_dir: Path) -> dict[str, Path]:
         """Generate all available diagnostic charts into plot_dir."""
@@ -793,7 +1012,12 @@ class RunAnalyzer:
         doc_metrics = self._document_metrics()
         line_items = self._is_line_items(doc_metrics)
 
-        if doc_metrics and history is not None and not line_items:
+        if (
+            doc_metrics
+            and history is not None
+            and not line_items
+            and self.selected_epoch is None
+        ):
             eval_epoch = doc_metrics.get("epoch")
             if eval_epoch and eval_epoch != history["best_val_f1_epoch"]:
                 lines.append(
@@ -812,7 +1036,11 @@ class RunAnalyzer:
                 ]
             )
 
-        if test_metrics is not None:
+        if (
+            test_metrics is not None
+            and {"entity_precision", "entity_recall", "entity_f1"}
+            <= test_metrics.keys()
+        ):
             lines.extend(
                 [
                     f"- **Test metric contract**: `{test_metrics.get('metric_contract')}`",
@@ -820,7 +1048,7 @@ class RunAnalyzer:
                     f"R=`{test_metrics['entity_recall']:.2%}` F1=`{test_metrics['entity_f1']:.2%}`",
                 ]
             )
-            if self.baseline_dir is not None:
+            if self.baseline_dir is not None and self.comparison()["eligible"]:
                 base_test = self._read_json(self.baseline_dir / "test_metrics.json")
                 if base_test is not None and "entity_f1" in base_test:
                     delta = test_metrics["entity_f1"] - base_test["entity_f1"]
@@ -851,7 +1079,7 @@ class RunAnalyzer:
 
         if line_items and doc_metrics:
             lines.extend(self._format_line_items(doc_metrics, h2, plot_links))
-        elif doc_metrics:
+        elif doc_metrics and "occurrences" in doc_metrics:
             occ = doc_metrics["occurrences"]
             doc_summary = (
                 f"- **Documents**: `{doc_metrics['documents']}` | "
@@ -950,12 +1178,15 @@ class RunAnalyzer:
                 ]
             )
             for gate in gates:
-                status = "PASS" if gate["passed"] else "OPEN"
+                actual = gate["actual"]
+                gap = gate["deficit"]
                 lines.append(
-                    f"| `{gate['metric']}` | {gate['actual']:.2%} | "
-                    f"{gate['comparator']} {gate['target']:.2%} | "
-                    f"{gate['deficit']:.2%} | **{status}** |"
+                    f"| {gate['metric']} | {actual if actual is not None else '—'} | {gate['comparator']} {gate['target']} | {gap if gap is not None else '—'} | **{gate['status']}** |"
                 )
+        lines.append(
+            f"Comparison issues — {', '.join(handoff['comparison']['reasons'] + handoff['issues']) or 'none'}"
+        )
+        lines.append(f"Rejected IDs by split — {handoff['rejected']}")
         lines.append("")
         return lines
 
@@ -967,7 +1198,7 @@ class RunAnalyzer:
         lines = [
             f"{heading} Line-Item Summary (epoch `{metrics.get('epoch')}`)",
             "",
-            f"- Documents — {metrics['documents']:,}",
+            f"- Documents — {metrics.get('documents', 'unknown')}",
         ]
         for key, label in (
             ("bipartite_row_f1_2d", "Mean document row F1"),
@@ -1090,13 +1321,63 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional standalone output path for the structured planning handoff JSON.",
     )
-    return parser.parse_args()
+    parser.add_argument("--mode", choices=["summary", "diagnose", "report"])
+    parser.add_argument("--field")
+    parser.add_argument("--family", choices=["bert", "layoutlm", "mt5"])
+    parser.add_argument("--task", choices=["invoice_body", "line_items"])
+    parser.add_argument("--epoch", type=int)
+    parser.add_argument("--baseline-epoch", type=int)
+    parser.add_argument(
+        "--architectural-pair",
+        action="store_true",
+        help="Confirm consecutive architectural runs selected on validation.",
+    )
+    args = parser.parse_args()
+    if args.field and args.mode != "diagnose":
+        parser.error("--field requires --mode diagnose")
+    if args.mode == "diagnose" and (args.handoff_json or args.reports_dir):
+        parser.error("A field diagnosis cannot replace a full export")
+    if args.mode == "report" and not args.reports_dir:
+        args.reports_dir = Path("docs/reports")
+    return args
 
 
 def main() -> None:
     """Entry point for CLI execution."""
     args = parse_args()
-    analyzer = RunAnalyzer(args.run_dir, args.baseline_dir)
+    analyzer = RunAnalyzer(
+        args.run_dir,
+        args.baseline_dir,
+        architectural=args.architectural_pair,
+        summary_only=args.mode == "summary"
+        and not args.handoff_json
+        and not args.reports_dir,
+        epoch=args.epoch,
+        baseline_epoch=args.baseline_epoch,
+        field=args.field,
+        family=args.family,
+        task=args.task,
+    )
+    if args.mode in {"summary", "diagnose"}:
+        data = analyzer.build_planning_handoff()
+        keys = [
+            "track",
+            "splits",
+            "rejected",
+            "epoch",
+            "issues",
+            "comparison",
+            "plateau",
+            "observed_metrics",
+        ]
+        if args.mode == "diagnose":
+            keys += [
+                "samples",
+                "entity_error_counts",
+                "body_field_decomposition",
+                "line_item_error_decomposition",
+            ]
+        print(json.dumps({k: data[k] for k in keys}, separators=(",", ":")))
     if args.handoff_json is not None:
         args.handoff_json.parent.mkdir(parents=True, exist_ok=True)
         payload = analyzer.build_planning_handoff(run_label=args.run_label)
@@ -1114,7 +1395,7 @@ def main() -> None:
         print(f"Report written: {report_path}")
         for name, path in sorted(plots.items()):
             print(f"Plot ({name}): {path}")
-    elif args.handoff_json is None:
+    elif args.handoff_json is None and not args.mode:
         print(analyzer.format_report())
 
 

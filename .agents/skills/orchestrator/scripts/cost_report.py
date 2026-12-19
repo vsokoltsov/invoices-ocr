@@ -207,6 +207,7 @@ class WorkflowDirectoryScanner:
                 path
                 for path in entry.rglob("*")
                 if path.is_file()
+                and path.name != "cost.json"
                 and not any(ignored in path.parts for ignored in self.IGNORED_SUBDIRS)
             ]
             if not files:
@@ -214,6 +215,8 @@ class WorkflowDirectoryScanner:
             mtimes = [path.stat().st_mtime for path in files]
             timestamps = list(mtimes)
             for json_file in entry.glob("*.json"):
+                if json_file.name == "cost.json":
+                    continue
                 try:
                     payload = json.loads(json_file.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -233,6 +236,13 @@ class WorkflowDirectoryScanner:
                 for path in entry.iterdir()
                 if "review" in path.name and path.suffix == ".json"
             )
+            state_path = entry / "native-state.json"
+            if state_path.exists():
+                state = json.loads(state_path.read_text())
+                start = TimestampParser.parse(state.get("started_at"))
+                end = TimestampParser.parse(state.get("finished_at"))
+                if start is not None:
+                    timestamps = [start, end or datetime.now(UTC).timestamp()]
             windows[entry.name] = WorkflowWindow(
                 workflow_id=entry.name,
                 start_ts=min(timestamps),
@@ -873,7 +883,7 @@ class CostReportFormatter:
                 return "sandbox_blocked_logs"
             if row is None:
                 return "unknown_workflow"
-            return "ok"
+            return "ok" if target_turns else "unavailable"
         if warnings and grand_total.turns == 0:
             return "sandbox_blocked_logs"
         return "ok"
@@ -896,6 +906,8 @@ class CostReportFormatter:
             warnings=warnings,
             workflow_filter=workflow_filter,
         )
+        if status in {"unavailable", "unknown_workflow"}:
+            return f"COST workflow={label} status={status} json={json_label}\n"
         if status == "sandbox_blocked_logs":
             flag = f" --workflow-id {workflow_filter}" if workflow_filter else ""
             terminal_cmd = (
@@ -1082,6 +1094,10 @@ class CostReportCLI:
             default=home / ".claude/projects",
             help="Path to Claude Code project transcripts root.",
         )
+        parser.add_argument("--host", choices=["codex", "agy", "claude", "all"])
+        parser.add_argument(
+            "--attempt", help="Select an archived attempt of --workflow-id."
+        )
         parser.add_argument(
             "--pricing-json",
             type=Path,
@@ -1122,22 +1138,114 @@ class CostReportCLI:
         windows = WorkflowDirectoryScanner(wf_root).scan()
         known_ids = set(windows.keys())
 
-        codex_threads, w1 = CodexLogParser(
-            args.codex_dir, repo_root, known_ids
-        ).parse_all()
-        agy_threads, w2 = AntigravityLogParser(
-            args.agy_brain_dir, repo_root, known_ids
-        ).parse_all()
-        claude_threads, w3 = ClaudeLogParser(
-            args.claude_dir, repo_root, known_ids
-        ).parse_all()
-        warnings = [*w1, *w2, *w3]
-
-        aggregator = WorkflowCostAggregator(windows, pricing)
-        rows, other_row, by_model, grand_total = aggregator.aggregate(
-            [*codex_threads, *agy_threads, *claude_threads]
+        state: dict[str, Any] = {}
+        if args.workflow_id in windows:
+            folder = wf_root / args.workflow_id
+            path = folder / "native-state.json"
+            if args.attempt:
+                if not args.attempt.isdigit():
+                    raise ValueError("Invalid attempt")
+                archived = folder / f"attempt-{args.attempt}.json"
+                if archived.exists():
+                    path = archived
+            if path.exists():
+                state = json.loads(path.read_text())
+        if args.attempt and state.get("attempt") != args.attempt:
+            raise ValueError("Unknown attempt")
+        host = args.host or state.get("host") or "all"
+        threads: list[AgentThread] = []
+        warnings: list[str] = []
+        for name, reader in [
+            ("codex", CodexLogParser(args.codex_dir, repo_root, known_ids)),
+            ("agy", AntigravityLogParser(args.agy_brain_dir, repo_root, known_ids)),
+            ("claude", ClaudeLogParser(args.claude_dir, repo_root, known_ids)),
+        ]:
+            if host in {"all", name}:
+                found, issues = reader.parse_all()
+                threads.extend(found)
+                warnings.extend(issues)
+        stages: dict[str, BucketSummary] = {}
+        expected = set(state.get("threads", {}).values())
+        start = TimestampParser.parse(state.get("started_at"))
+        end = (
+            TimestampParser.parse(state.get("finished_at"))
+            or datetime.now(UTC).timestamp()
         )
-
+        matched = set()
+        estimated = False
+        if start is not None and args.workflow_id:
+            # Attribute each turn separately when an agent spans attempts.
+            selected = []
+            events = [
+                (TimestampParser.parse(e["at"]), e["action"])
+                for e in state.get("events", [])
+            ]
+            for thread in threads:
+                direct = thread.thread_id in expected
+                if not direct and (
+                    expected or args.workflow_id not in thread.mentioned_workflows
+                ):
+                    continue
+                turns = [
+                    t
+                    for t in thread.turns
+                    if t.timestamp is not None and start <= t.timestamp <= end
+                ]
+                if not turns:
+                    continue
+                matched.add(thread.thread_id)
+                estimated |= not direct
+                thread.turns = turns
+                thread.mentioned_workflows = {args.workflow_id}
+                selected.append(thread)
+                for turn in turns:
+                    stage = "implementation"
+                    for at, action in events:
+                        if at is None or turn.timestamp is None or at > turn.timestamp:
+                            continue
+                        if action == "validate":
+                            stage = (
+                                "review"
+                                if state.get("mode") != "direct"
+                                else "finalization"
+                            )
+                        elif action == "worker-exit":
+                            stage = "recovery"
+                        elif action == "review":
+                            stage = "fixes"
+                        elif action in {"complete-phase", "reconcile"}:
+                            stage = "implementation"
+                    stages.setdefault(stage, BucketSummary()).add_turn(turn, pricing)
+            threads = selected
+            windows = {
+                args.workflow_id: WorkflowWindow(
+                    args.workflow_id,
+                    start,
+                    end,
+                    windows[args.workflow_id].saved_worker_artifacts,
+                    windows[args.workflow_id].saved_review_artifacts,
+                )
+            }
+        aggregator = WorkflowCostAggregator(windows, pricing)
+        rows, other_row, by_model, grand_total = aggregator.aggregate(threads)
+        target = rows.get(args.workflow_id)
+        turns = target.summary.turns if target else grand_total.turns
+        required_roles = {"parent"}
+        if state.get("mode") in {"reviewed", "delegated"}:
+            required_roles.add("reviewer")
+        if state.get("mode") == "delegated":
+            required_roles.add("worker")
+        quality = (
+            "unavailable"
+            if not turns
+            else "partial"
+            if warnings
+            or expected - matched
+            or (expected and required_roles - set(state.get("threads", {})))
+            else "estimated"
+            if estimated or not expected
+            else "exact"
+        )
         status = CostReportFormatter.resolve_workflow_status(
             rows=rows,
             grand_total=grand_total,
@@ -1153,6 +1261,11 @@ class CostReportCLI:
                 else (BucketSummary() if args.workflow_id else grand_total)
             )
             payload = {
+                "attempt": state.get("attempt"),
+                "attribution": quality,
+                "estimated_stages": {
+                    name: asdict(bucket) for name, bucket in stages.items()
+                },
                 "repo_root": str(repo_root),
                 "generated_at": datetime.now(UTC).isoformat(),
                 "status": status,
@@ -1228,6 +1341,8 @@ class CostReportCLI:
                 workflow_filter=args.workflow_id,
                 show_details=args.details,
             )
+        if args.compact:
+            output_text = output_text.rstrip() + f" attribution={quality}\n"
         sys.stdout.write(output_text)
         return 0
 

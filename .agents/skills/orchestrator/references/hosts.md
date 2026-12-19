@@ -1,0 +1,9 @@
+# Host adapters
+
+Select the configured profile and role. Respect the host tool schema and available models. Use inheritance if overrides are unavailable. Record actual thread IDs when exposed.
+
+- Codex. Use `spawn_agent` with `fork_turns="none"` and a self-contained assignment. Omit inherited model names. Use supported `reasoning_effort` only when permitted. Use `send_message` for active work and `followup_task` to restart idle agents. Reuse an existing role after checking its status.
+- Claude Code. Use Agent with the configured Claude option. Resume the returned agent ID when supported.
+- Antigravity. Use the available worker or research role and resume its conversation.
+
+Use a persistent agent only within the same plan and role. Never ask a worker to coordinate other agents. Use the reviewer effort for the first review and delta effort for later checks.

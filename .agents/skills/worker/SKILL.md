@@ -1,28 +1,12 @@
 ---
 name: worker
-description: Implement an approved plan or fix specified review findings in the OCR repository.
+description: Implement a specific OCR phase or resolve identified findings when delegated by a parent.
 ---
 
-# Worker
+# Implement assigned work
 
-Implement only the supplied approved plan, selected plan items, or saved review findings. This skill runs standalone or as the persistent implementation role inside the [orchestrator](../orchestrator/SKILL.md) workflow.
+The parent manages delegation, state, validation and review. Work directly on the assigned items. Read project rules and applicable language guidelines once. Inspect the requested plan sections, affected symbols, tests and user edits. Preserve unrelated work. Do not commit or publish.
 
-## Execution Rules
+Complete the phase, including tests and applicable [documentation](../documentation/SKILL.md). Format edited files. Use focused checks for debugging or when requested. Leave the full gate to the parent.
 
-1. **Cohesive Single-Pass Delivery**:
-   - Read `AGENTS.md` and the language guideline skill (`python-guidelines` for `.py` files) once at the start of the thread.
-   - Inspect `git status --short` and preserve pre-existing user changes. Do not commit, push, publish, or deploy.
-   - Complete **all** assigned in-scope items—including tests, run scripts, and `docs/` updates when included in scope—before returning. Do not stop after one sub-item with a `"partial"` handoff unless blocked by a concrete error or missing user decision.
-2. **Scoped Self-Checks Only (No Full Test Suite)**:
-   - Run fast checks **only** on the specific files you edited:
-     ```bash
-     rtk uv run ruff format <edited_py_files>
-     rtk uv run ruff check <edited_py_files>
-     rtk uv run ty check <edited_py_files>
-     rtk uv run pytest -q <touched_test_files>
-     ```
-   - Never run full-repository `pytest -q` or `ruff format --check .` inside a worker turn when dispatched by the orchestrator; full suite validation runs once in the parent validation stage.
-3. **Fix Handling on Persistent Threads**:
-   - When messaged on an existing worker thread with validation failures or review findings, read only the newly affected lines (skipping files already in your thread context), preserve each finding `id`, and report each as `fixed`, `not_applicable`, or `open`.
-4. **Compact Result Artifact**:
-   - When a writable `.workflow/<id>/` directory is supplied, write the next versioned `worker-N.json` (never overwriting prior files) with `schema_version`, `workflow_id`, `timestamp`, `role`, `status` (`IMPLEMENTED`, `BLOCKED`, or `FAILED`), `summary`, `changed_files`, `completed_items`, `fixed_findings`, `known_limitations`, and `blockers`. Return a concise summary in your reply.
+Return a compact object with `completed`, `remaining`, `evidence` and `blockers`. Use item IDs and file locations. Write it to the assigned path when supplied. For fixes retain finding IDs. Give the exact error and affected path for any blocker. Continue independent work. Never abandon the phase because of its size.

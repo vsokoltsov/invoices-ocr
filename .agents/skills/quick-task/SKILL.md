@@ -1,16 +1,10 @@
 ---
 name: quick-task
-description: Run a low-cost Codex worker for a self-contained repository question or small edit, such as finding a CLI command or changing one option. Use when the task needs little planning.
+description: Answer a narrow repository question or make a small isolated edit directly.
 ---
 
 # Quick task
 
-Pass the user's request and any necessary context directly to the launcher. Use `ask` for questions, including requests to show commands. Use `edit` for requested changes. The worker inspects the repository, does the work, and verifies its edits.
+Use a focused search or read in the current session. Make requested edits directly and follow project checks. Report the answer or change briefly.
 
-From the repository root, run the launcher once with the task as one literal argument. For example:
-
-```sh
-.agents/skills/quick-task/scripts/run ask 'Which command runs the project type checker?'
-```
-
-Wait for the worker and return its final answer. If it fails, report the error. Leave planning and repository inspection to the worker. A user can also run the launcher directly from a shell to skip the orchestrator.
+Use `.agents/skills/quick-task/scripts/run ask 'question'` or `run edit 'task'` only for an explicitly requested separate worker or standalone terminal use. Pass a literal argument. The launcher reads the quick task profile from orchestrator configuration. If it fails, inspect the worktree and finish directly when possible.

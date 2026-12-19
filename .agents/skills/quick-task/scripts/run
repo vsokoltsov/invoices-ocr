@@ -13,8 +13,16 @@ case "$1" in
 esac
 
 cd "$(dirname "$0")/../../../.."
-exec rtk proxy codex exec --ephemeral -m gpt-6-luna \
-    -c 'model_reasoning_effort="low"' -s "$sandbox" -- \
+settings=$(rtk proxy python3 -c '
+import json
+from pathlib import Path
+config = json.loads(Path(".agents/skills/orchestrator/config.json").read_text())["quick_task"]
+print(config["model"], config["effort"])
+')
+model=${QUICK_TASK_MODEL:-${settings% *}}
+effort=${QUICK_TASK_EFFORT:-${settings##* }}
+exec rtk proxy codex exec --ephemeral -m "$model" \
+    -c "model_reasoning_effort=\"$effort\""  -s "$sandbox" -- \
     "You are the quick-task worker. Handle the request directly without delegation. Follow the project instructions. Answer concisely.
 
 Request:

@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -24,6 +26,8 @@ class WorktreeFingerprint:
     unstaged_diff_sha256: str
     changed_files: list[str]
     untracked_hashes: dict[str, str]
+    changes: dict[str, list[str]]
+    file_hashes: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,7 @@ class ValidationReport:
     checks: list[CheckOutcome]
     plan_path: str | None = None
     plan_sha256: str | None = None
+    identity: str | None = None
 
 
 class WorktreeInspector:
@@ -68,15 +73,15 @@ class WorktreeInspector:
 
     def _is_excluded(self, relative_path: str) -> bool:
         """Return True when a relative path belongs to ignored or excluded prefixes."""
-        normalized = relative_path.lstrip("./")
+        normalized = relative_path.removeprefix("./")
         if any(
             normalized == prefix.rstrip("/") or normalized.startswith(prefix)
             for prefix in IGNORED_PREFIXES
         ):
             return True
         return any(
-            normalized == item.rstrip("/")
-            or normalized.startswith(f"{item.rstrip('/')}/")
+            normalized == item.removeprefix("./").rstrip("/")
+            or normalized.startswith(f"{item.removeprefix('./').rstrip('/')}/")
             for item in self.excluded_paths
         )
 
@@ -93,29 +98,39 @@ class WorktreeInspector:
     def fingerprint(self) -> WorktreeFingerprint:
         """Compute commit SHA, diff SHA-256 digests, and untracked object hashes."""
         head = self._git_bytes(["rev-parse", "HEAD"]).decode("utf-8").strip()
-        staged_names = [
-            path
-            for path in self._git_bytes(["diff", "--cached", "--name-only", "-z"])
-            .decode("utf-8")
-            .split("\0")
-            if path and not self._is_excluded(path)
-        ]
-        unstaged_names = [
-            path
-            for path in self._git_bytes(["diff", "--name-only", "-z"])
-            .decode("utf-8")
-            .split("\0")
-            if path and not self._is_excluded(path)
-        ]
+        changes: dict[str, list[str]] = {
+            k: [] for k in ("added", "modified", "deleted", "renamed", "untracked")
+        }
+        tracked = set()
+        for flags in ([], ["--cached"]):
+            fields = iter(
+                self._git_bytes(["diff", *flags, "--name-status", "-M", "-z"])
+                .decode()
+                .split("\0")
+            )
+            for status in fields:
+                if not status:
+                    break
+                path = next(fields)
+                if status.startswith("R"):
+                    old, path = path, next(fields)
+                    if not self._is_excluded(old):
+                        tracked.add(old)
+                if self._is_excluded(path):
+                    continue
+                tracked.add(path)
+                kind = {"R": "renamed", "A": "added", "D": "deleted"}.get(
+                    status[0], "modified"
+                )
+                changes[kind].append(path)
+        names = sorted(tracked)
         staged_diff = (
-            self._git_bytes(["diff", "--cached", "--binary", "--", *staged_names])
-            if staged_names
+            self._git_bytes(["diff", "--cached", "--binary", "--", *names])
+            if names
             else b""
         )
         unstaged_diff = (
-            self._git_bytes(["diff", "--binary", "--", *unstaged_names])
-            if unstaged_names
-            else b""
+            self._git_bytes(["diff", "--binary", "--", *names]) if names else b""
         )
         untracked_raw = (
             self._git_bytes(["ls-files", "--others", "--exclude-standard", "-z"])
@@ -129,23 +144,26 @@ class WorktreeInspector:
             and not self._is_excluded(path)
             and (self.repo_root / path).is_file()
         )
-        untracked_hashes: dict[str, str] = {}
-        for path in untracked_files:
-            digest = (
-                self._git_bytes(["hash-object", "--no-filters", "--", path])
-                .decode("utf-8")
-                .strip()
-            )
-            untracked_hashes[path] = digest
-        changed = sorted(set(staged_names) | set(unstaged_names) | set(untracked_files))
+        changes["untracked"] = untracked_files
+        changed = sorted(tracked.union(untracked_files))
+        hashes = {}
+        for path in changed:
+            file = self.repo_root / path
+            if file.is_symlink():
+                hashes[path] = "link:" + os.readlink(file)
+            elif file.is_file():
+                with file.open("rb") as stream:
+                    hashes[path] = hashlib.file_digest(stream, "sha256").hexdigest()
+            else:
+                hashes[path] = "absent"
         return WorktreeFingerprint(
             head_commit=head,
             staged_diff_sha256=hashlib.sha256(staged_diff).hexdigest(),
             unstaged_diff_sha256=hashlib.sha256(unstaged_diff).hexdigest(),
-            changed_files=[
-                path for path in changed if (self.repo_root / path).exists()
-            ],
-            untracked_hashes=untracked_hashes,
+            changed_files=changed,
+            changes={k: sorted(set(v)) for k, v in changes.items()},
+            file_hashes=hashes,
+            untracked_hashes={p: hashes[p] for p in untracked_files},
         )
 
     def select_test_targets(self, changed_files: list[str]) -> list[str]:
@@ -184,6 +202,8 @@ class WorkflowValidator:
         self.inspector = inspector
         self.plan_path = plan_path
         self.plan_sha256 = plan_sha256
+        self.test_targets: list[str] = []
+        self.use_cache = False
 
     @staticmethod
     def compute_plan_identity(plan_path: Path | None) -> tuple[str | None, str | None]:
@@ -215,10 +235,12 @@ class WorkflowValidator:
         for artifact in candidates:
             try:
                 payload = json.loads(artifact.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
+            except (OSError, json.JSONDecodeError) as error:
+                raise ValueError(
+                    f"Cannot verify plan identity in {artifact}"
+                ) from error
             if not isinstance(payload, dict):
-                continue
+                raise ValueError(f"Invalid state in {artifact}")
             recorded_sha = payload.get("plan_sha256")
             if isinstance(recorded_sha, str) and recorded_sha != self.plan_sha256:
                 raise ValueError(
@@ -305,7 +327,11 @@ class WorkflowValidator:
         """Assemble the check command list for the selected validation tier."""
         if mode in {"fingerprint", "preflight"}:
             return []
-        active = explicit_files or changed_files
+        active = [
+            p
+            for p in (explicit_files or changed_files)
+            if (self.repo_root / p).is_file()
+        ]
         py_files = [path for path in active if path.endswith(".py")]
         sh_files = [path for path in active if path.endswith(".sh")]
         commands: list[tuple[str, list[str], int]] = []
@@ -326,8 +352,13 @@ class WorkflowValidator:
                     ("ty_check", ["uv", "run", "ty", "check", *py_files], 300)
                 )
             if sh_files:
-                commands.append(("shell_syntax", ["bash", "-n", *sh_files], 120))
-            test_targets = self.inspector.select_test_targets(active)
+                commands.extend(
+                    (f"shell_{i}", ["bash", "-n", "--", path], 120)
+                    for i, path in enumerate(sh_files, 1)
+                )
+            test_targets = self.test_targets or self.inspector.select_test_targets(
+                explicit_files or changed_files
+            )
             if test_targets:
                 commands.append(
                     ("pytest_scoped", ["uv", "run", "pytest", "-q", *test_targets], 600)
@@ -347,7 +378,10 @@ class WorkflowValidator:
             )
         commands.append(("ty_check", ["uv", "run", "ty", "check", "."], 300))
         if sh_files:
-            commands.append(("shell_syntax", ["bash", "-n", *sh_files], 120))
+            commands.extend(
+                (f"shell_{i}", ["bash", "-n", "--", path], 120)
+                for i, path in enumerate(sh_files, 1)
+            )
         commands.append(("pytest_full", ["uv", "run", "pytest", "-q"], 900))
         return commands
 
@@ -357,11 +391,59 @@ class WorkflowValidator:
         """Run the requested mode, verify worktree stability, and write artifacts."""
         self.verify_plan_isolation()
         before = self.inspector.fingerprint()
+        if mode in {"final", "scoped"}:
+            cache = Path(os.environ.get("UV_CACHE_DIR", Path.home() / ".cache/uv"))
+            try:
+                cache.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=cache):
+                    pass
+            except OSError:
+                os.environ["UV_CACHE_DIR"] = str(self.repo_root / ".workflow/uv-cache")
+        specs = self._build_commands(mode, before.changed_files, explicit_files)
+        identity = hashlib.sha256(
+            json.dumps(
+                [
+                    asdict(before),
+                    mode,
+                    specs,
+                    self.plan_sha256,
+                    sys.version,
+                    sys.executable,
+                    os.environ.get("PATH"),
+                    sorted(
+                        (key, value)
+                        for key, value in os.environ.items()
+                        if key not in {"_", "SHLVL", "OLDPWD", "PWD", "TERM_SESSION_ID"}
+                    ),
+                    hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                    (self.repo_root / ".venv").stat().st_mtime_ns
+                    if (self.repo_root / ".venv").exists()
+                    else None,
+                ],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        if self.use_cache and self.workflow_dir and specs:
+            for prior in sorted(
+                self.workflow_dir.glob("validation-*.json"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            ):
+                previous = json.loads(prior.read_text())
+                if (
+                    previous.get("identity") == identity
+                    and previous["status"] == "PASS"
+                ):
+                    previous.update(
+                        checks=[CheckOutcome(**v) for v in previous["checks"]],
+                        fingerprint_before=before,
+                        fingerprint_after=before,
+                    )
+                    return ValidationReport(**previous), prior
         prefix = "preflight" if mode == "preflight" else "validation"
         json_path, log_dir = (
             (None, None) if mode == "fingerprint" else self._next_attempt_dir(prefix)
         )
-        specs = self._build_commands(mode, before.changed_files, explicit_files)
         outcomes = [
             self._run_check(name, cmd, timeout_seconds, log_dir)
             for name, cmd, timeout_seconds in specs
@@ -370,6 +452,8 @@ class WorkflowValidator:
         stable = before == after
         if not stable:
             overall = "BLOCKED"
+        elif mode == "scoped" and not outcomes:
+            overall = "NO_CHECKS"
         elif any(item.status == "BLOCKED" for item in outcomes):
             overall = "BLOCKED"
         elif any(item.status == "FAIL" for item in outcomes):
@@ -378,7 +462,8 @@ class WorkflowValidator:
             overall = "PASS"
 
         report = ValidationReport(
-            schema_version=1,
+            identity=identity,
+            schema_version=2,
             workflow_id=self.workflow_id,
             timestamp=datetime.now(UTC).isoformat(),
             role="validation",
@@ -447,6 +532,9 @@ class ValidationCLI:
             default=(),
             help="Explicit relative paths to check instead of auto-detected git changes.",
         )
+        parser.add_argument("--tests", nargs="+", default=[])
+        parser.add_argument("--compact", action="store_true")
+        parser.add_argument("--reuse", action="store_true")
         return parser
 
     @classmethod
@@ -482,6 +570,8 @@ class ValidationCLI:
             plan_path=resolved_plan,
             plan_sha256=plan_sha256,
         )
+        validator.test_targets = args.tests
+        validator.use_cache = args.reuse
         try:
             report, artifact_path = validator.run(args.mode, list(args.files))
         except ValueError as error:
@@ -514,7 +604,32 @@ class ValidationCLI:
                 for item in report.checks
             ],
         }
-        sys.stdout.write(json.dumps(compact_summary, indent=2) + "\n")
+        if args.compact:
+            compact_summary = {
+                "id": workflow_id,
+                "status": report.status,
+                "files": len(report.fingerprint_after.changed_files),
+                "checks": len(report.checks),
+                "artifact": str(artifact_path) if artifact_path else None,
+                "failures": [
+                    item
+                    for item in compact_summary["checks"]
+                    if item["status"] != "PASS"
+                ],
+            }
+            for item in compact_summary["failures"]:
+                for key in ("stderr_log", "stdout_log"):
+                    if item[key] and Path(str(item[key])).is_file():
+                        with Path(str(item[key])).open() as stream:
+                            excerpt = stream.read(400).strip()
+                        if excerpt:
+                            item["excerpt"] = excerpt
+                            break
+            if report.status == "NO_CHECKS":
+                compact_summary["reason"] = "No applicable files or tests"
+        sys.stdout.write(
+            json.dumps(compact_summary, indent=None if args.compact else 2) + "\n"
+        )
         return 0 if report.status == "PASS" else 1
 
 

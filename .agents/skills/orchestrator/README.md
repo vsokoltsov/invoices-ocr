@@ -1,30 +1,18 @@
-# OCR Multi-Agent Workflow
+# OCR workflows
 
-Run `$orchestrator` (or `/implement-plan <plan_path>`) in the active host session. The parent coordinates **one persistent worker**, **deterministic parent validation**, and **one persistent independent read-only reviewer**. See [native orchestration](native.md) and [config.json](config.json).
-
-## Validation and Worktree Evidence
-
-Run [scripts/validate.py](scripts/validate.py) directly from the repository root with `rtk`:
-- `--mode preflight --plan-path <plan_path>`: compute `plan_sha256`, isolate `workflow_id` (`plan-<sha8>` by default), reject stale `.workflow/` directories from older plan hashes, and snapshot baseline commit, diff digests, and pre-existing user files in `< 1s`.
-- `--mode scoped`: run `ruff check`, `ruff format --check`, `ty check`, `bash -n`, and mapped `pytest` files on changed paths only during fix iterations.
-- `--mode final`: run `ruff check .`, `ruff format --check` on changed Python files, `ty check .`, `bash -n` on changed scripts, and one full `pytest -q` pass, verifying identical before/after worktree fingerprints.
-- `--mode fingerprint`: verify worktree immutability after read-only review in one command.
-
-## Contracts and Statuses
-
-- **Worker (`.workflow/<id>/worker-N.json`)**: `status` (`IMPLEMENTED`, `BLOCKED`, or `FAILED`), `summary`, `changed_files`, `completed_items`, `fixed_findings`, `known_limitations`, and `blockers`.
-- **Validation (`.workflow/<id>/validation-N.json`)**: written automatically by `validate.py` with `status` (`PASS`, `FAIL`, or `BLOCKED`), `fingerprint_before`, `fingerprint_after`, and per-command exit codes and log paths.
-- **Reviewer (`.workflow/<id>/review-N.json`)**: `verdict` (`APPROVED`, `CHANGES_REQUESTED`, or `BLOCKED`), `summary`, `verified_plan_items` (confirming each in-scope plan item against actual files, including `docs/`), and `findings` (`id`, `severity`, `status`, `blocking`, `file`, `line`, `title`, `evidence`, `suggested_action`).
-- **Workflow (`native-state.json`)**: `status` (`in_progress`, `completed`, `completed_with_blockers`, `changes_requested`, `blocked`, or `failed`), `plan_sha256`, active subagent IDs for reuse, `fixes_used`, `cost_report`, and artifact paths.
-
-## Token and Cost Accounting
-
-Agents run [scripts/cost_report.py](scripts/cost_report.py) with `rtk` and `--compact` so `rtk` preserves the single-line summary (~30 tokens) while full thread breakdowns are saved to `.workflow/<id>/cost.json`. For interactive multi-run ASCII tables in a host terminal (where `~/.codex/sessions`, `~/.gemini/antigravity-cli/brain`, and `~/.claude/projects` are readable), use `rtk proxy` so multi-row tables are not collapsed:
+Run commands from the repository root using Python 3.12 or later. The controller uses the standard library and launches project checks through uv. See [implementation](../implement-plan/SKILL.md), [host adapters](references/hosts.md) and [recovery](references/actions.md).
 
 ```bash
-rtk uv run python .agents/skills/orchestrator/scripts/cost_report.py --workflow-id itemsv3 --compact --json-out .workflow/itemsv3/cost.json
-rtk proxy uv run python .agents/skills/orchestrator/scripts/cost_report.py --details
-rtk proxy uv run python .agents/skills/orchestrator/scripts/cost_report.py --workflow-id itemsv3 --details
-rtk uv run python .agents/skills/orchestrator/scripts/cost_report.py --compact --json-out .workflow/cost_report.json
+rtk python3 .agents/skills/orchestrator/scripts/workflow.py start --plan docs/plans/layoutlm-items-v6.md
+rtk python3 .agents/skills/orchestrator/scripts/workflow.py status --id plan-613f13c1
 ```
 
+The controller records evidence. The active agent executes the returned action. A CLI cannot force a stopped session to resume. Direct delivery uses self-checks. Reviewed delivery adds independent review. Explicit delegated delivery adds a worker. Risk terms and multiple phases select reviewed delivery automatically. Override with a stricter mode when needed.
+
+Each .workflow/ID contains native-state.json, manifest.json, numbered validation logs, review evidence and cost.json. Start resumes matching state. A fresh attempt archives prior state. The manifest indexes phase items and source lines. Treat the approved Markdown as authoritative. Unnumbered plans without checkboxes use a single plan task.
+
+Run validate.py with --compact and optional --reuse. Scoped validation accepts --tests. Final validation covers full lint, types and pytest plus changed Python formatting and individual shell checks. Reuse assumes unchanged external inputs. Omit --reuse when dependencies or external data change.
+
+Run cost_report.py --workflow-id ID --compact or --details. Select --attempt N for archived attempts. Use --host all to inspect every provider. Thread IDs and attempt times narrow attribution. Stage costs are estimates from event boundaries. Without IDs, matching is approximate. Missing logs do not establish zero cost. Pricing is an estimate and can be overridden with --pricing-json.
+
+Keep .workflow/ID until its evidence is no longer needed.

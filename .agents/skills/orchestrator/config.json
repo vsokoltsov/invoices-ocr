@@ -1,34 +1,49 @@
 {
-  "default_profile": "economy",
+  "default_profile": "balanced",
   "reuse_persistent_subagents": true,
   "fold_docs_into_worker": true,
-  "max_worker_spawns": 2,
   "max_fix_iterations": 2,
-  "total_timeout_seconds": 1800,
-  "agent_timeout_seconds": 900,
   "profiles": {
     "economy": {
       "worker": {
         "provider": "codex",
         "model": "inherit",
-        "fallback_model": "gpt-6-luna",
         "effort": "low",
-        "options": {"agy": {"model": "flash"}, "claude": {"model": "sonnet"}}
+        "options": {
+          "agy": {
+            "model": "flash"
+          },
+          "claude": {
+            "model": "sonnet"
+          }
+        }
       },
       "reviewer": {
         "provider": "codex",
         "model": "inherit",
-        "fallback_model": "gpt-6-luna",
         "effort": "low",
         "delta_effort": "low",
-        "options": {"agy": {"model": "flash"}, "claude": {"model": "sonnet"}}
+        "options": {
+          "agy": {
+            "model": "flash"
+          },
+          "claude": {
+            "model": "sonnet"
+          }
+        }
       },
       "documentation": {
         "provider": "codex",
         "model": "inherit",
-        "fallback_model": "gpt-6-luna",
         "effort": "low",
-        "options": {"agy": {"model": "flash"}, "claude": {"model": "haiku"}}
+        "options": {
+          "agy": {
+            "model": "flash"
+          },
+          "claude": {
+            "model": "haiku"
+          }
+        }
       },
       "validation": {
         "provider": "local_commands",
@@ -38,30 +53,57 @@
       "results-analysis": {
         "provider": "codex",
         "model": "inherit",
-        "fallback_model": "gpt-6-luna",
         "effort": "low",
-        "options": {"agy": {"model": "flash"}, "claude": {"model": "sonnet"}}
+        "options": {
+          "agy": {
+            "model": "flash"
+          },
+          "claude": {
+            "model": "sonnet"
+          }
+        }
       }
     },
     "balanced": {
       "worker": {
         "provider": "codex",
-        "model": "gpt-6.1-terra",
-        "effort": "low",
-        "options": {"agy": {"model": "flash"}, "claude": {"model": "sonnet"}}
+        "model": "inherit",
+        "effort": "medium",
+        "options": {
+          "agy": {
+            "model": "flash"
+          },
+          "claude": {
+            "model": "sonnet"
+          }
+        }
       },
       "reviewer": {
         "provider": "codex",
-        "model": "gpt-6.2-sol",
+        "model": "inherit",
         "effort": "medium",
         "delta_effort": "low",
-        "options": {"agy": {"model": "pro"}, "claude": {"model": "opus"}}
+        "options": {
+          "agy": {
+            "model": "pro"
+          },
+          "claude": {
+            "model": "opus"
+          }
+        }
       },
       "documentation": {
         "provider": "codex",
-        "model": "gpt-6-luna",
+        "model": "inherit",
         "effort": "low",
-        "options": {"agy": {"model": "flash"}, "claude": {"model": "haiku"}}
+        "options": {
+          "agy": {
+            "model": "flash"
+          },
+          "claude": {
+            "model": "haiku"
+          }
+        }
       },
       "validation": {
         "provider": "local_commands",
@@ -70,30 +112,58 @@
       },
       "results-analysis": {
         "provider": "codex",
-        "model": "gpt-6.1-terra",
+        "model": "inherit",
         "effort": "medium",
-        "options": {"agy": {"model": "inherit"}, "claude": {"model": "sonnet"}}
+        "options": {
+          "agy": {
+            "model": "inherit"
+          },
+          "claude": {
+            "model": "sonnet"
+          }
+        }
       }
     },
     "quality": {
       "worker": {
         "provider": "codex",
-        "model": "gpt-6.2-sol",
+        "model": "inherit",
         "effort": "medium",
-        "options": {"agy": {"model": "pro"}, "claude": {"model": "opus"}}
+        "options": {
+          "agy": {
+            "model": "pro"
+          },
+          "claude": {
+            "model": "opus"
+          }
+        }
       },
       "reviewer": {
         "provider": "codex",
-        "model": "gpt-6.2-astra",
+        "model": "inherit",
         "effort": "high",
         "delta_effort": "medium",
-        "options": {"agy": {"model": "pro"}, "claude": {"model": "opus"}}
+        "options": {
+          "agy": {
+            "model": "pro"
+          },
+          "claude": {
+            "model": "opus"
+          }
+        }
       },
       "documentation": {
         "provider": "codex",
-        "model": "gpt-6.1-terra",
+        "model": "inherit",
         "effort": "low",
-        "options": {"agy": {"model": "flash"}, "claude": {"model": "sonnet"}}
+        "options": {
+          "agy": {
+            "model": "flash"
+          },
+          "claude": {
+            "model": "sonnet"
+          }
+        }
       },
       "validation": {
         "provider": "local_commands",
@@ -102,10 +172,22 @@
       },
       "results-analysis": {
         "provider": "codex",
-        "model": "gpt-6.2-sol",
+        "model": "inherit",
         "effort": "high",
-        "options": {"agy": {"model": "pro"}, "claude": {"model": "opus"}}
+        "options": {
+          "agy": {
+            "model": "pro"
+          },
+          "claude": {
+            "model": "opus"
+          }
+        }
       }
     }
+  },
+  "risk_pattern": "\\b(training|inference|loss|metrics?|benchmark|decoder|scoring|supervision|checkpoint|data leakage|migration|security)\\b",
+  "quick_task": {
+    "model": "gpt-6-luna",
+    "effort": "low"
   }
 }

@@ -1,0 +1,84 @@
+{
+  "type": "object",
+  "required": [
+    "validation",
+    "verdict",
+    "findings",
+    "verified_plan_items"
+  ],
+  "properties": {
+    "validation": {
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "APPROVED",
+        "CHANGES_REQUESTED",
+        "BLOCKED"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "severity",
+          "blocking",
+          "status",
+          "file",
+          "line",
+          "title",
+          "evidence",
+          "suggested_action"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ]
+          },
+          "status": {
+            "enum": [
+              "open",
+              "unverified",
+              "fixed",
+              "accepted",
+              "not_applicable"
+            ]
+          },
+          "blocking": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "verified_plan_items": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "status",
+          "evidence"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "completed",
+              "incomplete",
+              "excluded"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
