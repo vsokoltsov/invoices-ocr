@@ -63,3 +63,11 @@ Every final reply (whether `completed`, `completed_with_blockers`, `blocked`, or
 - The parent owns the entire workflow; a child finishing is an immediate handoff to the next stage, not a reason to end the turn.
 - If a plan item hits a host sandbox write lock, finish, validate, and review all remaining writable in-scope items first, then report `completed_with_blockers` listing only the locked path.
 - Stop only for a concrete blocker, an exhausted fix budget (`max_fix_iterations: 2`), or a design ambiguity that requires user input. State the exact blocker and save `native-state.json` for resume.
+
+### Worker Failure Recovery
+
+When the worker exits, check the worktree. If it made no changes and reported no concrete technical blocker, retry once with the same worker. Give it a direct implementation assignment and state that the parent handles delegation.
+
+If the retry leaves work unfinished, the parent must read the target files, preserve any partial changes, and complete all remaining writable items directly. Record the takeover in `.workflow/<id>/worker-1.json`. Stay in orchestrated mode. Run final validation and independent review. The parent must make any further fixes in step 5 and keep the same reviewer and fix limit.
+
+Worker refusal, plan size, token estimates, and earlier failed attempts do not justify a `blocked` status. Never report `blocked` while an authorized implementation path remains available.
