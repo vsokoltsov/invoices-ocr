@@ -1,0 +1,751 @@
+{
+  "schema_version": 1,
+  "run_name": "layoutlm-items-dec18-v5-20261219_213659",
+  "run_dir": "data/interim/layoutlm-items-dec18-v5-20261219_213659/output",
+  "baseline_name": "layoutlm_items_v3_20261218_120411",
+  "report_path": "docs/reports/layoutlmv3-base_2026-12-19.md",
+  "track": {
+    "family": "layoutlm",
+    "task": "line_items"
+  },
+  "splits": {
+    "test": 433,
+    "train": 4007,
+    "val": 450
+  },
+  "history": null,
+  "observed_metrics": {
+    "test_entity_f1": 0.810897,
+    "test_macro_entity_f1": 0.817764,
+    "numeric_columns_entity_f1": 0.836373,
+    "item_description_f1": 0.761937,
+    "item_quantity_f1": 0.884766,
+    "item_unit_price_gross_f1": 0.830769,
+    "item_amount_gross_f1": 0.793586,
+    "bipartite_row_f1_2d": 0.508176,
+    "spatial_occurrence_f1": 0.742943,
+    "item_description_mean_anls": 0.75766,
+    "table_region_iou": 0.477278,
+    "invalid_bio_rate": 0.0
+  },
+  "baseline_test_entity_f1_delta": -9.251492574124942e-05,
+  "plateau_triggered_vs_baseline": true,
+  "dod_gates": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.508176,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.221824
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.75766,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.12234
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.742943,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.087057
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.810897,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.019103
+    },
+    {
+      "metric": "item_description_f1",
+      "actual": 0.761937,
+      "target": 0.78,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.018063
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.836373,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.013627
+    },
+    {
+      "metric": "invalid_bio_rate",
+      "actual": 0,
+      "target": 0.001,
+      "comparator": "<=",
+      "passed": true,
+      "deficit": 0
+    },
+    {
+      "metric": "use_xy_cut",
+      "actual": false,
+      "target": false,
+      "comparator": "==",
+      "passed": true,
+      "deficit": 0
+    },
+    {
+      "metric": "window_stride",
+      "actual": 128,
+      "target": 128,
+      "comparator": "==",
+      "passed": true,
+      "deficit": 0
+    },
+    {
+      "metric": "test_entity_f1 - bert_items_test_entity_f1",
+      "actual": null,
+      "target": 0.05,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": null
+    }
+  ],
+  "open_dod_deficits": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.508176,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.221824
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.75766,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.12234
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.742943,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.087057
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.810897,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.019103
+    },
+    {
+      "metric": "item_description_f1",
+      "actual": 0.761937,
+      "target": 0.78,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.018063
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.836373,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": 0.013627
+    },
+    {
+      "metric": "test_entity_f1 - bert_items_test_entity_f1",
+      "actual": null,
+      "target": 0.05,
+      "comparator": ">=",
+      "passed": false,
+      "deficit": null
+    }
+  ],
+  "entity_error_counts": {
+    "ITEM_DESCRIPTION": {
+      "extra": 260,
+      "missed": 262,
+      "boundary": 191
+    },
+    "ITEM_UNIT_PRICE_GROSS": {
+      "missed": 100,
+      "extra": 165,
+      "boundary": 13,
+      "wrong_field": 41
+    },
+    "ITEM_AMOUNT_GROSS": {
+      "missed": 135,
+      "extra": 287,
+      "boundary": 43,
+      "wrong_field": 37
+    },
+    "ITEM_QUANTITY": {
+      "extra": 119,
+      "missed": 103,
+      "boundary": 10,
+      "wrong_field": 4
+    }
+  },
+  "line_item_error_decomposition": {
+    "missed_cells": 717,
+    "net_gross_column_swaps": 262,
+    "header_footer_bleed": 4,
+    "row_grouping_errors": 244
+  },
+  "body_field_decomposition": [],
+  "planning_constraints": {
+    "exclude_agents_dir": true,
+    "require_validation_replay_before_retraining": true,
+    "zero_reference_leakage_in_inference": true,
+    "max_tuning_iterations_after_plateau": 1,
+    "tuning_iterations_used": 1,
+    "tuning_iterations_left": 0,
+    "freeze_control": "layoutlm_items_v3_20261217_193902",
+    "epoch": 10,
+    "no_test_reselection": true,
+    "training_allowed": false,
+    "reopen_only_if": "A separate audit proves invalid training supervision.",
+    "validation_gate": {
+      "min_row_f1_gain": 0.01,
+      "paired_lower_bound_gt": 0,
+      "max_companion_drop": 0.005,
+      "min_complete_match_delta": 0,
+      "seed": 42,
+      "resamples": 10000,
+      "require_both_exports": true
+    }
+  },
+  "report_anchor": "run-1-layoutlm-items-dec18-v5-20261219_213659",
+  "run_type": "evaluation_only",
+  "baseline_dir": "data/interim/layoutlm_items_v3_20261218_120411",
+  "selected_epoch": 10,
+  "metric_contract": "ocr_word_field_window_strict_iob2_v1",
+  "prediction_contract": {
+    "version": 3,
+    "mode": "line_items",
+    "table_geometry": "predicted header and footer anchors",
+    "row_grouping": "page-local geometric bands with single-anchor BIO description preservation"
+  },
+  "shared_gates": {
+    "official_split_seed_42": true,
+    "train_val_vendor_overlap": 0,
+    "shared_train_test_vendor_keys": 109,
+    "affected_test_documents": 234,
+    "held_out_once": false,
+    "reference_leakage_in_reviewed_prediction_paths": 0,
+    "clearml_publication_verified": false,
+    "model_summary_pending": true,
+    "net_gross_confusion_resolved": false,
+    "geometric_clustering_and_decomposition_verified": true
+  },
+  "lineage": {
+    "split_sha256": "24302c9b58d7d87315e076ec8adbf39857a3956960264dfac7ea7f2738612d4c",
+    "checkpoint_sha256": "ccc54270a4d1233abca3b21adca8f498f4c11caa64c41700efa844f52d82d137",
+    "original_checkpoint_sha256": "cf86c7a222564fa5efbaeb0469714caff66be1666278d39fb9228cd459506d37",
+    "equal_state_entries": 223,
+    "test_export_sha256": "ef4e63b7eefa844f505a65a51337c6be5d99236000bdfe215c590ae42e24828d",
+    "confidence_cutoff": 0.4,
+    "o_bias": [
+      0,
+      0,
+      0
+    ],
+    "runtime_processor_verified": false
+  },
+  "reproducibility": {
+    "matched_word_head_keys": 282426,
+    "changed_confidences": 204610,
+    "changed_public_labels": 25,
+    "changed_label_documents": 12,
+    "changed_row_documents": 18,
+    "row_changes_with_equal_labels": 6,
+    "rows_reproduced_from_cells_per_run": 433,
+    "bootstrap_seed": 42,
+    "resamples": 10000,
+    "paired_deltas": {
+      "row_f1": [
+        -8.661934e-05,
+        -0.00180307,
+        0.00199251
+      ],
+      "spatial_f1": [
+        0.000454022,
+        -0.00121204,
+        0.00266335
+      ],
+      "description_anls": [
+        0.006856974,
+        0.00095234,
+        0.01439238
+      ]
+    },
+    "delta_order": [
+      "mean",
+      "lower_95",
+      "upper_95"
+    ]
+  },
+  "test_value_audit": {
+    "metrics": {
+      "same_decoded": 433,
+      "exact": 128,
+      "ws": 133,
+      "norm": 174,
+      "spatial_only": 32,
+      "complete": 928,
+      "badpred": 165,
+      "raw": 3077,
+      "space": 17,
+      "scored": 238
+    },
+    "failures": {
+      "outcomes": {
+        "unassigned": 130,
+        "complete": 928,
+        "total_price": 80,
+        "description": 174,
+        "unit_price": 47,
+        "extra_only": 134,
+        "mixed": 247,
+        "quantity": 38
+      },
+      "extra_fields": {
+        "description": 37,
+        "unit_price": 48,
+        "total_price": 75,
+        "quantity": 22
+      }
+    },
+    "field": {
+      "description": {
+        "expected": 1377,
+        "predicted": 1288,
+        "cells": 1495,
+        "cell_matches": 992,
+        "occurrences": 917,
+        "passed": 904,
+        "candidate": 138,
+        "extraction": 235,
+        "ocr": 97,
+        "rowonly": 3
+      },
+      "quantity": {
+        "expected": 821,
+        "predicted": 851,
+        "cells": 1034,
+        "cell_matches": 771,
+        "occurrences": 741,
+        "passed": 734,
+        "candidate": 44,
+        "extraction": 32,
+        "ocr": 11
+      },
+      "unit_price": {
+        "expected": 910,
+        "predicted": 950,
+        "cells": 965,
+        "cell_matches": 798,
+        "occurrences": 796,
+        "passed": 779,
+        "extraction": 86,
+        "candidate": 29,
+        "baddecimal": 5,
+        "copiedinvalid": 0,
+        "ocr": 16
+      },
+      "total_price": {
+        "expected": 1141,
+        "predicted": 1243,
+        "cells": 1287,
+        "cell_matches": 934,
+        "occurrences": 921,
+        "baddecimal": 39,
+        "copiedinvalid": 14,
+        "ocr": 68,
+        "passed": 915,
+        "extraction": 128,
+        "candidate": 30
+      }
+    },
+    "total": {
+      "expected": 4249,
+      "predicted": 4332,
+      "cells": 4781,
+      "cell_matches": 3495,
+      "occurrences": 3375,
+      "passed": 3332,
+      "candidate": 241,
+      "extraction": 481,
+      "ocr": 192,
+      "rowonly": 3,
+      "baddecimal": 44,
+      "copiedinvalid": 14
+    },
+    "definitions": {
+      "candidate": "A cell matches elsewhere in the document. Reuse is possible.",
+      "rowonly": "Only an assembled field matches elsewhere.",
+      "cell_matches": "One-to-one matches before grouping.",
+      "occurrences": "One-to-one matches after grouping with row membership ignored.",
+      "extraction": "No match and OCR passes the field rule.",
+      "ocr": "No match and OCR fails the field rule. Includes reading order, box coverage and parser limits."
+    },
+    "predicted_rows": 1813,
+    "reference_rows": 1778
+  },
+  "validation_replay": {
+    "layoutlm_items_v3_20261217_193902": {
+      "export_sha256": "742960ddbae6f6eacb5fdc8b14c75469b2b52db9a7dcd42f4102b3ff6d4adc65",
+      "selection_status": "approved",
+      "control_summary": {
+        "correct_rows": 1097,
+        "predicted_rows": 2639,
+        "reference_rows": 2645,
+        "mean_row_f1": 0.44054357558372315,
+        "mean_description_anls": 0.6999981000131702,
+        "description_documents": 302,
+        "quantity": {
+          "correct": 1186,
+          "support": 1313,
+          "nonempty_support": 1319,
+          "unparseable_count": 6
+        },
+        "unit_price": {
+          "correct": 972,
+          "support": 1167,
+          "nonempty_support": 1175,
+          "unparseable_count": 8
+        },
+        "total_price": {
+          "correct": 1234,
+          "support": 1645,
+          "nonempty_support": 1651,
+          "unparseable_count": 6
+        }
+      },
+      "candidate_summary": {
+        "correct_rows": 1140,
+        "predicted_rows": 2635,
+        "reference_rows": 2645,
+        "mean_row_f1": 0.4666494381307622,
+        "mean_description_anls": 0.7183252618961822,
+        "description_documents": 302,
+        "quantity": {
+          "correct": 1186,
+          "support": 1313,
+          "nonempty_support": 1319,
+          "unparseable_count": 6
+        },
+        "unit_price": {
+          "correct": 972,
+          "support": 1167,
+          "nonempty_support": 1175,
+          "unparseable_count": 8
+        },
+        "total_price": {
+          "correct": 1234,
+          "support": 1645,
+          "nonempty_support": 1651,
+          "unparseable_count": 6
+        }
+      },
+      "row_failure_summary": {
+        "outcomes": {
+          "unassigned": 299,
+          "mixed": 473,
+          "complete": 1140,
+          "description": 194,
+          "total_price": 144,
+          "unit_price": 38,
+          "extra_only": 337,
+          "quantity": 20
+        },
+        "extra_fields": {
+          "total_price": 215,
+          "unit_price": 92,
+          "description": 71,
+          "quantity": 46
+        }
+      },
+      "mean_delta": 0.02610586254703902,
+      "bootstrap_95": [
+        0.0140093487394958,
+        0.03993116494072376
+      ],
+      "improved": 20,
+      "declined": 0,
+      "guardrails": {
+        "unit_price": true,
+        "total_price": true,
+        "description": true,
+        "complete_rows": true,
+        "row_gain": true
+      },
+      "fixed_cell_guards": {
+        "strict_bio": "verified_unchanged_cells",
+        "spatial": "verified_equal"
+      },
+      "source_version": 2,
+      "control": "split",
+      "candidate": "preserve",
+      "unique_price_proxy": {
+        "complete_unit_price": {
+          "rows": 544,
+          "unique": 544,
+          "overlap": 5,
+          "net_header": 4
+        },
+        "complete_total_price": {
+          "rows": 897,
+          "unique": 896,
+          "overlap": 15,
+          "net_header": 5
+        },
+        "extra_only_total_price": {
+          "rows": 215,
+          "unique": 214,
+          "overlap": 11,
+          "net_header": 11
+        },
+        "extra_only_unit_price": {
+          "rows": 92,
+          "unique": 92,
+          "overlap": 0,
+          "net_header": 4
+        }
+      }
+    },
+    "layoutlm_items_v3_20261218_120411": {
+      "export_sha256": "85b14599d24dddc0b943478262c841c96f8c87cd57293f4e69631a59ad24f037",
+      "selection_status": "approved",
+      "control_summary": {
+        "correct_rows": 1127,
+        "predicted_rows": 2684,
+        "reference_rows": 2645,
+        "mean_row_f1": 0.4373282680672457,
+        "mean_description_anls": 0.7089216585817041,
+        "description_documents": 302,
+        "quantity": {
+          "correct": 1167,
+          "support": 1313,
+          "nonempty_support": 1319,
+          "unparseable_count": 6
+        },
+        "unit_price": {
+          "correct": 968,
+          "support": 1167,
+          "nonempty_support": 1175,
+          "unparseable_count": 8
+        },
+        "total_price": {
+          "correct": 1315,
+          "support": 1645,
+          "nonempty_support": 1651,
+          "unparseable_count": 6
+        }
+      },
+      "candidate_summary": {
+        "correct_rows": 1170,
+        "predicted_rows": 2678,
+        "reference_rows": 2645,
+        "mean_row_f1": 0.46307541743204217,
+        "mean_description_anls": 0.7261459915993512,
+        "description_documents": 302,
+        "quantity": {
+          "correct": 1167,
+          "support": 1313,
+          "nonempty_support": 1319,
+          "unparseable_count": 6
+        },
+        "unit_price": {
+          "correct": 968,
+          "support": 1167,
+          "nonempty_support": 1175,
+          "unparseable_count": 8
+        },
+        "total_price": {
+          "correct": 1315,
+          "support": 1645,
+          "nonempty_support": 1651,
+          "unparseable_count": 6
+        }
+      },
+      "row_failure_summary": {
+        "outcomes": {
+          "unassigned": 268,
+          "mixed": 450,
+          "complete": 1170,
+          "description": 209,
+          "total_price": 111,
+          "extra_only": 371,
+          "unit_price": 52,
+          "quantity": 14
+        },
+        "extra_fields": {
+          "quantity": 37,
+          "total_price": 229,
+          "unit_price": 96,
+          "description": 108
+        }
+      },
+      "mean_delta": 0.025747149364796426,
+      "bootstrap_95": [
+        0.013869888662535723,
+        0.03915232401041225
+      ],
+      "improved": 20,
+      "declined": 0,
+      "guardrails": {
+        "unit_price": true,
+        "total_price": true,
+        "description": true,
+        "complete_rows": true,
+        "row_gain": true
+      },
+      "fixed_cell_guards": {
+        "strict_bio": "verified_unchanged_cells",
+        "spatial": "verified_equal"
+      },
+      "source_version": 3,
+      "control": "split",
+      "candidate": "preserve",
+      "unique_price_proxy": {
+        "complete_unit_price": {
+          "rows": 557,
+          "unique": 556,
+          "overlap": 11,
+          "net_header": 1
+        },
+        "complete_total_price": {
+          "rows": 928,
+          "unique": 927,
+          "overlap": 23,
+          "net_header": 4
+        },
+        "extra_only_total_price": {
+          "rows": 229,
+          "unique": 228,
+          "overlap": 20,
+          "net_header": 10
+        },
+        "extra_only_unit_price": {
+          "rows": 96,
+          "unique": 96,
+          "overlap": 0,
+          "net_header": 7
+        }
+      }
+    }
+  },
+  "validation_ocr_audit": {
+    "documents": {
+      "docs": 450,
+      "pages": 557,
+      "visible": 388,
+      "allvisible": 329,
+      "novisible": 121,
+      "eligible": 297,
+      "both": 287,
+      "dataset": 80,
+      "pdf": 29,
+      "neither": 35
+    },
+    "fields": {
+      "description": {
+        "all": 1929,
+        "dataset": 121,
+        "both": 945,
+        "pdf": 22,
+        "neither": 16
+      },
+      "quantity": {
+        "all": 1319,
+        "both": 879,
+        "dataset": 24,
+        "pdf": 4,
+        "neither": 7
+      },
+      "unit_price": {
+        "all": 1175,
+        "both": 730,
+        "dataset": 38,
+        "neither": 11,
+        "pdf": 14
+      },
+      "total_price": {
+        "all": 1651,
+        "both": 892,
+        "dataset": 52,
+        "neither": 16,
+        "pdf": 9
+      }
+    },
+    "total": {
+      "all": 6074,
+      "dataset": 235,
+      "both": 3446,
+      "pdf": 49,
+      "neither": 50
+    },
+    "matched_dataset_words": 120945,
+    "matched_documents": 450,
+    "eligible_fields": 3780,
+    "excluded_fields": 2294,
+    "docile_matches": 3681,
+    "pdf_matches": 3495,
+    "comparison": "Reference-region agreement on pages with embedded PDF words. No Tesseract or model scores."
+  },
+  "invoice_probe": {
+    "document_id": "00134dd365a24343b35b78c6",
+    "split": "train",
+    "dataset_id": "1b154ac732494dd580f0b3544b7ea5aa",
+    "pdf_source": "ClearML dataset cache, verified against local raw PDF",
+    "pdf_sha256": "364fc1e01eaaa6feaff72a05c965573a4fd93ebbce5885d0f9b37d3a23fba7af",
+    "items_sha256": "a9bea90a0fefe46828a77497a8bd408c89d58567c110cd2adbb111a9a990fc45",
+    "model_id": "58385186c719468cadc5f5e13386e996",
+    "remote_model_identity_verified": false,
+    "pdf_words": 215,
+    "dataset_words": 175,
+    "supplied_fields": {
+      "description": "ADVANCE QILL ;NS",
+      "quantity": "01",
+      "unit_price": ".00",
+      "total_price": "211000,00"
+    },
+    "local_pdf_row_equal": true,
+    "local_docile_fields": {
+      "description": "ADVANCE BILLING",
+      "quantity": "01.000",
+      "unit_price": "21,000.00"
+    },
+    "right_amount_net_membership": 0.765108,
+    "correct_printed_unit_and_amount": "21,000.00",
+    "complete_rows_each": 0
+  },
+  "candidate_actions": [
+    {
+      "tier": "validation_replay",
+      "action": "Keep preservation. Trace selected and rejected price sources against complete and extra-only rows on validation. Do not suppress all net overlaps."
+    },
+    {
+      "tier": "control_baseline",
+      "action": "Pin checkpoint, processor, PDF and ordered input identities. Verify 450 validation documents. Require comparable BERT inputs before measuring the lead."
+    },
+    {
+      "tier": "training_or_pipeline",
+      "action": "Add opt-in DocILE OCR to one-invoice inference and diagnostic head probabilities. Keep PDF mode and thresholds unchanged."
+    },
+    {
+      "tier": "track_freeze",
+      "action": "Keep the Dec 17 epoch-10 control. Carry OCR, parsing and missed candidate counts to mT5. No training or new held-out selection."
+    }
+  ]
+}
