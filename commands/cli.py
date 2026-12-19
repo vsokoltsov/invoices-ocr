@@ -473,6 +473,56 @@ def download_clearml_dataset(args: argparse.Namespace, settings: Settings) -> No
     print(ClearMLDatasetDownload(args.dataset_id, Path(args.destination_path)).run())
 
 
+def download_clearml_model(args: argparse.Namespace, settings: Settings) -> None:
+    """Save a published model and its companion artifacts in a local directory."""
+    from clearml import Model, Task
+
+    models = Model.query_models(
+        project_name=args.project,
+        model_name=args.name,
+        only_published=True,
+        max_results=1,
+    )
+    if not models:
+        raise ValueError(f"No published model named {args.name!r} in {args.project!r}")
+    model = models[0]
+    task = Task.get_task(task_id=model.task)
+    destination = args.destination_path
+    destination.mkdir(parents=True, exist_ok=True)
+    checkpoint = Path(model.get_local_copy(raise_on_error=True))
+    processor = Path(task.artifacts["processor"].get_local_copy(raise_on_error=True))
+    shutil.copyfile(checkpoint, destination / "best.pt")
+    shutil.copytree(processor, destination / "processor")
+    manifest = task.artifacts.get("split_manifest.csv")
+    if manifest is not None:
+        shutil.copyfile(
+            manifest.get_local_copy(raise_on_error=True),
+            destination / "split_manifest.csv",
+        )
+    (destination / "model-id").write_text(f"{model.id}\n")
+
+
+def predict_layoutlm_items(args: argparse.Namespace, settings: Settings) -> None:
+    """Write predicted invoice rows using a local checkpoint and processor."""
+    import json
+    from tempfile import TemporaryDirectory
+
+    import torch
+
+    from app.extraction.layoutlm.inference import predict
+
+    checkpoint = args.checkpoint.expanduser().resolve()
+    processor = args.processor or checkpoint.parent / "processor"
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    with TemporaryDirectory() as cache:
+        result = predict(
+            args.pdf, checkpoint, processor, torch.device(device), Path(cache)
+        )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    report = {"model": args.model_id or str(checkpoint), **result}
+    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+
+
 def cache_docile_images(args: argparse.Namespace, settings: Settings) -> None:
     from app.datasets.docile.images import DocileImageCache
 
@@ -490,6 +540,33 @@ def cache_docile_images(args: argparse.Namespace, settings: Settings) -> None:
 def build_parser(settings: Settings) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m commands.cli")
     commands = parser.add_subparsers(dest="command", required=True)
+    predict = commands.add_parser("predict", help="Run model prediction")
+    predict_models = predict.add_subparsers(dest="model", required=True)
+    items = predict_models.add_parser(
+        "layoutlm-items", help="Extract line items from a PDF with local model files"
+    )
+    items.add_argument("--pdf", type=Path, required=True)
+    items.add_argument("--checkpoint", type=Path, required=True)
+    items.add_argument(
+        "--processor", type=Path, help="Defaults to processor/ beside the checkpoint"
+    )
+    items.add_argument("--model-id", help="Record a ClearML model ID in the result")
+    items.add_argument("--output", type=Path, default=Path("items.json"))
+    items.add_argument(
+        "--device", help="Defaults to CUDA when available, otherwise CPU"
+    )
+    items.set_defaults(handler=predict_layoutlm_items)
+    registry = commands.add_parser("models", help="Retrieve published models")
+    registry_commands = registry.add_subparsers(dest="registry_command", required=True)
+    model_download = registry_commands.add_parser(
+        "download", help="Download a ClearML checkpoint and processor"
+    )
+    model_download.add_argument(
+        "--name", required=True, help="Exact name of the published model"
+    )
+    model_download.add_argument("--project", default=settings.CLEARML_PIPELINE.PROJECT)
+    model_download.add_argument("--destination-path", type=Path, required=True)
+    model_download.set_defaults(handler=download_clearml_model)
     train = commands.add_parser("train", help="Train a model")
     models = train.add_subparsers(dest="model", required=True)
     bert = models.add_parser(
