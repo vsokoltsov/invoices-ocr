@@ -415,10 +415,10 @@ class DocumentJSONInspector:
         }
         return prediction_payload, frame, metric_payload
 
-    def _inspect_items(
-        self, words: pd.DataFrame, references: dict[str, dict], *, epoch: int
-    ) -> tuple[dict, pd.DataFrame, dict]:
-        """Build item rows from predicted cells and boundary marginals."""
+    def predict_item_rows(
+        self, words: pd.DataFrame, document_ids: list[str]
+    ) -> list[dict]:
+        """Build public rows from predicted word labels and auxiliary scores."""
         spans = LayoutLMSpanDecoder(self.schema).decode(words)
         auxiliary = []
         for entity in self.schema.entity_to_field:
@@ -449,8 +449,7 @@ class DocumentJSONInspector:
                     }
                 )
         documents = []
-        scores = []
-        for document_id, source in references.items():
+        for document_id in document_ids:
             cells = [
                 span
                 for span in spans
@@ -461,6 +460,31 @@ class DocumentJSONInspector:
             anchors = [span for span in auxiliary if span["document_id"] == document_id]
             regions = TableRegionDetector().detect(cells, anchors)
             rows = LineItemRowClusterer().cluster(cells, regions, anchors)
+            documents.append(
+                {
+                    "document_id": document_id,
+                    "table_regions": regions,
+                    "rows": rows,
+                    "entities": cells,
+                    "auxiliary_spans": anchors,
+                }
+            )
+        return documents
+
+    def _inspect_items(
+        self, words: pd.DataFrame, references: dict[str, dict], *, epoch: int
+    ) -> tuple[dict, pd.DataFrame, dict]:
+        """Build item rows from predicted cells and boundary marginals."""
+        documents = self.predict_item_rows(words, list(references))
+        scores = []
+        for document in documents:
+            document_id = document["document_id"]
+            source = references[document_id]
+            cells, regions, rows = (
+                document["entities"],
+                document["table_regions"],
+                document["rows"],
+            )
             score = LineItemRowEvaluator().evaluate(rows, source.get("items", []))
             page_words = {
                 page: [
@@ -485,17 +509,7 @@ class DocumentJSONInspector:
                 cells, rows, source, page_words=page_words
             )
             scores.append(score)
-            documents.append(
-                {
-                    "document_id": document_id,
-                    "table_regions": regions,
-                    "rows": rows,
-                    "entities": cells,
-                    "auxiliary_spans": anchors,
-                    "reference_json": source,
-                    "row_metrics": score,
-                }
-            )
+            document.update(reference_json=source, row_metrics=score)
         row_f1 = sum(score["bipartite_row_f1_2d"] for score in scores) / len(scores)
         predictions = {
             "epoch": epoch,

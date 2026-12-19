@@ -61,3 +61,8 @@ def test_row_audit_reports_extra_missing_and_unpaired_fields() -> None:
     assert result["pairs"][0]["extra_fields"] == ["unit_price"]
     assert result["pairs"][0]["missing_fields"] == ["total_price"]
     assert result["unpaired_references"] == [1]
+
+    assert RowFailureAudit.summary([result]) == {
+        "outcomes": {"mixed": 1, "unassigned": 1},
+        "extra_fields": {},
+    }

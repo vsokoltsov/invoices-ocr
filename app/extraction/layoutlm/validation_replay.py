@@ -8,6 +8,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 
@@ -94,16 +95,20 @@ class ValidationReplay:
         """Count each normalized value at most once per occurrence."""
         actual = [_decimal(row["fields"].get(field)) for row in rows]
         expected = []
+        nonempty_support = 0
         for row in reference:
             value = row.get("fields", {}).get(field)
             if isinstance(value, dict):
                 value = value.get("value")
+            nonempty_support += value not in (None, "")
             expected.append(_decimal(value))
         predicted_counts = Counter(value for value in actual if value is not None)
         reference_counts = Counter(value for value in expected if value is not None)
         return {
             "correct": sum((predicted_counts & reference_counts).values()),
             "support": sum(reference_counts.values()),
+            "nonempty_support": nonempty_support,
+            "unparseable_count": nonempty_support - sum(reference_counts.values()),
             "predicted_normalized": [
                 str(value) if value is not None else None for value in actual
             ],
@@ -112,7 +117,47 @@ class ValidationReplay:
             ],
         }
 
-    def compare(self, documents: list[dict], decoder: LineItemRowClusterer) -> dict:
+    @staticmethod
+    def summary(metrics: list[dict]) -> dict:
+        """Aggregate document scores and numeric value counts."""
+        descriptions = [
+            row["item_description_mean_anls"]
+            for row in metrics
+            if row["item_description_mean_anls"] is not None
+        ]
+        return {
+            **{
+                key: sum(row[key] for row in metrics)
+                for key in ("correct_rows", "predicted_rows", "reference_rows")
+            },
+            "mean_row_f1": sum(row["bipartite_row_f1_2d"] for row in metrics)
+            / len(metrics),
+            "mean_description_anls": sum(descriptions) / len(descriptions)
+            if descriptions
+            else None,
+            "description_documents": len(descriptions),
+            **{
+                field: {
+                    key: sum(row[field][key] for row in metrics)
+                    for key in (
+                        "correct",
+                        "support",
+                        "nonempty_support",
+                        "unparseable_count",
+                    )
+                }
+                for field in ("quantity", "unit_price", "total_price")
+            },
+        }
+
+    def compare(
+        self,
+        documents: list[dict],
+        decoder: LineItemRowClusterer,
+        *,
+        source_policy: LineItemRowClusterer | None = None,
+        control_policy: LineItemRowClusterer | None = None,
+    ) -> dict:
         """Return paired document changes with a seeded bootstrap interval."""
         if not documents:
             raise ValueError("Validation documents are required")
@@ -121,17 +166,20 @@ class ValidationReplay:
             raise ValueError("Duplicate validation document IDs")
         records: list[dict] = []
         evaluator = LineItemRowEvaluator()
+        source_policy = source_policy or LineItemRowClusterer(
+            preserve_single_anchor_descriptions=False
+        )
+        control_policy = control_policy or LineItemRowClusterer(
+            preserve_single_anchor_descriptions=False
+        )
         for document in documents:
             cells, auxiliary = document["entities"], document["auxiliary_spans"]
             frozen_cells = deepcopy(cells)
             frozen_auxiliary = deepcopy(auxiliary)
-            baseline = self.predict(
-                cells,
-                auxiliary,
-                LineItemRowClusterer(preserve_single_anchor_descriptions=False),
-            )
-            if baseline != document["rows"]:
-                raise ValueError(f"Baseline rows differ: {document['document_id']}")
+            source_rows = self.predict(cells, auxiliary, source_policy)
+            if source_rows != document["rows"]:
+                raise ValueError(f"Source rows differ: {document['document_id']}")
+            baseline = self.predict(cells, auxiliary, control_policy)
             reference = document["reference_json"]["items"]
             spatial_before = evaluator.spatial_f1(cells, reference)
             predicted = self.predict(cells, auxiliary, decoder)
@@ -156,7 +204,7 @@ class ValidationReplay:
             before = evaluator.evaluate(baseline, reference)
             after = evaluator.evaluate(predicted, reference)
             for metrics, rows in ((before, baseline), (after, predicted)):
-                for field in ("unit_price", "total_price"):
+                for field in ("quantity", "unit_price", "total_price"):
                     metrics[field] = self.value_recall(rows, reference, field)
             records.append(
                 {
@@ -173,6 +221,10 @@ class ValidationReplay:
                     else "multiple",
                     "fixed_cells": True,
                     "strict_bio_status": "verified_unchanged_cells",
+                    "raw_box_spatial_f1": spatial_before,
+                    "exported_ocr_snapped_spatial_f1": document.get(
+                        "row_metrics", {}
+                    ).get("spatial_occurrence_f1"),
                     "spatial_status": "verified_equal"
                     if spatial_equal
                     else "different",
@@ -247,6 +299,13 @@ class ValidationReplay:
             }
         return {
             "groups": groups,
+            "row_failure_summary": RowFailureAudit.summary(
+                [record["row_failures"] for record in records]
+            ),
+            "control_summary": self.summary([record["baseline"] for record in records]),
+            "candidate_summary": self.summary(
+                [record["candidate"] for record in records]
+            ),
             "guardrails": guardrails,
             "documents": records,
             "mean_delta": float(deltas.mean()),
@@ -263,6 +322,9 @@ class ValidationReplay:
                 for record in records
             )
             else "rejected",
+            "source_policy": asdict(source_policy),
+            "control_policy": asdict(control_policy),
+            "candidate_policy": asdict(decoder),
         }
 
 
@@ -273,6 +335,38 @@ class ValidationReplayCommand:
     split_sha256: str = (
         "24302c9b58d7d87315e076ec8adbf39857a3956960264dfac7ea7f2738612d4c"
     )
+
+    expected_by_version: ClassVar[dict] = {
+        2: {
+            "correct_rows": 1097,
+            "predicted_rows": 2639,
+            "reference_rows": 2645,
+            "mean_f1": 0.440543576,
+            "description": 0.699998100,
+            "unit_price": (972, 1167),
+            "total_price": (1234, 1645),
+        },
+        3: {
+            "correct_rows": 1170,
+            "predicted_rows": 2678,
+            "reference_rows": 2645,
+            "mean_f1": 0.463075417,
+            "description": 0.726145992,
+            "unit_price": (968, 1167),
+            "total_price": (1315, 1645),
+        },
+    }
+    export_hashes: ClassVar[dict] = {
+        2: "742960ddbae6f6eacb5fdc8b14c75469b2b52db9a7dcd42f4102b3ff6d4adc65",
+        3: "85b14599d24dddc0b943478262c841c96f8c87cd57293f4e69631a59ad24f037",
+    }
+    reference_counts: ClassVar[dict] = {
+        "quantity": (1319, 6),
+        "unit_price": (1175, 8),
+        "total_price": (1651, 6),
+    }
+    cohort_size: int = 450
+    description_documents: int = 302
 
     def load(self, export: Path, manifest: Path) -> list[dict]:
         """Reject test documents, changed manifests, and incomplete exports."""
@@ -291,8 +385,8 @@ class ValidationReplayCommand:
             raise ValueError("Export record is missing epoch metadata")
         documents = [record for record in records if record["epoch"] == 10]
         if (
-            len(expected) != 450
-            or len(documents) != 450
+            len(expected) != self.cohort_size
+            or len(documents) != self.cohort_size
             or {doc["document_id"] for doc in documents} != expected
         ):
             raise ValueError("Expected exactly the 450 accepted validation IDs")
@@ -303,6 +397,8 @@ class ValidationReplayCommand:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--export", type=Path, required=True)
         parser.add_argument("--manifest", type=Path, required=True)
+        parser.add_argument("--prediction-contract", type=Path)
+        parser.add_argument("--control", choices=("split", "saved"), default="split")
         parser.add_argument("--output", type=Path, required=True)
         parser.add_argument("--omit-net-unit-price", action="store_true")
         parser.add_argument("--omit-net-amount", action="store_true")
@@ -313,6 +409,27 @@ class ValidationReplayCommand:
             default=False,
         )
         args = parser.parse_args()
+        contract_path = args.prediction_contract or args.export.with_name(
+            "prediction_contract.json"
+        )
+        try:
+            contract = json.loads(contract_path.read_text())
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError("Prediction contract is missing or invalid") from error
+        version = contract.get("version")
+        policy_by_version = {
+            2: ("page-local geometric bands", False),
+            3: (
+                "page-local geometric bands with single-anchor BIO description preservation",
+                True,
+            ),
+        }
+        if (
+            contract.get("mode") != "line_items"
+            or version not in policy_by_version
+            or contract.get("row_grouping") != policy_by_version[version][0]
+        ):
+            raise ValueError("Prediction contract metadata is inconsistent")
         documents = self.load(args.export, args.manifest)
         decoder = LineItemRowClusterer(
             omit_net_unit_price=args.omit_net_unit_price,
@@ -320,12 +437,34 @@ class ValidationReplayCommand:
             use_description_geometry=args.description_geometry,
             preserve_single_anchor_descriptions=args.preserve_single_anchor_descriptions,
         )
-        result = ValidationReplay().compare(documents, decoder)
-        baseline = [record["baseline"] for record in result["documents"]]
+        source_policy = LineItemRowClusterer(
+            preserve_single_anchor_descriptions=policy_by_version[version][1]
+        )
+        control_policy = (
+            source_policy
+            if args.control == "saved"
+            else LineItemRowClusterer(preserve_single_anchor_descriptions=False)
+        )
+        replay = ValidationReplay()
+        export_hash = hashlib.sha256(args.export.read_bytes()).hexdigest()
+        if export_hash != self.export_hashes[version]:
+            raise ValueError("Source export SHA-256 differs")
+        baseline = []
+        for doc in documents:
+            rows = replay.predict(
+                doc["entities"], doc["auxiliary_spans"], source_policy
+            )
+            if rows != doc["rows"]:
+                raise ValueError(f"Source rows differ: {doc['document_id']}")
+            reference = doc["reference_json"]["items"]
+            metrics = LineItemRowEvaluator().evaluate(rows, reference)
+            for field in ("quantity", "unit_price", "total_price"):
+                metrics[field] = replay.value_recall(rows, reference, field)
+            baseline.append(metrics)
+        expected_source = self.expected_by_version[version]
         expected_counts = {
-            "correct_rows": 1097,
-            "predicted_rows": 2639,
-            "reference_rows": 2645,
+            key: expected_source[key]
+            for key in ("correct_rows", "predicted_rows", "reference_rows")
         }
         for field, expected in expected_counts.items():
             if sum(metrics[field] for metrics in baseline) != expected:
@@ -333,7 +472,7 @@ class ValidationReplayCommand:
         mean_f1 = sum(metrics["bipartite_row_f1_2d"] for metrics in baseline) / len(
             baseline
         )
-        if abs(mean_f1 - 0.440544) > 0.0000005:
+        if abs(mean_f1 - expected_source["mean_f1"]) > 0.0000005:
             raise ValueError("Baseline control differs: mean row F1")
         descriptions = [
             metrics["item_description_mean_anls"]
@@ -341,13 +480,17 @@ class ValidationReplayCommand:
             if metrics["item_description_mean_anls"] is not None
         ]
         if (
-            len(descriptions) != 302
-            or abs(sum(descriptions) / len(descriptions) - 0.699998) > 0.0000005
+            len(descriptions) != self.description_documents
+            or abs(
+                (sum(descriptions) / len(descriptions) if descriptions else 0)
+                - expected_source["description"]
+            )
+            > 0.0000005
         ):
             raise ValueError("Baseline control differs: description ANLS")
         for field, counts in (
-            ("unit_price", (972, 1175)),
-            ("total_price", (1234, 1651)),
+            ("unit_price", expected_source["unit_price"]),
+            ("total_price", expected_source["total_price"]),
         ):
             actual = tuple(
                 sum(metrics[field][key] for metrics in baseline)
@@ -355,6 +498,20 @@ class ValidationReplayCommand:
             )
             if actual != counts:
                 raise ValueError(f"Baseline control differs: {field} recall")
+        for field, counts in self.reference_counts.items():
+            actual_counts = tuple(
+                sum(row[field][key] for row in baseline)
+                for key in ("nonempty_support", "unparseable_count")
+            )
+            if actual_counts != counts:
+                raise ValueError(f"Source reference counts differ: {field}")
+        result = ValidationReplay().compare(
+            documents,
+            decoder,
+            source_policy=source_policy,
+            control_policy=control_policy,
+        )
+        result["source_summary"] = replay.summary(baseline)
         result["fixed_cell_guards"] = {
             "strict_bio": "verified_unchanged_cells",
             "spatial": "verified_equal"
@@ -367,7 +524,11 @@ class ValidationReplayCommand:
         result.update(
             split_sha256=self.split_sha256,
             settings=asdict(decoder),
-            export_sha256=hashlib.sha256(args.export.read_bytes()).hexdigest(),
+            source_contract=contract,
+            source_contract_path=str(contract_path),
+            export_sha256=export_hash,
+            control=args.control,
+            epoch=10,
         )
         with args.output.open("x") as stream:
             json.dump(result, stream, indent=2)

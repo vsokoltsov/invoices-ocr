@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.extraction.layoutlm.replay_audit import RowFailureAudit
 from app.extraction.line_item_evaluation import LineItemRowEvaluator
 
 
@@ -248,6 +249,16 @@ def test_assignment_prefers_complete_row_over_crossed_partial_matches() -> None:
         },
     ]
     assert LineItemRowEvaluator().evaluate(predicted, reference)["correct_rows"] == 1
+    evaluator = LineItemRowEvaluator()
+    audit = evaluator.assign(predicted, reference)
+    pairs = RowFailureAudit.compare(predicted, reference)["pairs"]
+    assert [
+        (p["predicted_index"], p["reference_index"], p["complete"]) for p in pairs
+    ] == [(0, 1, True), (1, 0, False)]
+    assert all(
+        all(pair[key] == scored[key] for key in scored)
+        for pair, scored in zip(pairs, audit["pairs"], strict=True)
+    )
 
 
 def test_null_gold_field_rejects_extra_predicted_value() -> None:

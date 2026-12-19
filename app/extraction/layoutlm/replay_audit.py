@@ -4,10 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from scipy.optimize import linear_sum_assignment
-
-from app.extraction.layoutlm.occurrence import FieldValueNormalizer
-from app.extraction.line_item_evaluation import _decimal
+from app.extraction.line_item_evaluation import LineItemRowEvaluator, _decimal
 
 
 @dataclass
@@ -174,52 +171,18 @@ class RowFailureAudit:
     def compare(rows: list[dict], reference: list[dict]) -> dict:
         """Retain extra and missing fields plus unmatched row indices."""
         fields = ("description", "quantity", "unit_price", "total_price")
-        gold = [
-            {
-                key: value.get("value") if isinstance(value, dict) else value
-                for key, value in row.get("fields", {}).items()
-                if key in fields
-            }
-            for row in reference
-        ]
-        gold = [
-            row
-            for row in gold
-            if any(value not in (None, "") for value in row.values())
-        ]
-
-        def matches(actual: dict, expected: dict, key: str) -> bool:
-            """Use the unchanged evaluator value comparison."""
-            left, right = actual.get(key), expected.get(key)
-            if left in (None, "") or right in (None, ""):
-                return False
-            if key == "description":
-                return FieldValueNormalizer.best_anls(str(left), [str(right)]) >= 0.85
-            return _decimal(left) is not None and _decimal(left) == _decimal(right)
-
-        scores = [
-            [
-                sum(matches(row["fields"], expected, key) for key in fields)
-                for expected in gold
-            ]
-            for row in rows
-        ]
-        assigned = []
-        if rows and gold:
-            left, right = linear_sum_assignment(
-                [[-score for score in row] for row in scores]
-            )
-            assigned = [(int(i), int(j)) for i, j in zip(left, right, strict=True)]
+        assignment = LineItemRowEvaluator().assign(rows, reference)
+        gold = assignment["gold"]
         records = []
-        for i, j in assigned:
+        for pair in assignment["pairs"]:
+            i, j = pair["predicted_index"], pair["reference_index"]
             actual, expected = rows[i]["fields"], gold[j]
             records.append(
                 {
                     "predicted_index": i,
                     "reference_index": j,
-                    "matching_fields": [
-                        key for key in fields if matches(actual, expected, key)
-                    ],
+                    "matching_fields": pair["matching_fields"],
+                    "complete": pair["complete"],
                     "extra_fields": [
                         key
                         for key in fields
@@ -237,22 +200,35 @@ class RowFailureAudit:
                         for key in fields
                         if expected.get(key) not in (None, "")
                         and actual.get(key) not in (None, "")
-                        and not matches(actual, expected, key)
+                        and key not in pair["matching_fields"]
                     ],
                 }
             )
         return {
-            "assignment": "maximum_matching_field_count",
+            "assignment": "complete_rows_then_matching_field_count",
             "pairs": records,
-            "unpaired_predictions": sorted(
-                set(range(len(rows))) - {i for i, _ in assigned}
-            ),
-            "unpaired_references": sorted(
-                set(range(len(gold))) - {j for _, j in assigned}
-            ),
-            "split_reference_candidates": [
-                j
-                for j in range(len(gold))
-                if sum(scores[i][j] > 0 for i in range(len(rows))) > 1
-            ],
+            "unpaired_predictions": assignment["unpaired_predictions"],
+            "unpaired_references": assignment["unpaired_references"],
+            "split_reference_candidates": assignment["split_reference_candidates"],
         }
+
+    @staticmethod
+    def summary(audits: list[dict]) -> dict:
+        """Count each reference once and count extra fields in extra-only rows."""
+        outcomes = Counter()
+        extras = Counter()
+        for audit in audits:
+            outcomes["unassigned"] += len(audit["unpaired_references"])
+            for pair in audit["pairs"]:
+                failed = pair["missing_fields"] + pair["wrong_fields"]
+                if pair["complete"]:
+                    outcome = "complete"
+                elif pair["extra_fields"] and not failed:
+                    outcome = "extra_only"
+                    extras.update(pair["extra_fields"])
+                elif len(failed) == 1 and not pair["extra_fields"]:
+                    outcome = failed[0]
+                else:
+                    outcome = "mixed"
+                outcomes[outcome] += 1
+        return {"outcomes": dict(outcomes), "extra_fields": dict(extras)}

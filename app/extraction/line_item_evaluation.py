@@ -58,8 +58,8 @@ class LineItemRowEvaluator:
             max(word[3] for word in selected),
         ]
 
-    def evaluate(self, predicted: list[dict], reference: list[dict]) -> dict:
-        """Match rows by maximum correct cell count and report F1."""
+    def assign(self, predicted: list[dict], reference: list[dict]) -> dict:
+        """Assign rows by complete matches first, then correct field count."""
         gold = [
             {
                 key: field.get("value") if isinstance(field, dict) else field
@@ -73,41 +73,45 @@ class LineItemRowEvaluator:
             for row in gold
             if any(value not in (None, "") for value in row.values())
         ]
+        matching_fields = []
         scores = []
         complete = []
         for row in predicted:
             fields = row["fields"]
+            field_lists = []
             matches = []
             full_matches = []
             for expected in gold:
-                count = 0
+                keys = []
                 required = sum(
                     value is not None and value != "" for value in expected.values()
                 )
                 for key in ("quantity", "unit_price", "total_price"):
                     actual = _decimal(fields.get(key))
                     target = _decimal(expected.get(key))
-                    count += int(
-                        actual is not None and target is not None and actual == target
-                    )
+                    if actual is not None and actual == target:
+                        keys.append(key)
                 description = fields.get("description")
                 target_description = expected.get("description")
-                if description and target_description:
-                    count += int(
-                        FieldValueNormalizer.best_anls(
-                            str(description), [str(target_description)]
-                        )
-                        >= 0.85
+                if (
+                    description
+                    and target_description
+                    and FieldValueNormalizer.best_anls(
+                        str(description), [str(target_description)]
                     )
+                    >= 0.85
+                ):
+                    keys.insert(0, "description")
+                field_lists.append(keys)
+                count = len(keys)
                 matches.append(count)
-                full_matches.append(
-                    required > 0
-                    and count == required
-                    and not any(
-                        expected.get(key) in (None, "") and value
-                        for key, value in fields.items()
-                    )
+                extras = any(
+                    expected.get(key) in (None, "")
+                    and fields.get(key) not in (None, "")
+                    for key in ("description", "quantity", "unit_price", "total_price")
                 )
+                full_matches.append(required > 0 and count == required and not extras)
+            matching_fields.append(field_lists)
             scores.append(matches)
             complete.append(full_matches)
         assigned = []
@@ -123,7 +127,37 @@ class LineItemRowEvaluator:
                 ]
             )
             assigned = [(int(i), int(j)) for i, j in zip(left, right, strict=True)]
-        correct = sum(complete[i][j] for i, j in assigned)
+        return {
+            "gold": gold,
+            "split_reference_candidates": [
+                j for j in range(len(gold)) if sum(row[j] > 0 for row in scores) > 1
+            ],
+            "pairs": [
+                {
+                    "predicted_index": i,
+                    "reference_index": j,
+                    "matching_fields": matching_fields[i][j],
+                    "complete": bool(complete[i][j]),
+                }
+                for i, j in assigned
+            ],
+            "unpaired_predictions": sorted(
+                set(range(len(predicted))) - {i for i, _ in assigned}
+            ),
+            "unpaired_references": sorted(
+                set(range(len(gold))) - {j for _, j in assigned}
+            ),
+        }
+
+    def evaluate(self, predicted: list[dict], reference: list[dict]) -> dict:
+        """Match rows by maximum correct cell count and report F1."""
+        assignment = self.assign(predicted, reference)
+        gold = assignment["gold"]
+        assigned = [
+            (pair["predicted_index"], pair["reference_index"])
+            for pair in assignment["pairs"]
+        ]
+        correct = sum(pair["complete"] for pair in assignment["pairs"])
         description_scores = [
             FieldValueNormalizer.best_anls(
                 str(predicted[i]["fields"].get("description", "")),
