@@ -1166,6 +1166,7 @@ class CostReportCLI:
                 warnings.extend(issues)
         stages: dict[str, BucketSummary] = {}
         expected = set(state.get("threads", {}).values())
+        expected.update(state.get("previous_threads", []))
         start = TimestampParser.parse(state.get("started_at"))
         end = (
             TimestampParser.parse(state.get("finished_at"))

@@ -130,7 +130,16 @@ def handle(event: dict[str, Any]) -> dict:
         }
     action = step["next"]
     prompt = f"OCR {step['id']}. Continue {action}. "
-    if action in {"implement_item", "parent_takeover"}:
+    if agent := step.get("native_agent"):
+        role = agent["role"]
+        prompt += f"Use the native {step['host']} {role} per orchestrator. "
+        if agent["thread"]:
+            prompt += f"Check and reuse thread {agent['thread']}. "
+        else:
+            prompt += f"Spawn the {role} and record its ID with next --id {step['id']} --role {role} --thread ID. "
+        if role == "worker":
+            prompt += f"Continue phase {step['phase']} from item {step['item']}. On worker failure use worker-exit."
+    elif action in {"implement_item", "parent_takeover"}:
         prompt += (
             f"Implement item {step['item']} at plan line {step['plan_line']} now. "
         )

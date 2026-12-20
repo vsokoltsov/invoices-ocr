@@ -76,6 +76,9 @@ def test_worker_exit_resume_and_review(repo: Path) -> None:
     )
     checked = step("validate")
     assert checked["next"] == "run_review"
+    assert checked["native_agent"] == {"role": "reviewer", "thread": None}
+    step("next", "--role", "reviewer", "--thread", "review-1")
+    assert step("status")["native_agent"]["thread"] == "review-1"
     assert set(checked["changed"]) == {"new.py", "test_new.py"}
     report = repo / ".workflow" / wid / "import.json"
     payload = {
@@ -482,3 +485,76 @@ def test_isolated_route_is_explicit_and_runs_once(repo: Path) -> None:
     assert "gpt-6.1-terra" in (repo / ".workflow/args").read_text()
 
     assert not invoke(repo, *start, "--thread", "other")["allow_routing"]
+
+
+@pytest.mark.parametrize("host", ["codex", "agy", "claude"])
+def test_native_worker_resume_and_takeover(repo: Path, host: str) -> None:
+    plan = repo / "plan.md"
+    plan.write_text("- [ ] **1.1 Edit**")
+    start = [
+        "workflow.py",
+        "start",
+        "--plan",
+        str(plan),
+        "--mode",
+        "delegated",
+        "--host",
+        host,
+    ]
+    result = invoke(repo, *start, "--thread", "parent-1")
+    assert result["native_agent"] == {"role": "worker", "thread": None}
+    assert not result["allow_routing"]
+    wid = result["id"]
+    register = ["workflow.py", "next", "--id", wid, "--role", "worker", "--thread"]
+    invoke(repo, *register, "parent-1", code=2)
+    invoke(repo, *register, "worker-1")
+    resumed = invoke(repo, *start, "--thread", "parent-1")
+    assert resumed["host"] == host
+    assert resumed["native_agent"]["thread"] == "worker-1"
+    if host != "codex":
+        invoke(repo, *start, "--thread", "parent-1", "--allow-routing", code=2)
+    switched = invoke(repo, *start, "--thread", "parent-2")
+    assert switched["threads"] == {"parent": "parent-2"}
+    assert switched["native_agent"]["thread"] is None
+    takeover = invoke(repo, "workflow.py", "worker-exit", "--id", wid)
+    assert takeover["next"] == "parent_takeover"
+    assert "native_agent" not in takeover
+
+
+def test_stop_hook_reuses_native_worker(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = repo / "plan.md"
+    plan.write_text("- [ ] **1.1 Edit**")
+    result = invoke(
+        repo,
+        "workflow.py",
+        "start",
+        "--plan",
+        str(plan),
+        "--mode",
+        "delegated",
+        "--thread",
+        "one",
+        "--continuation",
+        "hook",
+    )
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    monkeypatch.chdir(repo)
+    continuation = importlib.import_module("continuation")
+    event = dict(session_id="one", hook_event_name="Stop", turn_id="1")
+    assert "Spawn the worker" in continuation.handle(event)["reason"]
+    invoke(
+        repo,
+        "workflow.py",
+        "next",
+        "--id",
+        result["id"],
+        "--role",
+        "worker",
+        "--thread",
+        "worker-1",
+    )
+    reason = continuation.handle(dict(event, turn_id="2"))["reason"]
+    assert "reuse thread worker-1" in reason
+    assert "run-item" not in reason

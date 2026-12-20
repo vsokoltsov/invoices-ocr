@@ -130,7 +130,7 @@ class Workflow:
                 baseline_commit=baseline["head_commit"],
                 preexisting_user_files=baseline["changed_files"],
                 mode=mode,
-                host=args.host,
+                host=args.host or "codex",
                 profile=args.profile or CONFIG["default_profile"],
                 started_at=report.timestamp,
                 threads={},
@@ -329,10 +329,21 @@ class Workflow:
         if op == "start":
             if os.environ.get("OCR_ITEM_WORKER"):
                 raise ValueError("Child workers cannot start workflows")
-            session = a.thread or os.environ.get("CODEX_THREAD_ID")
+            host = a.host or s["host"]
+            session = a.thread or (
+                os.environ.get("CODEX_THREAD_ID") if host == "codex" else None
+            )
+            if host != s["host"] or session != s["threads"].get("parent"):
+                s.setdefault("previous_threads", []).extend(s["threads"].values())
+                s["threads"] = {}
+                s["continuation"] = "manual"
+                s["host"] = host
+                s["allow_routing"] = False
             if a.continuation == "hook" and not session:
                 raise ValueError("Hook continuation requires a parent thread ID")
-            if session != s["threads"].get("parent"):
+            if host != "codex" and (a.allow_routing or a.continuation == "hook"):
+                raise ValueError("CLI routing and Stop hooks require the Codex host")
+            if host != "codex":
                 s["allow_routing"] = False
             if a.continuation:
                 s["continuation"] = a.continuation
@@ -343,6 +354,16 @@ class Workflow:
             if a.allow_routing is not None:
                 s["allow_routing"] = a.allow_routing
         elif a.thread:
+            if a.role == "parent":
+                raise ValueError("Use start --thread to bind the parent")
+            if any(
+                role != a.role and thread == a.thread
+                for role, thread in s["threads"].items()
+            ):
+                raise ValueError("Each role requires a separate thread")
+            previous = s["threads"].get(a.role)
+            if previous and previous != a.thread:
+                s.setdefault("previous_threads", []).append(previous)
             s["threads"][a.role] = a.thread
         if self.next_action() in {
             "completed",
@@ -389,7 +410,11 @@ class Workflow:
                 raise ValueError(
                     "This route already ran. Inspect partial changes and continue directly."
                 )
-            if not s.get("allow_routing") or os.getenv("OCR_ITEM_WORKER"):
+            if (
+                s["host"] != "codex"
+                or not s.get("allow_routing")
+                or os.getenv("OCR_ITEM_WORKER")
+            ):
                 raise ValueError("Start with --allow-routing for isolated work")
             s["dispatches"].append(key)
             save(self.path, s)
@@ -463,6 +488,8 @@ class Workflow:
             id=s["workflow_id"],
             attempt=s["attempt"],
             mode=s["mode"],
+            host=s["host"],
+            threads=s["threads"],
             profile=s["profile"],
             next=self.next_action(),
             phase=phase,
@@ -486,6 +513,17 @@ class Workflow:
             continuation=continuation,
             allow_routing=s.get("allow_routing", False),
         )
+        role = None
+        if out["next"] == "run_review":
+            role = "reviewer"
+        elif (
+            out["next"] == "implement_item"
+            and s["mode"] == "delegated"
+            and not out["allow_routing"]
+        ):
+            role = "worker"
+        if role:
+            out["native_agent"] = dict(role=role, thread=s["threads"].get(role))
         if item:
             task = self.index["items"][item]
             out.update(plan_line=task["line"], targets=task["targets"])
@@ -528,7 +566,7 @@ def main() -> int:
     parser.add_argument("--id")
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--mode", choices=["direct", "reviewed", "delegated"])
-    parser.add_argument("--host", default="codex", choices=["codex", "claude", "agy"])
+    parser.add_argument("--host", choices=["codex", "claude", "agy"])
     parser.add_argument("--profile", choices=list(CONFIG["profiles"]))
     parser.add_argument("--phase")
     parser.add_argument("--thread")

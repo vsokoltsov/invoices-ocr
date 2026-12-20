@@ -17,6 +17,14 @@ Run cost_report.py --workflow-id ID --compact or --details. Select --attempt N f
 
 Keep .workflow/ID until its evidence is no longer needed.
 
+## Native agents
+
+Use `$orchestrator docs/plans/layoutlm-items-v6.md` in the host session. The parent uses the native agent tools for the worker and reviewer. The host controls visibility. A shell invocation alone cannot create a native agent.
+
+The workflow returns `native_agent.role` and `native_agent.thread` when the host must dispatch or resume work. The parent records each host ID with `next --id ID --role ROLE --thread THREAD`. Use `status --id ID` to see current threads. A different parent or host starts with fresh role bindings. Prior IDs remain available for cost attribution.
+
+Use isolated CLI routing only on explicit request. It starts a separate Codex process. To return to native delegation, resume the delegated attempt with `--no-allow-routing`. A mode change requires a fresh attempt. Inspect the worktree first.
+
 ## Persistent implementation
 
 For a multi-phase task, start a fresh Codex thread. Select medium effort if available. Request a native Goal explicitly, for example:
