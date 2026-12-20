@@ -764,3 +764,66 @@ Full report and diagnostic plots: [layoutlmv3-base_2026-12-07.md](../reports/lay
 | Spatial occurrence F1 / Fuzzy occurrence F1 | 78.59% / 69.72% | **79.12% / 70.52%** | **+0.53 / +0.80 pp** |
 | Layer-2 selection errors / `extra` span FPs | 84 / 640 | **59 / 493** | **-25 / -147** |
 | Complete-document Normalized JSON accuracy | **18.37%** (val ep 6: 23.08%) | 17.75% (val ep 5: **24.70%**, ep 8: 19.64%) | -0.62 pp |
+
+### Frozen line-item results
+
+The Dec 19 run evaluated the Dec 18 epoch 10 weights. It found complete
+matches for 928 of 1,778 reference rows. Of 433 invoices, 174 passed every
+row check. The
+test IDs have been used in earlier evaluations. Internal validation shares
+zero vendor keys with train. Official test shares 109 vendor keys with train.
+See the [Dec 19 report](../reports/layoutlmv3-base_2026-12-19.md#run-1-layoutlm-items-dec18-v5-20261219_213659)
+and [analysis handoff](../reports/assets/layoutlmv3-base_2026-12-19/run_1_layoutlm-items-dec18-v5-20261219_213659/analysis_handoff.json).
+
+| Metric | Dec 19 | Target | Gap |
+| --- | ---: | ---: | ---: |
+| Mean document row F1 | 50.82% | 73.00% | 22.18 pp |
+| Description mean ANLS | 75.77% | 88.00% | 12.23 pp |
+| Spatial occurrence F1 | 74.29% | 83.00% | 8.71 pp |
+| Strict entity F1 | 81.09% | 83.00% | 1.91 pp |
+| Description F1 | 76.19% | 78.00% | 1.81 pp |
+| Numeric entity F1 | 83.64% | 85.00% | 1.36 pp |
+
+The required 5.00 pp strict F1 lead over BERT items is open. Use a
+validation-selected BERT item result with identical held-out IDs, OCR, four
+public fields, and equivalent strict span support and metric definitions.
+Record any mismatch before comparing F1.
+
+The Dec 17 epoch 10 run `layoutlm_items_v3_20261217_193902` stays the control.
+The Dec 18 run `layoutlm_items_v3_20261218_120411` stays a separate repeat.
+Single-anchor BIO description preservation improved both exports on the
+same 450 validation invoices.
+
+| Source | Mean document row F1 | Complete matches | Paired gain and 95% interval | Documents improved / declined |
+| --- | ---: | ---: | ---: | ---: |
+| Dec 17 | 44.05% → 46.66% | 1,097 → 1,140 | +2.61 pp [+1.40, +3.99] | 20 / 0 |
+| Dec 18 | 43.73% → 46.31% | 1,127 → 1,170 | +2.57 pp [+1.39, +3.92] | 20 / 0 |
+
+These exports use cutoff 0.35. The Dec 18 source checkpoint uses 0.40.
+The confirmed-net omission is a separate, opt-in validation trial. The
+current decoder policy stays in use.
+
+The source checkpoint SHA-256 is
+`cf86c7a222564fa5efbaeb0469714caff66be1666278d39fb9228cd459506d37`.
+The reserialized Dec 19 evaluation checkpoint SHA-256 is
+`ccc54270a4d1233abca3b21adca8f498f4c11caa64c41700efa844f52d82d137`.
+All 223 model state entries matched. The supplied invoice
+JSON names ClearML model
+`58385186c719468cadc5f5e13386e996`. Its connection to the local checkpoint
+is unverified.
+
+On training invoice `00134dd365a24343b35b78c6`, the 215 embedded PDF words
+include corrupt prices. The 175 DocILE words recover the description and
+unit price. The right-hand `21,000.00` still maps to public O with strong
+`ITEM_AMOUNT_NET` evidence. The gross amount remains absent. Of 3,780
+validation values with embedded text, 235 passed only with DocILE OCR and
+49 passed only with embedded text. The Dec 19 analysis matched all
+120,945 epoch 10 head 0 words and boxes on the 450 Dec 18 validation
+invoices. The benchmark already uses DocILE OCR. The input audit measures
+input equality.
+
+Among 917 failed test values, 481 have usable OCR with no matching
+prediction, 244 have a match elsewhere, and 192 fail the OCR or parsing
+check. The grouping estimate of 244 counts rows using a separate measure.
+Keep the 192 cases and the 44 unparseable references available for the mT5
+comparison. The v6 trial uses validation exports only.

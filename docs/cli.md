@@ -453,23 +453,60 @@ repository root.
 ./infra/scripts/layoutlm/predict_items.sh invoice.pdf layoutlmv3-items-best
 ```
 
-The script uses `datasets download clearml` to fetch the DocILE bundle and
-`models download` to fetch the newest published model with the specified name.
-The default model name is `layoutlmv3-items-best`. The model download includes
-the matching processor and published split manifest. With no PDF argument,
-the script picks the first accepted test invoice in that manifest. You can
-also provide a local PDF path or a DocILE document ID. Set
-`DOCILE_TEST_DATASET_ID` in the shell to use another dataset version. The
-script saves `items.json` in the repository root and prints it to stdout.
+The Bash script fetches the DocILE bundle when required and downloads the
+newest published model with the specified name. The model download includes
+the processor and split manifest. The default name, `layoutlmv3-items-best`,
+can resolve to a different checkpoint over time. Pin a prior run with
+`MODEL_DIR` pointing to its local `best.pt` and `processor/`. Supply a
+local model directory or a model name. When present, the `model-id` file
+identifies the model in the output.
 
-Use the inference command directly when the PDF and model are already local.
-The processor defaults to the `processor/` directory beside the checkpoint.
-PDFs without a text layer need Tesseract language data.
+With no PDF argument, the script requires the model's `split_manifest.csv`
+and picks its first accepted test invoice. You can also give a local PDF path
+or a DocILE document ID. Set `DOCILE_TEST_DATASET_ID` to use another dataset version or
+`DOCILE_TEST_DATA_DIR` to use an existing local bundle. For all three ways to
+choose an invoice, the script saves `<document_id>_items.json` in the
+repository root. The document ID is the PDF filename without its last
+extension. For example, `invoices/May 1.final.pdf` produces
+`May 1.final_items.json`. Set `OUTPUT_PATH` to override the path. The script
+prints the saved file to stdout after success and sends logs to stderr.
+
+The default OCR source is `pdf`. It reads embedded text and uses Tesseract
+on each page with an empty text layer. Install Tesseract language data
+for these pages. Set `OCR_SOURCE=docile` to use the
+ordered dataset OCR. This mode requires a document ID or manifest selection.
+The PDF must be in `pdfs/<document_id>.pdf` next to the bundle's `raw.parquet`.
+Prediction uses the matching OCR record. Each PDF page needs an OCR page
+record. A blank page can have an empty record.
+
+```sh
+DOCILE_TEST_DATA_DIR=./data/raw/docile-clearml MODEL_DIR=./model \
+  OCR_SOURCE=docile TRACE_OUTPUT=./diagnostics/docile-trace.json \
+  ./infra/scripts/layoutlm/predict_items.sh 00134dd365a24343b35b78c6
+```
+
+Use the Python command directly when the inputs are local. Its default
+output is `items.json`. Its processor defaults to `processor/` beside the
+checkpoint.
 
 ```sh
 uv run python -m commands.cli predict layoutlm-items \
-  --pdf invoice.pdf --checkpoint ./model/best.pt --output items.json
+  --pdf invoice.pdf --checkpoint ./model/best.pt --output ./diagnostics/pdf-items.json
+
+uv run python -m commands.cli predict layoutlm-items \
+  --pdf ./data/raw/docile-clearml/pdfs/00134dd365a24343b35b78c6.pdf \
+  --docile-raw ./data/raw/docile-clearml/raw.parquet \
+  --checkpoint ./model/best.pt --output ./diagnostics/docile-items.json \
+  --trace-output ./diagnostics/local-docile-trace.json
 ```
+
+Set `TRACE_OUTPUT` in Bash or use `--trace-output` in Python to write a new
+JSON file. The trace records each page's OCR source and word count, the
+ordered input hash, the PDF, checkpoint and processor hashes, and the runtime
+settings. Scored words include their decoded label, public label, selected
+probability, and probabilities for every valid label on the head. The trace
+also records spans before and after the confidence filter and numeric row
+decisions.
 
 Run `./infra/scripts/layoutlm/evaluate_items.sh` to replay frozen `v3`
 checkpoint `layoutlm_items_v3_20261217_193902` with
@@ -484,35 +521,53 @@ identifies single-anchor BIO description preservation in the row grouping policy
 Replay saved line-item validation exports with the standalone validator. The
 export needs its sibling `prediction_contract.json`; pass `--prediction-contract`
 to use another path. The validator accepts contract v2 (split row grouping)
-and v3 (single-anchor description preservation). `--control split` compares
-the split policy with the candidate. `--control saved` uses the source policy
-as the control and should report no gain for an unchanged candidate. Candidate
-flags include `--preserve-single-anchor-descriptions`, `--omit-net-unit-price`,
-`--omit-net-amount`, and `--description-geometry`. Preservation stays disabled
-by default in the CLI.
+and v3 (single-anchor description preservation). Use `--control split` to
+compare the split policy with preservation on either source. Use
+`--control preserve` to compare the preserved policy with the confirmed-net
+omission trial. The trial requires `--preserve-single-anchor-descriptions`
+and `--omit-confirmed-net-amount`. It accepts neither older omission flags
+nor `--description-geometry`. Use `--control saved` to compare with the
+declared source policy. Preservation stays disabled by default in the CLI.
 
-```sh
-uv run python -m app.extraction.layoutlm.validation_replay \
-  --manifest ./data/interim/layoutlm_items_v3_20261217_193902/output/split_manifest.csv \
-  --export ./data/interim/layoutlm_items_v3_20261217_193902/diagnostics/document_predictions.jsonl \
-  --prediction-contract ./data/interim/layoutlm_items_v3_20261217_193902/diagnostics/prediction_contract.json \
-  --control split --preserve-single-anchor-descriptions \
-  --output ./data/interim/items-audit-dec17.json
-
-uv run python -m app.extraction.layoutlm.validation_replay \
-  --manifest ./data/interim/layoutlm_items_v3_20261218_120411/output/split_manifest.csv \
-  --export ./data/interim/layoutlm_items_v3_20261218_120411/diagnostics/document_predictions.jsonl \
-  --prediction-contract ./data/interim/layoutlm_items_v3_20261218_120411/diagnostics/prediction_contract.json \
-  --control split --preserve-single-anchor-descriptions \
-  --output ./data/interim/items-audit-dec18.json
+```bash
+set -euo pipefail
+out="$(mktemp -d ./data/interim/items-v6.XXXXXX)"
+for run in layoutlm_items_v3_20261217_193902 layoutlm_items_v3_20261218_120411
+do
+  source="./data/interim/$run"
+  replay=(uv run python -m app.extraction.layoutlm.validation_replay
+    --manifest "$source/output/split_manifest.csv"
+    --export "$source/diagnostics/document_predictions.jsonl"
+    --prediction-contract "$source/diagnostics/prediction_contract.json"
+    --preserve-single-anchor-descriptions)
+  "${replay[@]}" --control split --output "$out/$run-preserve.json"
+  "${replay[@]}" --control preserve --omit-confirmed-net-amount \
+    --output "$out/$run-trial.json"
+done
 ```
 
 Recall `support` counts parseable, nonempty reference values. `nonempty_support`
 also includes references that do not parse; `unparseable_count` reports that
 difference. Source contract checks verify that saved rows match the declared
-policy before candidate selection. A changed source is an invalid replay and
-fails before selection. A valid source with a candidate that misses a guardrail
-is a rejected candidate and still has a report.
+policy before candidate selection. An invalid source fails before selection.
+A valid source with a candidate that misses a guardrail produces a report
+with the reasons for rejection. The control and candidate numeric summaries
+each count rows with a confirmed-net signal in `joint_exposure_by_row_outcome`.
+
+Check both reports against the counts and guardrails in the
+[v6 operator runbook](plans/layoutlm-items-v6.md#5-post-implementation-operator-runbook--excluded-from-worker-scope).
+Offline replay scores a decoder on saved validation predictions. Input
+parity checks exact OCR words and boxes on the same validation cohort and
+reports the first discrepancy. Held-out evaluation measures model
+predictions on test data.
+
+```sh
+uv run python -m app.extraction.layoutlm.validation_inputs \
+  --manifest ./data/interim/layoutlm_items_v3_20261218_120411/output/split_manifest.csv \
+  --raw-parquet ./data/raw/docile-clearml/raw.parquet \
+  --words ./data/interim/layoutlm_items_v3_20261218_120411/diagnostics/word_predictions.csv \
+  --epoch 10 --output ./diagnostics/validation-inputs.json
+```
 
 Run `./infra/scripts/layoutlm/train_items.sh` to prepare
 `docile-layoutlm-items-v3.parquet` and train a grouped item model. It uses
