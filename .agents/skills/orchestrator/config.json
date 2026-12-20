@@ -189,5 +189,30 @@
   "quick_task": {
     "model": "gpt-6-luna",
     "effort": "low"
+  },
+  "continuation": {
+    "max_stalls": 4,
+    "max_continuations": 8,
+    "max_seconds": 1800,
+    "worker_timeout_seconds": 600,
+    "max_output_tokens": 2000,
+    "compact_after_phase": true,
+    "prefer_fresh_implementation_thread": true,
+    "inherit_parent_history": false,
+    "load_current_phase_only": true,
+    "routes": {
+      "item": {
+        "model": "gpt-6-luna",
+        "effort": "medium"
+      },
+      "escalated": {
+        "model": "gpt-6.1-terra",
+        "effort": "medium"
+      },
+      "review": {
+        "model": "gpt-6.2-sol",
+        "effort": "medium"
+      }
+    }
   }
 }

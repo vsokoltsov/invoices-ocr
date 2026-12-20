@@ -1,19 +1,22 @@
 ---
 name: implement-plan
-description: Implement an approved OCR plan from a path, including tests, scripts, documentation, validation and risk-based review.
+description: Implement an approved OCR plan with persistent item progress, validation and risk-based review.
 ---
 
 # Implement a plan
 
-The parent owns delivery. Ask for a readable plan only when missing. Preserve user edits. Exclude protected paths by default. Keep operator experiments, training, calibration, benchmark runs and publication outside implementation.
+The parent owns delivery. Preserve user edits. Exclude protected paths by default. Keep operator experiments, training, calibration, benchmark runs and publication out of scope.
 
-From the repository root, use `rtk python3 .agents/skills/orchestrator/scripts/workflow.py` for each operation. Start with `start --plan PATH`. Use `--mode reviewed` for independent review or high risk and `--mode delegated` only for explicit orchestration. Otherwise accept the suggested mode. Pass `--thread ID` when the host exposes the parent thread ID.
+Use `rtk python3 .agents/skills/orchestrator/scripts/workflow.py` from the repository root. Run `start --plan PATH` with the continuation mode below. Pass `--thread ID` if CODEX_THREAD_ID is unavailable. Use reviewed mode for high risk or requested review. Use delegated mode only for explicit orchestration. Read [recovery](../orchestrator/references/actions.md) on interruptions.
 
-Continue through every returned next action in this turn. Append `--id ID` after each operation. Read [recovery details](../orchestrator/references/actions.md) only for interruptions or failures.
+- For an explicitly requested native Goal or matching active Goal, use `--continuation goal`. Reuse the matching objective or create the returned objective only when explicitly requested and supported. Never replace another Goal. Honor user pauses and budgets.
+- Otherwise use `--continuation hook` with a trusted Codex Stop hook and parent thread ID. Use `--continuation manual` if unavailable. Never run two continuation mechanisms together.
+- Add `--allow-routing` only for authorized isolated workers. See [routing](../orchestrator/references/hosts.md).
 
-1. Read the plan invariants and current phase. Use `.workflow/ID/manifest.json` for targets. In direct and reviewed modes, implement the phase yourself. In delegated mode use [orchestrator](../orchestrator/SKILL.md).
-2. Inspect relevant symbols and tests. Update contracts when defaults change. Format edits. Use targeted checks for debugging. Verify each task, then run `complete-phase --phase N --evidence 'item IDs and file:line evidence'`. Use `--already-satisfied` only for verified existing behavior.
-3. Run `validate`. For `run_review` use the independent [code review](../code-review/SKILL.md) with the plan, baseline, current validation and scope. Import its output with `review --report FILE`.
-4. Run `finalize` when eligible. Report outcome, changes, checks, exclusions and cost briefly. Link artifacts. State missing evidence.
+Continue through every next action. Append `--id ID` to operations.
 
-A worker exit requires immediate parent action. Never end after preflight or a delegation failure.
+1. Read invariants and the indicated task at plan_line. Inspect relevant symbols and tests. Implement directly. For explicit delegation use [orchestrator](../orchestrator/SKILL.md). Format and verify. Record `complete-item --item ID --evidence 'file:line and outcome'`. Use `--already-satisfied` only with verified existing behavior. Compact at phase boundaries when supported.
+2. Run `validate`. For run_review obtain independent [code review](../code-review/SKILL.md) with the plan, baseline, current validation and scope. Import with `review --report FILE`.
+3. Run `finalize` when eligible. Mark a matching Goal complete only after successful finalization. Report outcome, changes, checks, exclusions and cost briefly.
+
+A worker exit requires direct parent takeover. Continue after inspection or preflight.

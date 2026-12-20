@@ -331,3 +331,154 @@ def test_field_stream_and_report_share_selected_epoch(tmp_path: Path) -> None:
         text=True,
     )
     assert not json.loads(result)["body_field_decomposition"]
+
+
+def test_item_order_and_resume(repo: Path) -> None:
+    plan = repo / "plan.md"
+    plan.write_text(
+        "### Phase 1\n- [ ] **1.1 Change** `app/core.py`\n- [ ] **1.2 Verify**\n"
+    )
+    start = invoke(
+        repo, "workflow.py", "start", "--plan", str(plan), "--continuation", "goal"
+    )
+    wid = start["id"]
+    assert start["item"] == "1.1" and start["targets"] == ["app/core.py"]
+    assert wid in start["objective"]
+    (repo / "new.py").write_text("value=1\n")
+    cmd = [
+        "workflow.py",
+        "complete-item",
+        "--id",
+        wid,
+        "--evidence",
+        "new.py:1",
+        "--item",
+    ]
+    invoke(repo, *cmd, "1.2", code=2)
+    assert invoke(repo, *cmd, "1.1")["item"] == "1.2"
+    assert invoke(repo, "workflow.py", "next", "--id", wid)["remaining"] == 1
+    invoke(repo, *cmd, "1.2", code=2)
+    (repo / "test.py").write_text("assert True\n")
+    assert invoke(repo, *cmd, "1.2")["next"] == "run_validation"
+
+
+def test_stop_hook_is_bounded_and_session_specific(repo: Path) -> None:
+    plan = repo / "plan.md"
+    plan.write_text("- [ ] **1.1 Edit**")
+    start = invoke(
+        repo,
+        "workflow.py",
+        "start",
+        "--plan",
+        str(plan),
+        "--thread",
+        "one",
+        "--continuation",
+        "hook",
+        "--allow-routing",
+    )
+    wid = start["id"]
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        continuation = importlib.import_module("continuation")
+    finally:
+        sys.path.pop(0)
+
+    def event(turn: int, kind: str = "Stop", session: str = "one") -> dict:
+        """Simulate a Codex hook without a host session."""
+        with pytest.MonkeyPatch.context() as patch:
+            patch.chdir(repo)
+            return continuation.handle(
+                dict(session_id=session, hook_event_name=kind, turn_id=str(turn))
+            )
+
+    assert event(0, session="two") == {}
+    assert "1.1" in event(1)["reason"]
+    assert event(1) == {}
+    invoke(repo, "workflow.py", "status", "--id", wid)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(repo)
+        repeat = dict(
+            session_id="one", hook_event_name="Stop", turn_id="1", stop_hook_active=True
+        )
+        assert "--route item" in continuation.handle(repeat)["reason"]
+    assert "--route escalated" in event(3)["reason"]
+    assert "paused" in event(4)["systemMessage"]
+    assert "decision" not in event(5)
+    assert event(6, "Interrupt") == {}
+    assert event(7) == {}
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["UserPromptSubmit", "Interrupt", "block", "goal", "new_attempt", "complete"],
+)
+def test_hook_releases_unrelated_or_finished_work(
+    repo: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    monkeypatch.chdir(repo)
+    continuation = importlib.import_module("continuation")
+    plan = repo / "plan.md"
+    plan.write_text("- [ ] **1.1 Edit**")
+    args = ["workflow.py", "start", "--plan", str(plan), "--thread", "one"]
+    wid = invoke(repo, *args, "--continuation", "hook")["id"]
+    event = dict(session_id="one", turn_id="1", hook_event_name="Stop")
+    if kind == "block":
+        invoke(
+            repo,
+            "workflow.py",
+            "block",
+            "--id",
+            wid,
+            "--reason",
+            "dependency",
+            "--evidence",
+            "missing dependency",
+            code=1,
+        )
+    elif kind == "goal":
+        invoke(repo, *args, "--continuation", "goal")
+    elif kind == "new_attempt":
+        invoke(repo, *args, "--fresh")
+    elif kind == "complete":
+        (repo / "edit.txt").write_text("done")
+        invoke(
+            repo,
+            "workflow.py",
+            "complete-item",
+            "--id",
+            wid,
+            "--item",
+            "1.1",
+            "--evidence",
+            "edit.txt:1",
+        )
+        assert "run_validation" in continuation.handle(event)["reason"]
+        invoke(repo, "workflow.py", "validate", "--id", wid)
+        assert "finalize" in continuation.handle(dict(event, turn_id="2"))["reason"]
+        invoke(repo, "workflow.py", "finalize", "--id", wid)
+    else:
+        continuation.handle(dict(event, hook_event_name=kind))
+    assert "decision" not in continuation.handle(event)
+
+
+def test_isolated_route_is_explicit_and_runs_once(repo: Path) -> None:
+    plan = repo / "plan.md"
+    plan.write_text("- [ ] **1.1 Edit**")
+    start = ["workflow.py", "start", "--plan", str(plan)]
+    fake = repo / "codex"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > .workflow/args\n')
+    fake.chmod(0o755)
+    wid = invoke(repo, *start)["id"]
+    route = ["workflow.py", "run-item", "--id", wid]
+    invoke(repo, *route, code=2)
+    invoke(repo, *start, "--allow-routing")
+    assert invoke(repo, *route)["next"] == "verify_item"
+    args = (repo / ".workflow/args").read_text()
+    assert "gpt-6-luna" in args and 'model_reasoning_effort="medium"' in args
+    invoke(repo, *route, code=2)
+    invoke(repo, *route, "--route", "escalated")
+    assert "gpt-6.1-terra" in (repo / ".workflow/args").read_text()
+
+    assert not invoke(repo, *start, "--thread", "other")["allow_routing"]

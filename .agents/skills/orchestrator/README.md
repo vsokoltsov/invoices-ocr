@@ -16,3 +16,15 @@ Run validate.py with --compact and optional --reuse. Scoped validation accepts -
 Run cost_report.py --workflow-id ID --compact or --details. Select --attempt N for archived attempts. Use --host all to inspect every provider. Thread IDs and attempt times narrow attribution. Stage costs are estimates from event boundaries. Without IDs, matching is approximate. Missing logs do not establish zero cost. Pricing is an estimate and can be overridden with --pricing-json.
 
 Keep .workflow/ID until its evidence is no longer needed.
+
+## Persistent implementation
+
+For a multi-phase task, start a fresh Codex thread. Select medium effort if available. Request a native Goal explicitly, for example:
+
+```text
+/goal Use $implement-plan docs/plans/layoutlm-items-v6.md. Resume plan-613f13c1, complete all 13 items, validate, obtain independent review and finalize. Keep the operator runbook excluded.
+```
+
+For ordinary skill calls, review the project hooks with /hooks before opting into hook continuation. Use a trusted project at the repository root. The Stop handler only applies to a bound thread and attempt. UserPromptSubmit and Interrupt disarm it. It asks for one concrete edit, then an isolated retry and an escalated retry when authorized. Four stalled turns, eight continuations or 30 minutes pause the hook by default. These bounds limit retries, not the cost of an individual turn. A native Goal uses its own host budget.
+
+Use `status --id ID` for progress. A new task has an item, plan_line, targets and remaining count. Existing phase checkpoints stay valid. Run `complete-item --id ID --item 1.1 --evidence 'file:line and outcome'` after each verified change. Use complete-phase only for an entire verified phase. Model routing is opt-in. The parent stays on the model selected in Codex.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from continuation import LIMITS, arm, binding, progress_key, run_item
 from validate import WorkflowValidator, WorktreeInspector
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -259,7 +261,7 @@ class Workflow:
         if s["fingerprint"] != self.current:
             return "reconcile"
         if self.pending():
-            return "parent_takeover" if s.get("takeover") else "continue_implementation"
+            return "parent_takeover" if s.get("takeover") else "implement_item"
         if s.get("needs_fix"):
             return (
                 "fix_findings"
@@ -324,7 +326,23 @@ class Workflow:
         """Commit one state transition and return a bounded summary."""
         a, s = self.args, self.state
         op = a.action
-        if a.thread:
+        if op == "start":
+            if os.environ.get("OCR_ITEM_WORKER"):
+                raise ValueError("Child workers cannot start workflows")
+            session = a.thread or os.environ.get("CODEX_THREAD_ID")
+            if a.continuation == "hook" and not session:
+                raise ValueError("Hook continuation requires a parent thread ID")
+            if session != s["threads"].get("parent"):
+                s["allow_routing"] = False
+            if a.continuation:
+                s["continuation"] = a.continuation
+            elif session != s["threads"].get("parent"):
+                s["continuation"] = "manual"
+            if session:
+                s["threads"]["parent"] = session
+            if a.allow_routing is not None:
+                s["allow_routing"] = a.allow_routing
+        elif a.thread:
             s["threads"][a.role] = a.thread
         if self.next_action() in {
             "completed",
@@ -362,20 +380,38 @@ class Workflow:
                 self.directory / f"takeover-{s['attempt']}.json",
                 dict(at=now(), pending=self.pending(), changed=self.changed()),
             )
-        elif op == "complete-phase":
-            if (
-                not a.phase
-                or a.phase != next(iter(self.pending()), None)
-                or not a.evidence
-            ):
-                raise ValueError("Supply the next --phase and --evidence")
+        elif op == "run-item":
+            if self.next_action() != "implement_item":
+                raise ValueError(self.next_action())
+            item = next(iter(self.pending().values()))[0]
+            key = f"{item}-{a.route}"
+            if key in s.setdefault("dispatches", []):
+                raise ValueError(
+                    "This route already ran. Inspect partial changes and continue directly."
+                )
+            if not s.get("allow_routing") or os.getenv("OCR_ITEM_WORKER"):
+                raise ValueError("Start with --allow-routing for isolated work")
+            s["dispatches"].append(key)
+            save(self.path, s)
+            return {**run_item(s, self.index, item, a.route), "next": "verify_item"}
+        elif op in {"complete-phase", "complete-item"}:
+            phase = next(iter(self.pending()), None)
+            if not phase or not a.evidence or not a.evidence.strip():
+                raise ValueError("Supply pending task and evidence")
+            keys = self.pending()[phase]
+            if op == "complete-item":
+                if a.item != keys[0]:
+                    raise ValueError(f"Expected --item {keys[0]}")
+                keys = keys[:1]
+            elif a.phase != phase:
+                raise ValueError(f"Expected --phase {phase}")
             if (
                 not self.changed() or self.current == s["fingerprint"]
             ) and not a.already_satisfied:
                 raise ValueError(
                     "No changes. Verify existing behavior or implement the phase."
                 )
-            for key in self.pending()[a.phase]:
+            for key in keys:
                 s["completed"][key] = a.evidence
             s["fingerprint"] = self.current
         elif op == "exclude":
@@ -434,6 +470,43 @@ class Workflow:
             completed=len(s["completed"]),
             total=len(self.index["items"]),
         )
+        session = s["threads"].get("parent")
+        progress = progress_key(s, self.current)
+        continuation = s.get("continuation", "manual")
+        if session and op == "start":
+            arm(session, {**s, "continuation": continuation}, progress)
+        if session and op == "finalize":
+            path = binding(session)
+            if path.exists() and json.loads(path.read_text())["id"] == s["workflow_id"]:
+                path.unlink()
+        item = pending[phase][0] if phase else None
+        out.update(
+            item=item,
+            remaining=sum(map(len, pending.values())),
+            continuation=continuation,
+            allow_routing=s.get("allow_routing", False),
+        )
+        if item:
+            task = self.index["items"][item]
+            out.update(plan_line=task["line"], targets=task["targets"])
+        if op == "next" and continuation == "hook":
+            out.update(
+                parent=session, progress=progress, takeover=s.get("takeover", False)
+            )
+        if op == "start" and continuation == "goal":
+            out["objective"] = (
+                f"Implement {self.plan} via implement-plan, workflow {s['workflow_id']}. Complete all {len(self.index['items'])} items, required validation, review and finalization. Respect operator exclusions. Stop for verified blockers."
+            )
+        if op == "status" and session and binding(session).exists():
+            active = json.loads(binding(session).read_text())
+            if active["id"] == s["workflow_id"]:
+                out["recovery"] = {
+                    k: active.get(k) for k in ("stalls", "count", "paused")
+                }
+        if op == "complete-item" and phase != next(
+            (k for k, v in self.index["phases"].items() if a.item in v), None
+        ):
+            out["compact_context"] = LIMITS["compact_after_phase"]
         if op in {"status", "validate", "finalize"}:
             out.update(
                 artifacts=s["artifacts"],
@@ -449,7 +522,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices="start next status complete-phase exclude worker-exit reconcile scoped validate review block finalize".split(),
+        choices="start next status run-item complete-item complete-phase exclude worker-exit reconcile scoped validate review block finalize".split(),
     )
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--id")
@@ -459,6 +532,11 @@ def main() -> int:
     parser.add_argument("--profile", choices=list(CONFIG["profiles"]))
     parser.add_argument("--phase")
     parser.add_argument("--thread")
+    parser.add_argument("--continuation", choices=["manual", "goal", "hook"])
+    parser.add_argument(
+        "--allow-routing", action=argparse.BooleanOptionalAction, default=None
+    )
+    parser.add_argument("--route", choices=["item", "escalated"], default="item")
     parser.add_argument(
         "--role", choices=["parent", "worker", "reviewer"], default="parent"
     )
@@ -472,7 +550,7 @@ def main() -> int:
     parser.add_argument("--report", type=Path)
     try:
         result = Workflow(parser.parse_args()).run()
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     print(json.dumps(result, separators=(",", ":")))
     return int(

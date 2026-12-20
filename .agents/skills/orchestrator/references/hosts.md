@@ -7,3 +7,9 @@ Select the configured profile and role. Respect the host tool schema and availab
 - Antigravity. Use the available worker or research role and resume its conversation.
 
 Use a persistent agent only within the same plan and role. Never ask a worker to coordinate other agents. Use the reviewer effort for the first review and delta effort for later checks.
+
+## Isolated item routing
+
+For authorized isolated work, start with `--allow-routing`. Run `workflow.py run-item --id ID --route item` for one fresh Codex CLI thread. Use `--route escalated` after a stalled retry. The CLI passes the configured model and effort explicitly. Verify the report and diff before recording the item. On failure inspect partial edits and continue directly. Do not retry the same route. Use `--no-allow-routing` on start to revoke routing.
+
+For complex ML work choose the escalated route. For independent review use the continuation review model and effort when permitted. Otherwise inherit the host model. Use isolated context and read only current task lines, invariants and relevant source. Keep tool output below the configured soft limit unless evidence requires more. Prefer a fresh thread for a long new plan. Reload next after compaction.
