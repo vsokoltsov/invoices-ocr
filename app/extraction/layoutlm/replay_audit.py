@@ -213,6 +213,116 @@ class RowFailureAudit:
         }
 
     @staticmethod
+    def _row_outcome(pair: dict) -> str:
+        """Classify a matched row using its missing, wrong, and extra fields."""
+        failed = pair["missing_fields"] + pair["wrong_fields"]
+        if pair["complete"]:
+            return "complete"
+        if pair["extra_fields"] and not failed:
+            return "extra_only"
+        if len(failed) == 1 and not pair["extra_fields"]:
+            return failed[0]
+        return "mixed"
+
+    @staticmethod
+    def numeric_decisions(rows: list[dict], bands: list[dict], audit: dict) -> dict:
+        """Join selections to assignments and count exposed rows once per band.
+
+        A row is exposed if its band contains a confirmed net amount candidate,
+        including one that the trial omitted.
+        """
+        assignments = {pair["predicted_index"]: pair for pair in audit["pairs"]}
+        expected = {
+            (index, field): value
+            for index, row in enumerate(rows)
+            for field, value in row["fields"].items()
+            if field in {"quantity", "unit_price", "total_price"}
+        }
+        seen_rows = set()
+        selections: dict = {}
+        decision_counts: dict[str, Counter] = {}
+        joint_exposure: Counter[str] = Counter()
+        for band in bands:
+            index = band["row_index"]
+            if index is not None:
+                if index in seen_rows or not 0 <= index < len(rows):
+                    raise ValueError(f"Invalid numeric trace row index: {index}")
+                seen_rows.add(index)
+            pair = assignments.get(index)
+            row_outcome = RowFailureAudit._row_outcome(pair) if pair else "unassigned"
+            if index is not None and any(
+                cell["confirmed_net_amount"] for cell in band["candidates"]
+            ):
+                joint_exposure[row_outcome] += 1
+            for cell in band["candidates"]:
+                field = cell["final_label"].removeprefix("items.")
+                decisions = decision_counts.setdefault(field, Counter())
+                decisions[cell["disposition"]] += 1
+                if cell["original_label"] != cell["final_label"]:
+                    decisions["swapped"] += 1
+                if cell["disposition"] != "winner":
+                    continue
+                key = (index, field)
+                if (
+                    key not in expected
+                    or expected[key] != cell["text"]
+                    or cell["winning_index"] != cell["source_index"]
+                ):
+                    raise ValueError(f"Unexpected numeric winner: {key}")
+                del expected[key]
+                if pair is None:
+                    outcome = "unassigned"
+                elif pair["complete"]:
+                    outcome = "complete"
+                elif row_outcome == "extra_only" and field in pair["extra_fields"]:
+                    outcome = "extra_only"
+                elif field in pair["wrong_fields"]:
+                    outcome = "wrong"
+                else:
+                    outcome = "other"
+                counts = selections.setdefault(field, {}).setdefault(outcome, Counter())
+                evidence = cell["overlapping_net_or_tax"]
+                overlap = bool(evidence and evidence.get("confidence", 0.0) > 0)
+                header = cell["aligned_net_header"]
+                counts.update(
+                    {
+                        "selected": 1,
+                        "overlapping_net_or_tax": int(overlap),
+                        "aligned_net_header": int(header),
+                        "intersection": int(overlap and header),
+                        "confirmed_net_amount": int(cell["confirmed_net_amount"]),
+                    }
+                )
+        if expected or seen_rows != set(range(len(rows))):
+            raise ValueError("Numeric trace is missing emitted rows or winners")
+        return {
+            "bands": bands,
+            "selections": selections,
+            "decisions": decision_counts,
+            "joint_exposure_by_row_outcome": joint_exposure,
+        }
+
+    @staticmethod
+    def numeric_summary(audits: list[dict]) -> dict:
+        """Sum the selection groups and candidate dispositions across documents."""
+        selections: dict = {}
+        decisions: dict[str, Counter] = {}
+        joint_exposure: Counter[str] = Counter()
+        for audit in audits:
+            joint_exposure.update(audit["joint_exposure_by_row_outcome"])
+            for field, outcomes in audit["selections"].items():
+                groups = selections.setdefault(field, {})
+                for outcome, counts in outcomes.items():
+                    groups.setdefault(outcome, Counter()).update(counts)
+            for field, counts in audit["decisions"].items():
+                decisions.setdefault(field, Counter()).update(counts)
+        return {
+            "selections": selections,
+            "decisions": decisions,
+            "joint_exposure_by_row_outcome": joint_exposure,
+        }
+
+    @staticmethod
     def summary(audits: list[dict]) -> dict:
         """Count each reference once and count extra fields in extra-only rows."""
         outcomes = Counter()
@@ -220,15 +330,8 @@ class RowFailureAudit:
         for audit in audits:
             outcomes["unassigned"] += len(audit["unpaired_references"])
             for pair in audit["pairs"]:
-                failed = pair["missing_fields"] + pair["wrong_fields"]
-                if pair["complete"]:
-                    outcome = "complete"
-                elif pair["extra_fields"] and not failed:
-                    outcome = "extra_only"
+                outcome = RowFailureAudit._row_outcome(pair)
+                if outcome == "extra_only":
                     extras.update(pair["extra_fields"])
-                elif len(failed) == 1 and not pair["extra_fields"]:
-                    outcome = failed[0]
-                else:
-                    outcome = "mixed"
                 outcomes[outcome] += 1
         return {"outcomes": dict(outcomes), "extra_fields": dict(extras)}

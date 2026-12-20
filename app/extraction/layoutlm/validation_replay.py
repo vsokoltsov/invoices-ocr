@@ -22,11 +22,18 @@ class ValidationReplay:
     """Compare opt-in decoders against exact saved baseline rows."""
 
     def predict(
-        self, entities: list[dict], auxiliary: list[dict], decoder: LineItemRowClusterer
+        self,
+        entities: list[dict],
+        auxiliary: list[dict],
+        decoder: LineItemRowClusterer,
+        *,
+        numeric_trace: list[dict] | None = None,
     ) -> list[dict]:
         """Keep reference data outside the prediction interface."""
         regions = TableRegionDetector().detect(entities, auxiliary)
-        return decoder.cluster(entities, regions, auxiliary)
+        return decoder.cluster(
+            entities, regions, auxiliary, numeric_trace=numeric_trace
+        )
 
     @staticmethod
     def price_audit(
@@ -150,6 +157,33 @@ class ValidationReplay:
             },
         }
 
+    def _trace(
+        self,
+        cells: list[dict],
+        auxiliary: list[dict],
+        decoder: LineItemRowClusterer,
+        ordinary: list[dict],
+    ) -> tuple[list[dict], list[dict]]:
+        """Verify that diagnostic rows are equivalent to ordinary rows."""
+        bands: list[dict] = []
+        traced = self.predict(
+            cells,
+            auxiliary,
+            replace(decoder, include_provenance=True),
+            numeric_trace=bands,
+        )
+        stripped = [
+            {
+                key: value
+                for key, value in row.items()
+                if key not in {"description_provenance", "numeric_provenance"}
+            }
+            for row in traced
+        ]
+        if stripped != ordinary:
+            raise ValueError("Traced rows differ from ordinary rows")
+        return traced, bands
+
     def compare(
         self,
         documents: list[dict],
@@ -170,23 +204,28 @@ class ValidationReplay:
             preserve_single_anchor_descriptions=False
         )
         control_policy = control_policy or LineItemRowClusterer(
-            preserve_single_anchor_descriptions=False
+            preserve_single_anchor_descriptions=decoder.omit_confirmed_net_amount
         )
         for document in documents:
             cells, auxiliary = document["entities"], document["auxiliary_spans"]
             frozen_cells = deepcopy(cells)
             frozen_auxiliary = deepcopy(auxiliary)
-            source_rows = self.predict(cells, auxiliary, source_policy)
+            source_rows = self.predict(
+                cells, auxiliary, replace(source_policy, include_provenance=False)
+            )
             if source_rows != document["rows"]:
                 raise ValueError(f"Source rows differ: {document['document_id']}")
-            baseline = self.predict(cells, auxiliary, control_policy)
+            baseline = self.predict(
+                cells, auxiliary, replace(control_policy, include_provenance=False)
+            )
+            _, control_bands = self._trace(cells, auxiliary, control_policy, baseline)
             reference = document["reference_json"]["items"]
             spatial_before = evaluator.spatial_f1(cells, reference)
-            predicted = self.predict(cells, auxiliary, decoder)
-            spatial_equal = spatial_before == evaluator.spatial_f1(cells, reference)
-            traced = self.predict(
-                cells, auxiliary, replace(decoder, include_provenance=True)
+            predicted = self.predict(
+                cells, auxiliary, replace(decoder, include_provenance=False)
             )
+            spatial_equal = spatial_before == evaluator.spatial_f1(cells, reference)
+            traced, bands = self._trace(cells, auxiliary, decoder, predicted)
             provenance = [
                 fragment for row in traced for fragment in row["description_provenance"]
             ]
@@ -206,6 +245,12 @@ class ValidationReplay:
             for metrics, rows in ((before, baseline), (after, predicted)):
                 for field in ("quantity", "unit_price", "total_price"):
                     metrics[field] = self.value_recall(rows, reference, field)
+            baseline_failures = RowFailureAudit.compare(baseline, reference)
+            failures = RowFailureAudit.compare(predicted, reference)
+            control_complete, candidate_complete = (
+                {pair["reference_index"] for pair in audit["pairs"] if pair["complete"]}
+                for audit in (baseline_failures, failures)
+            )
             records.append(
                 {
                     "document_id": document["document_id"],
@@ -213,7 +258,18 @@ class ValidationReplay:
                     "candidate": after,
                     "rows": predicted,
                     "reference_raw": reference,
-                    "row_failures": RowFailureAudit.compare(predicted, reference),
+                    "row_failures": failures,
+                    "numeric_decisions": RowFailureAudit.numeric_decisions(
+                        predicted, bands, failures
+                    ),
+                    "control_numeric_decisions": RowFailureAudit.numeric_decisions(
+                        baseline, control_bands, baseline_failures
+                    ),
+                    "complete_matches_gained": len(
+                        candidate_complete - control_complete
+                    ),
+                    "complete_matches_lost": len(control_complete - candidate_complete),
+                    "changed": predicted != baseline,
                     "stratum": "none"
                     if before["reference_rows"] == 0
                     else "one"
@@ -250,7 +306,10 @@ class ValidationReplay:
         ]
         interval = np.quantile(samples, [0.025, 0.975]).tolist()
         guardrails = {}
-        for field in ("unit_price", "total_price"):
+        fields = ("unit_price", "total_price")
+        if decoder.omit_confirmed_net_amount:
+            fields += ("quantity",)
+        for field in fields:
             support = sum(record["baseline"][field]["support"] for record in records)
             difference = sum(
                 record["candidate"][field]["correct"]
@@ -297,8 +356,33 @@ class ValidationReplay:
                 key: {**value, "mean_delta": value["sum_delta"] / value["documents"]}
                 for key, value in grouped.items()
             }
+        changed = [record["document_id"] for record in records if record["changed"]]
+        rejection_reasons = [key for key, passed in guardrails.items() if not passed]
+        if decoder.omit_confirmed_net_amount and not changed:
+            rejection_reasons.append("no_op")
+        if any(record["spatial_status"] != "verified_equal" for record in records):
+            rejection_reasons.append("raw_box_spatial_f1")
+        if any(
+            record["strict_bio_status"] != "verified_unchanged_cells"
+            for record in records
+        ):
+            rejection_reasons.append("strict_bio")
         return {
             "groups": groups,
+            "numeric_decision_summary": RowFailureAudit.numeric_summary(
+                [record["numeric_decisions"] for record in records]
+            ),
+            "control_numeric_decision_summary": RowFailureAudit.numeric_summary(
+                [record["control_numeric_decisions"] for record in records]
+            ),
+            "complete_matches_gained": sum(
+                record["complete_matches_gained"] for record in records
+            ),
+            "complete_matches_lost": sum(
+                record["complete_matches_lost"] for record in records
+            ),
+            "changed_documents": changed,
+            "rejection_reasons": rejection_reasons,
             "row_failure_summary": RowFailureAudit.summary(
                 [record["row_failures"] for record in records]
             ),
@@ -309,19 +393,12 @@ class ValidationReplay:
             "guardrails": guardrails,
             "documents": records,
             "mean_delta": float(deltas.mean()),
-            "bootstrap_95": np.quantile(samples, [0.025, 0.975]).tolist(),
+            "bootstrap_95": interval,
             "improved": int((deltas > 0).sum()),
             "declined": int((deltas < 0).sum()),
             "seed": 42,
             "resamples": 10000,
-            "selection_status": "approved"
-            if all(guardrails.values())
-            and all(
-                record["strict_bio_status"] == "verified_unchanged_cells"
-                and record["spatial_status"] == "verified_equal"
-                for record in records
-            )
-            else "rejected",
+            "selection_status": "rejected" if rejection_reasons else "approved",
             "source_policy": asdict(source_policy),
             "control_policy": asdict(control_policy),
             "candidate_policy": asdict(decoder),
@@ -368,25 +445,43 @@ class ValidationReplayCommand:
     cohort_size: int = 450
     description_documents: int = 302
 
-    def load(self, export: Path, manifest: Path) -> list[dict]:
-        """Reject test documents, changed manifests, and incomplete exports."""
+    def validation_ids(self, manifest: Path) -> set[str]:
+        """Read the exact accepted validation cohort from the pinned manifest."""
         if hashlib.sha256(manifest.read_bytes()).hexdigest() != self.split_sha256:
             raise ValueError("Split manifest SHA-256 differs")
         with manifest.open(newline="") as stream:
-            expected = {
-                row["document_id"]
+            accepted = [
+                row
                 for row in csv.DictReader(stream)
-                if row["split"] in {"validation", "val"}
-                and row["accepted"].lower() == "true"
-            }
+                if row["accepted"].lower() == "true"
+            ]
+        expected = [
+            row["document_id"]
+            for row in accepted
+            if row["split"] in {"validation", "val"}
+        ]
+        ids = set(expected)
+        if (
+            len(ids) != self.cohort_size
+            or len(expected) != len(ids)
+            or any(
+                row["document_id"] in ids and row["split"] not in {"validation", "val"}
+                for row in accepted
+            )
+        ):
+            raise ValueError("Expected exactly the 450 accepted validation IDs")
+        return ids
+
+    def load(self, export: Path, manifest: Path) -> list[dict]:
+        """Reject test documents, changed manifests, and incomplete exports."""
+        expected = self.validation_ids(manifest)
         with export.open() as stream:
             records = [json.loads(line) for line in stream if line.strip()]
         if any("epoch" not in record for record in records):
             raise ValueError("Export record is missing epoch metadata")
         documents = [record for record in records if record["epoch"] == 10]
         if (
-            len(expected) != self.cohort_size
-            or len(documents) != self.cohort_size
+            len(documents) != self.cohort_size
             or {doc["document_id"] for doc in documents} != expected
         ):
             raise ValueError("Expected exactly the 450 accepted validation IDs")
@@ -398,10 +493,13 @@ class ValidationReplayCommand:
         parser.add_argument("--export", type=Path, required=True)
         parser.add_argument("--manifest", type=Path, required=True)
         parser.add_argument("--prediction-contract", type=Path)
-        parser.add_argument("--control", choices=("split", "saved"), default="split")
+        parser.add_argument(
+            "--control", choices=("split", "saved", "preserve"), default="split"
+        )
         parser.add_argument("--output", type=Path, required=True)
         parser.add_argument("--omit-net-unit-price", action="store_true")
         parser.add_argument("--omit-net-amount", action="store_true")
+        parser.add_argument("--omit-confirmed-net-amount", action="store_true")
         parser.add_argument("--description-geometry", action="store_true")
         parser.add_argument(
             "--preserve-single-anchor-descriptions",
@@ -409,6 +507,25 @@ class ValidationReplayCommand:
             default=False,
         )
         args = parser.parse_args()
+        if args.omit_confirmed_net_amount:
+            if (
+                args.control != "preserve"
+                or not args.preserve_single_anchor_descriptions
+            ):
+                parser.error(
+                    "--omit-confirmed-net-amount requires --control preserve "
+                    "and --preserve-single-anchor-descriptions"
+                )
+            if (
+                args.omit_net_unit_price
+                or args.omit_net_amount
+                or args.description_geometry
+            ):
+                parser.error(
+                    "--omit-confirmed-net-amount cannot be combined with older omission "
+                    "or description geometry options"
+                )
+
         contract_path = args.prediction_contract or args.export.with_name(
             "prediction_contract.json"
         )
@@ -434,6 +551,7 @@ class ValidationReplayCommand:
         decoder = LineItemRowClusterer(
             omit_net_unit_price=args.omit_net_unit_price,
             omit_net_amount=args.omit_net_amount,
+            omit_confirmed_net_amount=args.omit_confirmed_net_amount,
             use_description_geometry=args.description_geometry,
             preserve_single_anchor_descriptions=args.preserve_single_anchor_descriptions,
         )
@@ -443,7 +561,9 @@ class ValidationReplayCommand:
         control_policy = (
             source_policy
             if args.control == "saved"
-            else LineItemRowClusterer(preserve_single_anchor_descriptions=False)
+            else LineItemRowClusterer(
+                preserve_single_anchor_descriptions=args.control == "preserve"
+            )
         )
         replay = ValidationReplay()
         export_hash = hashlib.sha256(args.export.read_bytes()).hexdigest()

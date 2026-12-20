@@ -25,6 +25,7 @@ class FieldWindow:
     predictions: torch.Tensor
     confidence: torch.Tensor
     auxiliary: dict[str, torch.Tensor]
+    probabilities: torch.Tensor | None = None
 
     def word_scores(self, mask: torch.Tensor) -> list[dict[str, float]]:
         """Return the amount membership probability for each scored OCR word."""
@@ -44,6 +45,8 @@ class FieldWindow:
         predictions: torch.Tensor | None = None,
         probabilities: torch.Tensor | None = None,
         layout: FieldHeadLayout | None = None,
+        *,
+        include_probabilities: bool = False,
     ) -> Iterator["FieldWindow"]:
         """Yield CPU sequences for independent heads or a single-head checkpoint.
 
@@ -53,6 +56,7 @@ class FieldWindow:
             probabilities: Optional precomputed token posteriors (such as CRF
                 marginals). None uses token softmax over logits.
             layout: Group assignments used to read auxiliary monetary labels.
+            include_probabilities: Keep valid label probabilities for tracing.
         """
         probs = (
             logits.detach().softmax(dim=-1)
@@ -95,6 +99,14 @@ class FieldWindow:
             heads = range(targets.shape[1]) if targets.ndim == 3 else [None]
             for head in heads:
                 index = (batch_index, head) if head is not None else (batch_index,)
+                trace_probs = None
+                if include_probabilities:
+                    trace_probs = probs[index]
+                    if layout is not None and head is not None:
+                        trace_probs = trace_probs[
+                            :, list(layout.label_ids_for_head(head))
+                        ]
+                    trace_probs = trace_probs.cpu()
                 yield cls(
                     batch_index,
                     head,
@@ -107,4 +119,5 @@ class FieldWindow:
                     }
                     if head is not None
                     else {},
+                    trace_probs,
                 )

@@ -511,16 +511,49 @@ def predict_layoutlm_items(args: argparse.Namespace, settings: Settings) -> None
 
     from app.extraction.layoutlm.inference import predict
 
+    pdf = args.pdf.expanduser()
     checkpoint = args.checkpoint.expanduser().resolve()
-    processor = args.processor or checkpoint.parent / "processor"
+    processor = (args.processor or checkpoint.parent / "processor").expanduser()
+    raw = args.docile_raw.expanduser() if args.docile_raw else None
+    trace = args.trace_output.expanduser() if args.trace_output else None
+    output = args.output.expanduser()
+    prediction_paths = [output, trace] if trace is not None else [output]
+    inputs = [pdf, checkpoint, *([raw] if raw is not None else [])]
+    for path in prediction_paths:
+        if _prediction_paths_conflict(path, processor) or any(
+            _prediction_paths_conflict(path, source) for source in inputs
+        ):
+            raise ValueError(f"Prediction output conflicts with a model input: {path}")
+        if path.is_dir():
+            raise IsADirectoryError(path)
+    if trace is not None and _prediction_paths_conflict(output, trace):
+        raise ValueError("Prediction output and trace output must be different files")
+
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     with TemporaryDirectory() as cache:
         result = predict(
-            args.pdf, checkpoint, processor, torch.device(device), Path(cache)
+            pdf,
+            checkpoint,
+            processor,
+            torch.device(device),
+            Path(cache),
+            docile_raw=raw,
+            trace_output=trace,
+            model_id=args.model_id if trace is not None else None,
         )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     report = {"model": args.model_id or str(checkpoint), **result}
-    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+
+
+def _prediction_paths_conflict(path: Path, other: Path) -> bool:
+    """Detect aliases and paths that need the same file to be a directory."""
+    resolved_path, resolved_other = path.resolve(), other.resolve()
+    return (
+        resolved_path.is_relative_to(resolved_other)
+        or resolved_other.is_relative_to(resolved_path)
+        or (path.exists() and other.exists() and path.samefile(other))
+    )
 
 
 def cache_docile_images(args: argparse.Namespace, settings: Settings) -> None:
@@ -552,6 +585,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     )
     items.add_argument("--model-id", help="Record a ClearML model ID in the result")
     items.add_argument("--output", type=Path, default=Path("items.json"))
+    items.add_argument(
+        "--docile-raw", type=Path, help="Use OCR from a local DocILE bundle"
+    )
+    items.add_argument(
+        "--trace-output", type=Path, help="Save diagnostics to a new JSON file"
+    )
     items.add_argument(
         "--device", help="Defaults to CUDA when available, otherwise CPU"
     )

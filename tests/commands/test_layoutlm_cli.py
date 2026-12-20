@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -10,6 +12,7 @@ from app.aggregates.layoutlm.params import (
     LayoutLMTrainingParams,
 )
 from app.config import LayoutLMConfig, Settings
+from app.extraction.layoutlm import inference
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpoint
 from app.extraction.layoutlm.head_layout import ClassifierMode
@@ -29,6 +32,119 @@ def settings():
         _env_file=None,
         LAYOUTLM=LayoutLMConfig(_env_file=None),
     )
+
+
+@pytest.mark.parametrize("docile", [False, True])
+def test_predict_layoutlm_cli_uses_local_inputs(
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    docile: bool,
+) -> None:
+    checkpoint = tmp_path / "model/best.pt"
+    pdf = tmp_path / "docile bundle/pdfs/May 1.final.pdf"
+    raw = tmp_path / "docile bundle/raw.parquet"
+    trace = tmp_path / "trace.json"
+    output = tmp_path / ("docile.json" if docile else "items.json")
+    result = {"document_id": pdf.stem, "rows": []}
+    predict = Mock(return_value=result)
+    monkeypatch.setattr(inference, "predict", predict)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.chdir(tmp_path)
+    options = [
+        "predict",
+        "layoutlm-items",
+        "--pdf",
+        str(pdf),
+        "--checkpoint",
+        str(checkpoint),
+        "--device",
+        "cpu",
+    ]
+    if docile:
+        options += [
+            "--docile-raw",
+            str(raw),
+            "--trace-output",
+            str(trace),
+            "--model-id",
+            "pinned-model",
+            "--output",
+            str(output),
+        ]
+    cli.main(options)
+    assert predict.call_args.args[:3] == (
+        pdf,
+        checkpoint,
+        checkpoint.parent / "processor",
+    )
+    assert str(predict.call_args.args[3]) == "cpu"
+    assert predict.call_args.kwargs == {
+        "docile_raw": raw if docile else None,
+        "trace_output": trace if docile else None,
+        "model_id": "pinned-model" if docile else None,
+    }
+    assert json.loads(output.read_text()) == {
+        "model": "pinned-model" if docile else str(checkpoint),
+        **result,
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "error"),
+    [
+        ("pdf", "conflicts with a model input"),
+        ("checkpoint_link", "conflicts with a model input"),
+        ("processor", "conflicts with a model input"),
+        ("raw", "conflicts with a model input"),
+        ("same_output", "must be different files"),
+        ("nested_output", "must be different files"),
+    ],
+)
+def test_predict_layoutlm_cli_rejects_output_aliases(
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    error: str,
+) -> None:
+    pdf = tmp_path / "invoice.pdf"
+    checkpoint = tmp_path / "best.pt"
+    raw = tmp_path / "raw.parquet"
+    weights_link = tmp_path / "hardlink.json"
+    checkpoint.write_text("weights")
+    weights_link.hardlink_to(checkpoint)
+    output = {
+        "pdf": pdf,
+        "checkpoint_link": weights_link,
+        "processor": tmp_path / "processor/tokenizer.json",
+        "raw": raw,
+        "same_output": tmp_path / "trace.json",
+        "nested_output": tmp_path / "trace.json/nested.json",
+    }[source]
+    predict = Mock()
+    monkeypatch.setattr(inference, "predict", predict)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    with pytest.raises(ValueError, match=error):
+        cli.main(
+            [
+                "predict",
+                "layoutlm-items",
+                "--pdf",
+                str(pdf),
+                "--checkpoint",
+                str(checkpoint),
+                "--docile-raw",
+                str(raw),
+                "--output",
+                str(output),
+                "--trace-output",
+                str(tmp_path / "trace.json"),
+            ]
+        )
+    predict.assert_not_called()
+    assert checkpoint.read_text() == "weights"
+    assert not (tmp_path / "trace.json").exists()
 
 
 def test_layoutlm_command_passes_every_option_to_pipeline(settings, monkeypatch):

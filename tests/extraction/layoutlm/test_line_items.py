@@ -1,5 +1,8 @@
 """Check table geometry and row grouping from predicted cells."""
 
+from copy import deepcopy
+from dataclasses import replace
+
 import pytest
 
 from app.extraction.layoutlm.line_items import LineItemRowClusterer, TableRegionDetector
@@ -33,6 +36,15 @@ def test_page_column_consistency_repairs_swapped_gross_labels() -> None:
     assert len(rows) == 3
     assert rows[-1]["fields"]["unit_price"] == "5"
     assert rows[-1]["fields"]["total_price"] == "10"
+    traced = LineItemRowClusterer(include_provenance=True).cluster(cells, [region])
+    winners = traced[-1]["numeric_provenance"]
+    assert [
+        (cell["source_index"], cell["original_label"], cell["final_label"])
+        for cell in winners
+    ] == [
+        (4, "items.total_price", "items.unit_price"),
+        (5, "items.unit_price", "items.total_price"),
+    ]
 
 
 def test_table_region_and_rows_use_predicted_header_footer() -> None:
@@ -697,3 +709,233 @@ def test_single_anchor_description_stays_on_top_row(
             for fragment in provenance
         }
     ) == len(provenance)
+
+
+@pytest.mark.parametrize("difference", [0.0, 0.000000001])
+def test_numeric_trace_uses_exact_score_and_stable_source_index(
+    difference: float,
+) -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": box,
+            "confidence": confidence,
+        }
+        for box, confidence in (
+            ([700, 100, 745, 120], 0.9),
+            ([750, 100, 795, 120], 0.9 + difference),
+            ([800, 100, 845, 120], 0.1),
+        )
+    ]
+    original = deepcopy(cells)
+    regions = TableRegionDetector().detect(cells, [])
+    decoder = LineItemRowClusterer()
+    ordinary = decoder.cluster(cells, regions)
+    trace: list[dict] = []
+    traced = replace(decoder, include_provenance=True).cluster(
+        cells, regions, numeric_trace=trace
+    )
+    decisions = traced[0].pop("numeric_provenance")
+    traced[0].pop("description_provenance")
+    assert traced == ordinary
+    assert trace[0]["candidates"] == decisions
+    winner = int(bool(difference))
+    assert [cell["source_index"] for cell in decisions] == [0, 1, 2]
+    assert [cell["winning_index"] for cell in decisions] == [winner] * 3
+    assert [cell["disposition"] for cell in decisions] == (
+        ["competing", "winner", "invalid"]
+        if difference
+        else ["winner", "competing", "invalid"]
+    )
+    assert decisions[1]["score"] == 0.9 + difference
+    assert cells == original
+
+
+@pytest.mark.parametrize(
+    ("header", "gross", "auxiliary_entity", "confidence", "omitted"),
+    [
+        (True, False, "ITEM_AMOUNT_NET", 0.5, True),
+        (False, False, "ITEM_AMOUNT_NET", 0.5, False),
+        (True, False, "", 0.5, False),
+        (True, True, "ITEM_AMOUNT_NET", 0.5, False),
+        (True, False, "ITEM_TAX", 0.5, False),
+        (True, False, "ITEM_UNIT_PRICE_NET", 0.5, False),
+        (True, False, "ITEM_AMOUNT_NET", 0.29, False),
+    ],
+)
+def test_confirmed_net_amount_omits_only_the_joint_signal(
+    header: bool, gross: bool, auxiliary_entity: str, confidence: float, omitted: bool
+) -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": [700, 100, 750, 120],
+            "confidence": 0.99,
+        }
+    ]
+    anchors = []
+    if header:
+        anchors.append(
+            {"page": 0, "entity": "ITEM_HEADER_AMOUNT_NET", "bbox": [700, 60, 750, 80]}
+        )
+    if gross:
+        anchors.append(
+            {
+                "page": 0,
+                "entity": "ITEM_HEADER_AMOUNT_GROSS",
+                "bbox": [800, 60, 850, 80],
+            }
+        )
+    if auxiliary_entity:
+        anchors.append(
+            {
+                "page": 0,
+                "entity": auxiliary_entity,
+                "bbox": [700, 100, 750, 120],
+                "confidence": confidence,
+            }
+        )
+    original = deepcopy((cells, anchors))
+    regions = TableRegionDetector().detect(cells, anchors)
+    assert LineItemRowClusterer().cluster(cells, regions, anchors)[0]["fields"] == {
+        "total_price": "10"
+    }
+    trace: list[dict] = []
+    decoded = LineItemRowClusterer(
+        include_provenance=True, omit_confirmed_net_amount=True
+    )
+    rows = decoded.cluster(cells, regions, anchors, numeric_trace=trace)
+    assert trace[0]["row_index"] == (None if omitted else 0)
+    decision = trace[0]["candidates"][0]
+    assert decision["reason"] == ("confirmed_net_amount" if omitted else None)
+    assert decision["winning_index"] == (None if omitted else 0)
+    assert bool(rows) == (not omitted)
+    assert (cells, anchors) == original
+
+
+def test_confirmed_net_amount_limits_header_to_its_table() -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": [700, y, 750, y + 20],
+            "confidence": 0.99,
+        }
+        for y in (100, 250)
+    ]
+    anchors = [
+        {"page": 0, "entity": "ITEM_HEADER_AMOUNT_NET", "bbox": [700, 60, 750, 80]},
+        {"page": 0, "entity": "ITEM_HEADER_DESCRIPTION", "bbox": [100, 200, 200, 220]},
+        *[
+            {
+                "page": 0,
+                "entity": "ITEM_AMOUNT_NET",
+                "bbox": cell["bbox"],
+                "confidence": 0.5,
+            }
+            for cell in cells
+        ],
+    ]
+    regions = TableRegionDetector().detect(cells, anchors)
+    rows = LineItemRowClusterer(omit_confirmed_net_amount=True).cluster(
+        cells, regions, anchors
+    )
+    assert len(regions) == 2
+    assert [(row["bbox"], row["fields"]) for row in rows] == [
+        (cells[1]["bbox"], {"total_price": "10"})
+    ]
+
+
+@pytest.mark.parametrize(("second_header_y", "omitted"), [(65, True), (100, False)])
+def test_confirmed_net_amount_uses_all_and_only_detected_header_words(
+    second_header_y: int, omitted: bool
+) -> None:
+    cells = [
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": [700, 150, 750, 170],
+            "confidence": 0.99,
+        }
+    ]
+    anchors = [
+        {"page": 0, "entity": "ITEM_HEADER_DESCRIPTION", "bbox": [100, 60, 200, 80]},
+        {
+            "page": 0,
+            "entity": "ITEM_HEADER_AMOUNT_NET",
+            "bbox": [700, second_header_y, 750, second_header_y + 20],
+        },
+        {"page": 0, "entity": "ITEM_HEADER_AMOUNT_NET", "bbox": [600, 65, 650, 85]},
+        {
+            "page": 0,
+            "entity": "ITEM_AMOUNT_NET",
+            "bbox": [700, 150, 750, 170],
+            "confidence": 0.5,
+        },
+    ]
+    regions = TableRegionDetector().detect(cells, anchors)
+    assert len(regions) == 1
+    assert regions[0]["columns"]["amount_net"] == [600, 650]
+    rows = LineItemRowClusterer(omit_confirmed_net_amount=True).cluster(
+        cells, regions, anchors
+    )
+    assert bool(rows) == (not omitted)
+
+
+def test_confirmed_net_amount_ignores_lower_table_cell_inside_overlapping_bounds() -> (
+    None
+):
+    cells = [
+        {
+            "page": 0,
+            "label": "items.description",
+            "text": "Crossing text",
+            "bbox": [100, 90, 300, 260],
+            "confidence": 0.99,
+        },
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": [700, 210, 750, 230],
+            "confidence": 0.99,
+        },
+    ]
+    anchors = [
+        {"page": 0, "entity": "ITEM_HEADER_AMOUNT_NET", "bbox": [700, 50, 750, 70]},
+        {"page": 0, "entity": "ITEM_HEADER_DESCRIPTION", "bbox": [100, 180, 200, 200]},
+        {
+            "page": 0,
+            "entity": "ITEM_AMOUNT_NET",
+            "bbox": cells[1]["bbox"],
+            "confidence": 0.5,
+        },
+    ]
+    regions = TableRegionDetector().detect(cells, anchors)
+    assert len(regions) == 2
+    assert regions[0]["footer_y"] == 260
+    assert regions[1]["header_y"] == 180
+    ordinary = LineItemRowClusterer().cluster(cells, regions, anchors)
+    assert [row["fields"]["total_price"] for row in ordinary] == ["10", "10"]
+
+    trial = LineItemRowClusterer(omit_confirmed_net_amount=True)
+    assert trial.cluster(cells, regions, anchors) == ordinary
+
+    for decoder in (LineItemRowClusterer(), trial):
+        trace: list[dict] = []
+        replace(decoder, include_provenance=True).cluster(
+            cells, regions, anchors, numeric_trace=trace
+        )
+        for band in trace:
+            (amount,) = band["candidates"]
+            assert amount["source_index"] == 1
+            assert amount["overlapping_net_or_tax"]["entity"] == "ITEM_AMOUNT_NET"
+            assert not amount["aligned_net_header"]
+            assert not amount["confirmed_net_amount"]
+            assert amount["disposition"] == "winner"

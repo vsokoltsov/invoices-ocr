@@ -1,5 +1,6 @@
 """Locate line-item tables and group predicted cells by page geometry."""
 
+from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from statistics import median
@@ -11,11 +12,23 @@ PUBLIC_CELLS = {
     "items.total_price": "total_price",
 }
 NUMERIC_CELLS = frozenset(PUBLIC_CELLS) - {"items.description"}
+DISTRACTOR_ENTITIES = frozenset(
+    {"ITEM_UNIT_PRICE_NET", "ITEM_AMOUNT_NET", "ITEM_TAX", "ITEM_TAX_RATE"}
+)
+AUXILIARY_CONFIDENCE_CUTOFF = 0.30
 
 
 def _overlap(first: list[float], second: list[float]) -> float:
     """Return vertical overlap in the coordinate system of the input boxes."""
     return max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
+
+
+@dataclass(frozen=True)
+class _TableMembership:
+    """Keep the original cell identities and header band of a detected table."""
+
+    cell_ids: frozenset[int]
+    headers: list[dict]
 
 
 @dataclass
@@ -24,8 +37,15 @@ class TableRegionDetector:
 
     min_confidence: float = 0.30
 
-    def detect(self, cells: list[dict], auxiliary: list[dict]) -> list[dict]:
-        """Return one bounded table region for each page with predicted cells."""
+    def detect(
+        self,
+        cells: list[dict],
+        auxiliary: list[dict],
+        *,
+        membership_by_region: dict[tuple[int, float], _TableMembership] | None = None,
+    ) -> list[dict]:
+        """Return table regions and optionally retain their exact membership."""
+
         regions = []
         pages = sorted(
             {span["page"] for span in cells}
@@ -140,6 +160,10 @@ class TableRegionDetector:
                 ]
                 if retained:
                     footer_y = max(footer_y, max(span["bbox"][3] for span in retained))
+                if membership_by_region is not None:
+                    membership_by_region[page, header_y] = _TableMembership(
+                        frozenset(id(cell) for cell in local_cells), band
+                    )
                 columns = {
                     span["entity"].removeprefix("ITEM_HEADER_").lower(): span["bbox"][
                         ::2
@@ -174,6 +198,7 @@ class LineItemRowClusterer:
     include_provenance: bool = False
     preserve_single_anchor_descriptions: bool = True
     single_anchor_margin: float = 0.6
+    omit_confirmed_net_amount: bool = False
 
     def _consistent_net_column(
         self, span: dict, region: dict, candidates: list[dict]
@@ -208,25 +233,58 @@ class LineItemRowClusterer:
         )
 
     @staticmethod
+    def _overlapping_evidence(
+        span: dict,
+        auxiliary: list[dict],
+        entities: frozenset[str],
+        min_confidence: float | None = None,
+    ) -> dict | None:
+        """Return the strongest word over the cell center and on the same line."""
+        box = span["bbox"]
+        center = (box[0] + box[2]) / 2
+        return (
+            max(
+                (
+                    anchor
+                    for anchor in auxiliary
+                    if anchor["entity"] in entities
+                    and anchor["page"] == span["page"]
+                    and (
+                        min_confidence is None
+                        or anchor.get("confidence", 0.0) >= min_confidence
+                    )
+                    and anchor["bbox"][0] <= center <= anchor["bbox"][2]
+                    and _overlap(box, anchor["bbox"]) > 0
+                ),
+                key=lambda anchor: anchor.get("confidence", 0.0),
+                default={},
+            )
+            or None
+        )
+
+    @staticmethod
     def _distractor_marginal(span: dict, auxiliary: list[dict]) -> float:
         """Return the strongest overlapping net or tax word confidence."""
-        distractors = {
-            "ITEM_UNIT_PRICE_NET",
-            "ITEM_AMOUNT_NET",
-            "ITEM_TAX",
-            "ITEM_TAX_RATE",
-        }
+        evidence = LineItemRowClusterer._overlapping_evidence(
+            span, auxiliary, DISTRACTOR_ENTITIES
+        )
+        return evidence.get("confidence", 0.0) if evidence else 0.0
+
+    @staticmethod
+    def _aligned_net_header(span: dict, headers: list[dict]) -> dict | None:
+        """Find a net header interval above the cell in this table's header band."""
+        name = "amount" if span["label"] == "items.total_price" else "unit_price"
         center = (span["bbox"][0] + span["bbox"][2]) / 2
-        return max(
+        return next(
             (
-                anchor.get("confidence", 0.0)
-                for anchor in auxiliary
-                if anchor["page"] == span["page"]
-                and anchor["entity"] in distractors
+                anchor
+                for anchor in headers
+                if anchor["entity"] == f"ITEM_HEADER_{name.upper()}_NET"
+                and anchor.get("confidence", 1.0) >= AUXILIARY_CONFIDENCE_CUTOFF
                 and anchor["bbox"][0] <= center <= anchor["bbox"][2]
-                and _overlap(span["bbox"], anchor["bbox"]) > 0
+                and anchor["bbox"][3] <= span["bbox"][1]
             ),
-            default=0.0,
+            None,
         )
 
     @staticmethod
@@ -253,17 +311,123 @@ class LineItemRowClusterer:
             - 0.35 * net_or_tax_column
         )
 
+    def _select_numeric(
+        self,
+        selected: list[dict],
+        region: dict,
+        membership: _TableMembership | None,
+        candidates: list[dict],
+        auxiliary: list[dict],
+        cells: list[dict],
+        decisions: list[dict],
+    ) -> dict | None:
+        """Apply numeric filters and record the stable maximum's source index."""
+        best = None
+        best_score = float("-inf")
+        records = []
+        for span in selected:
+            score = self._numeric_score(span, region, auxiliary)
+            confidence = span.get("confidence", 1.0)
+            price = span["label"] in {"items.unit_price", "items.total_price"}
+            evidence = (
+                self._overlapping_evidence(span, auxiliary, DISTRACTOR_ENTITIES)
+                if price or self.include_provenance
+                else None
+            )
+            joint_trial = (
+                self.omit_confirmed_net_amount and span["label"] == "items.total_price"
+            )
+            source_index = span["_source_index"]
+            aligned_net_header = (
+                self._aligned_net_header(span, membership.headers)
+                if price
+                and (self.include_provenance or joint_trial)
+                and membership is not None
+                and id(cells[source_index]) in membership.cell_ids
+                else None
+            )
+            net_amount_evidence = (
+                self._overlapping_evidence(
+                    span,
+                    auxiliary,
+                    frozenset({"ITEM_AMOUNT_NET"}),
+                    AUXILIARY_CONFIDENCE_CUTOFF,
+                )
+                if aligned_net_header and span["label"] == "items.total_price"
+                else None
+            )
+            reason = None
+            disposition = "competing"
+            confirmed_net_amount = (
+                net_amount_evidence is not None
+                and "amount_gross" not in region["columns"]
+            )
+            if joint_trial and confirmed_net_amount:
+                reason, disposition = "confirmed_net_amount", "omitted"
+            elif price and self._consistent_net_column(span, region, candidates):
+                reason, disposition = "consistent_net_column", "omitted"
+            elif price:
+                if not score >= self.min_numeric_score:
+                    reason, disposition = "low_score", "invalid"
+                elif (
+                    not (evidence.get("confidence", 0.0) if evidence else 0.0)
+                    < confidence
+                ):
+                    reason, disposition = "net_or_tax_overlap", "invalid"
+            if reason is None and (best is None or score > best_score):
+                best, best_score = span, score
+            if self.include_provenance:
+                records.append(
+                    {
+                        "page": span["page"],
+                        "source_index": source_index,
+                        "original_label": cells[source_index]["label"],
+                        "final_label": span["label"],
+                        "bbox": list(span["bbox"]),
+                        "text": span["text"],
+                        "confidence": confidence,
+                        "score": score,
+                        "overlapping_net_or_tax": deepcopy(evidence),
+                        "aligned_net_header": aligned_net_header is not None,
+                        "net_header": deepcopy(aligned_net_header),
+                        "overlapping_net_amount": deepcopy(net_amount_evidence),
+                        "confirmed_net_amount": confirmed_net_amount,
+                        "header_intervals": deepcopy(region["columns"]),
+                        "disposition": disposition,
+                        "reason": reason,
+                    }
+                )
+        winner = best["_source_index"] if best is not None else None
+        for record in records:
+            record["winning_index"] = winner
+            if record["source_index"] == winner:
+                record["disposition"] = "winner"
+        decisions.extend(records)
+        return best
+
     def cluster(
         self,
         cells: list[dict],
         regions: list[dict],
         auxiliary: list[dict] | None = None,
+        *,
+        numeric_trace: list[dict] | None = None,
     ) -> list[dict]:
-        """Return page rows assembled from cells inside predicted table bounds."""
+        """Return page rows assembled from cells inside predicted table bounds.
+
+        With provenance enabled, append every band to numeric_trace if supplied.
+        A band without an emitted row has a null row index.
+        """
         rows = []
         auxiliary = auxiliary or []
+        membership_by_region: dict[tuple[int, float], _TableMembership] = {}
+        if self.include_provenance or self.omit_confirmed_net_amount:
+            TableRegionDetector().detect(
+                cells, auxiliary, membership_by_region=membership_by_region
+            )
         for region in regions:
             page = region["page"]
+            membership = membership_by_region.get((page, region["header_y"]))
             candidates: list[dict] = [
                 {**span, "_source_index": source_index}
                 for source_index, span in enumerate(cells)
@@ -570,6 +734,7 @@ class LineItemRowClusterer:
                     if swapped:
                         unit["label"], total["label"] = total["label"], unit["label"]
                 fields = {}
+                decisions: list[dict] = []
                 for label, key in PUBLIC_CELLS.items():
                     selected = [span for span in band if span["label"] == label]
                     if selected:
@@ -582,39 +747,47 @@ class LineItemRowClusterer:
                                 )
                             )
                         else:
-                            if label in {"items.unit_price", "items.total_price"}:
-                                selected = [
-                                    span
-                                    for span in selected
-                                    if not self._consistent_net_column(
-                                        span, region, candidates
-                                    )
-                                    and self._numeric_score(span, region, auxiliary)
-                                    >= self.min_numeric_score
-                                    and self._distractor_marginal(span, auxiliary)
-                                    < span.get("confidence", 1.0)
-                                ]
-                            if selected:
-                                fields[key] = max(
-                                    selected,
-                                    key=lambda span: self._numeric_score(
-                                        span, region, auxiliary
-                                    ),
-                                )["text"]
+                            best = self._select_numeric(
+                                selected,
+                                region,
+                                membership,
+                                candidates,
+                                auxiliary,
+                                cells,
+                                decisions,
+                            )
+                            if best is not None:
+                                fields[key] = best["text"]
+                if not fields and (
+                    not self.include_provenance or numeric_trace is None
+                ):
+                    continue
+                box = [
+                    min(cell["bbox"][0] for cell in band),
+                    min(cell["bbox"][1] for cell in band),
+                    max(cell["bbox"][2] for cell in band),
+                    max(cell["bbox"][3] for cell in band),
+                ]
+                if self.include_provenance and numeric_trace is not None:
+                    numeric_trace.append(
+                        {
+                            "page": page,
+                            "bbox": box,
+                            "table_bbox": region.get("bbox"),
+                            "row_index": len(rows) if fields else None,
+                            "candidates": decisions,
+                        }
+                    )
                 if not fields:
                     continue
                 rows.append(
                     {
                         "page": page,
-                        "bbox": [
-                            min(cell["bbox"][0] for cell in band),
-                            min(cell["bbox"][1] for cell in band),
-                            max(cell["bbox"][2] for cell in band),
-                            max(cell["bbox"][3] for cell in band),
-                        ],
+                        "bbox": box,
                         "fields": fields,
                         **(
                             {
+                                "numeric_provenance": decisions,
                                 "description_provenance": [
                                     {
                                         "source_index": cell["_source_index"],
@@ -625,7 +798,7 @@ class LineItemRowClusterer:
                                     }
                                     for cell in band
                                     if cell["label"] == "items.description"
-                                ]
+                                ],
                             }
                             if self.include_provenance
                             else {}

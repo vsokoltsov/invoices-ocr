@@ -1,5 +1,7 @@
 """Check audit evidence limits and frozen cohort comparisons."""
 
+import pytest
+
 from app.extraction.layoutlm.replay_audit import ReplayAudit, RowFailureAudit
 
 
@@ -66,3 +68,61 @@ def test_row_audit_reports_extra_missing_and_unpaired_fields() -> None:
         "outcomes": {"mixed": 1, "unassigned": 1},
         "extra_fields": {},
     }
+
+
+def test_numeric_decisions_join_each_winner_to_its_assignment() -> None:
+    rows = [
+        {"fields": {"description": name, "total_price": "10"}}
+        for name in ("Widget", "Pulley", "Bracket", "Washer", "Spacer")
+    ]
+    reference = [
+        {"fields": {"description": "Widget", "total_price": "10"}},
+        {"fields": {"description": "Pulley"}},
+        {"fields": {"description": "Bracket", "total_price": "20"}},
+        {"fields": {"description": "Washer", "total_price": "10", "quantity": "3"}},
+    ]
+    audit = RowFailureAudit.compare(rows, reference)
+    bands: list[dict] = [
+        {
+            "row_index": index,
+            "candidates": [
+                {
+                    "source_index": index,
+                    "winning_index": index,
+                    "original_label": "items.total_price"
+                    if index
+                    else "items.unit_price",
+                    "final_label": "items.total_price",
+                    "text": "10",
+                    "disposition": "winner",
+                    "overlapping_net_or_tax": {"confidence": 0.5}
+                    if index < 2
+                    else None,
+                    "aligned_net_header": index != 1,
+                    "confirmed_net_amount": False,
+                }
+            ],
+        }
+        for index in range(len(rows))
+    ]
+    result = RowFailureAudit.numeric_decisions(rows, bands, audit)
+    outcomes = result["selections"]["total_price"]
+    assert {outcome: counts["selected"] for outcome, counts in outcomes.items()} == {
+        "complete": 1,
+        "extra_only": 1,
+        "wrong": 1,
+        "other": 1,
+        "unassigned": 1,
+    }
+    assert outcomes["complete"]["intersection"] == 1
+    assert outcomes["extra_only"]["overlapping_net_or_tax"] == 1
+    assert outcomes["extra_only"]["intersection"] == 0
+    assert outcomes["wrong"]["aligned_net_header"] == 1
+    assert outcomes["wrong"]["intersection"] == 0
+    assert result["decisions"]["total_price"] == {"winner": 5, "swapped": 1}
+
+    with pytest.raises(ValueError, match="missing emitted rows or winners"):
+        RowFailureAudit.numeric_decisions(rows, bands[:-1], audit)
+    bands[0]["row_index"] = None
+    with pytest.raises(ValueError, match="Unexpected numeric winner"):
+        RowFailureAudit.numeric_decisions(rows, bands, audit)

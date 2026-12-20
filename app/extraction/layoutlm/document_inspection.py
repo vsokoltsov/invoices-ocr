@@ -10,7 +10,11 @@ from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.address import AddressReconstructor
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.head_layout import ClassifierMode
-from app.extraction.layoutlm.line_items import LineItemRowClusterer, TableRegionDetector
+from app.extraction.layoutlm.line_items import (
+    AUXILIARY_CONFIDENCE_CUTOFF,
+    LineItemRowClusterer,
+    TableRegionDetector,
+)
 from app.extraction.layoutlm.occurrence import (
     FieldOccurrenceEvaluator,
     FieldValueNormalizer,
@@ -416,9 +420,13 @@ class DocumentJSONInspector:
         return prediction_payload, frame, metric_payload
 
     def predict_item_rows(
-        self, words: pd.DataFrame, document_ids: list[str]
+        self,
+        words: pd.DataFrame,
+        document_ids: list[str],
+        *,
+        trace: list[dict] | None = None,
     ) -> list[dict]:
-        """Build public rows from predicted word labels and auxiliary scores."""
+        """Build public rows and optionally record the span and row decisions."""
         spans = LayoutLMSpanDecoder(self.schema).decode(words)
         auxiliary = []
         for entity in self.schema.entity_to_field:
@@ -437,7 +445,9 @@ class DocumentJSONInspector:
             column = entity.lower()
             if column not in words:
                 continue
-            for word in words.loc[words[column].ge(0.30)].to_dict("records"):
+            for word in words.loc[
+                words[column].ge(AUXILIARY_CONFIDENCE_CUTOFF)
+            ].to_dict("records"):
                 box = word["bbox"]
                 auxiliary.append(
                     {
@@ -450,16 +460,38 @@ class DocumentJSONInspector:
                 )
         documents = []
         for document_id in document_ids:
-            cells = [
+            predicted = [
                 span
                 for span in spans
                 if span["document_id"] == document_id
                 and span["label"] in ITEM_FIELD_TO_ENTITY
-                and span["confidence"] >= self.min_selection_confidence
+            ]
+            cells = [
+                span
+                for span in predicted
+                if span["confidence"] >= self.min_selection_confidence
             ]
             anchors = [span for span in auxiliary if span["document_id"] == document_id]
             regions = TableRegionDetector().detect(cells, anchors)
-            rows = LineItemRowClusterer().cluster(cells, regions, anchors)
+            numeric_trace: list[dict] | None = [] if trace is not None else None
+            rows = LineItemRowClusterer(include_provenance=trace is not None).cluster(
+                cells, regions, anchors, numeric_trace=numeric_trace
+            )
+            if trace is not None:
+                trace.append(
+                    {
+                        "document_id": document_id,
+                        "spans_before_cutoff": predicted,
+                        "spans_after_cutoff": cells,
+                        "auxiliary_spans": anchors,
+                        "numeric_decisions": numeric_trace,
+                        "description_provenance": [
+                            row.pop("description_provenance") for row in rows
+                        ],
+                    }
+                )
+                for row in rows:
+                    row.pop("numeric_provenance")
             documents.append(
                 {
                     "document_id": document_id,
