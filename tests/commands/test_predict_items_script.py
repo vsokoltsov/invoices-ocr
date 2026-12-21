@@ -246,3 +246,65 @@ def test_item_script_optional_arguments(
         if command in (args := json.loads(line))
     )
     assert (flag in args) == enabled
+
+
+@pytest.mark.parametrize(
+    ("script_name", "expected_model", "expected_xy_cut"),
+    [
+        ("evaluate_body.sh", "layoutlmv3-body-best", "--xy-cut"),
+        ("evaluate_items.sh", "layoutlmv3-items-best", "--no-xy-cut"),
+    ],
+)
+@pytest.mark.parametrize("preloaded", [False, True])
+def test_evaluate_scripts_download_missing_clearml_inputs(
+    script_name: str,
+    expected_model: str,
+    expected_xy_cut: str,
+    preloaded: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = tmp_path / "uv"
+    executable.write_text(
+        f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    checkpoint = tmp_path / "model/best.pt"
+    dataset = tmp_path / "prepared.parquet"
+    images_dir = tmp_path / "images-bundle/images"
+    if preloaded:
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.touch()
+        dataset.touch()
+        (images_dir / "dpi_150").mkdir(parents=True)
+    monkeypatch.setenv("CHECKPOINT_PATH", str(checkpoint))
+    monkeypatch.setenv("DATASET_PATH", str(dataset))
+    monkeypatch.setenv("IMAGES_BUNDLE_DIR", str(images_dir.parent))
+    monkeypatch.setenv("IMAGES_PATH", str(images_dir))
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "eval/output"))
+    result = subprocess.run(
+        ["bash", str(SCRIPTS / script_name)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in result.stdout.splitlines()]
+    subcommands = [
+        args[args.index("commands.cli") + 1 : args.index("commands.cli") + 3]
+        for args in calls
+    ]
+    if preloaded:
+        assert subcommands == [["evaluate", "layoutlm"]]
+    else:
+        assert subcommands == [
+            ["models", "download"],
+            ["datasets", "download"],
+            ["preprocess", "layoutlm"],
+            ["datasets", "download"],
+            ["evaluate", "layoutlm"],
+        ]
+        assert expected_model in calls[0]
+        assert expected_xy_cut in calls[2]
