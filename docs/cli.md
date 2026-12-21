@@ -359,12 +359,13 @@ uv run python -m commands.cli train layoutlm \
 | `--classifier-mode` | BIO head layout: `single`, `independent`, or `grouped` (default). |
 | `--line-items-only` | Train the grouped item cell and table boundary schema. Default: invoice body. Use an item export from `preprocess layoutlm --line-items-only`. |
 | `--classifier-lr-multiplier` | Classifier learning rate relative to the backbone rate (default: `2.5`). |
-| `--background-weight` | Override the `O` loss weight for every head. Defaults to `0.60` (`(0.60, 0.60, 0.60)` across grouped heads). |
+| `--background-weight` | Override the `O` loss weight for every head. Defaults to `1.0` for line items and `0.60` for Invoice Body (`(0.60, 0.60, 0.60)` across grouped heads). |
 | `--checkpoint-metric` | Checkpoint score: `entity_f1` or `document_hybrid` (default: `document_hybrid`). |
 | `--use-crf` / `--no-use-crf` | Enable or disable the grouped BIO CRF loss and decoder. New grouped runs enable it by default. Continued runs use the saved mode unless an explicit flag overrides it. |
 | `--o-bias HEAD0 HEAD1 HEAD2` | Subtract one bias from the `O` emission of each grouped CRF head. The default uses the checkpoint setting when one exists. |
 | `--min-selection-confidence` | Minimum candidate confidence for document field selection (default: `0.35` for a new run). |
-| `--calibrate-validation` | Tune grouped CRF `O` biases and document selection confidence on the validation split before test evaluation. Disabled by default. |
+| `--calibrate-validation` | Tune grouped CRF `O` biases and document selection confidence on the validation split before final scoring. Disabled by default. |
+| `--validation-only` | Train on the training split, score the selected checkpoint on validation, and end with `validation_metrics.json` before held-out scoring or publication. |
 | `--save-last-checkpoint` | Write `--output-dir/last.pt` after each completed epoch. Disabled by default. |
 | `--save-epoch-checkpoints` | Write `--output-dir/checkpoints/epoch_XX.pt` after each completed epoch. Disabled by default. |
 | `--max-visualizations` | Maximum diagnostic page overlays per inspection (default: `16`). |
@@ -512,9 +513,11 @@ Run `./infra/scripts/layoutlm/evaluate_items.sh` to replay frozen `v3`
 checkpoint `layoutlm_items_v3_20261217_193902` with
 `./data/interim/docile-layoutlm-items-v3.parquet`. Set `RUN_NAME`, `RUN_DIR`,
 `CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or `DEVICE` to
-change the defaults. Output is logged to `${OUTPUT_DIR}/../evaluate.log`. The script uses the official split, matching window geometry,
-validation calibration, and full diagnostics. Set `PUBLISH_CLEARML=1` to publish
-the replay. It writes `prediction_contract.json` with contract version 3 and
+change the defaults. Output goes to `${OUTPUT_DIR}/../evaluate.log`. The
+script uses the official split, matching window geometry, and full
+diagnostics. Set `CALIBRATE_VALIDATION=1` for calibration, `VALIDATION_ONLY=1`
+for validation-only selection, or `PUBLISH_CLEARML=1` for held-out scoring
+and publication. It writes `prediction_contract.json` with contract version 3 and
 `document_fields.csv` with document-level field results. Contract version 3
 identifies single-anchor BIO description preservation in the row grouping policy.
 
@@ -571,12 +574,17 @@ uv run python -m commands.cli evaluate validation-inputs \
   --epoch 10 --output ./diagnostics/validation-inputs.json
 ```
 
-Run `./infra/scripts/layoutlm/train_items.sh` to prepare
-`docile-layoutlm-items-v3.parquet` and train a grouped item model. It uses
-`--no-xy-cut`, learning rate `1.5e-5`, ten epochs, patience `5`, validation
-calibration, and last and per-epoch checkpoint saves. It writes the best
-checkpoint, model diagnostics, and visualizations under the run directory. Set
-`EXECUTION_MODE=pipeline` to run the four ClearML stages.
+After the checkpoint recovery below, run `./infra/scripts/layoutlm/train_items.sh`
+once for the final v5 post-plateau run. It reuses
+`./data/interim/docile-layoutlm-items-v4.parquet` and creates the export
+when needed. It uses `--no-xy-cut`, learning rate `1.5e-5`, ten epochs,
+patience `5`, and validation calibration. It writes `best.pt`,
+`last.pt`, per-epoch checkpoints, `validation_metrics.json`, and full
+diagnostics under `./runs/layoutlm_items_v5_<timestamp>`. Set
+`PREPROCESSED_PARQUET` or `RUN_NAME` to change those paths. Set
+`BACKGROUND_WEIGHT` to override the line-item default of `1.0`.
+The script requires `EXECUTION_MODE=direct` so held-out scoring and
+publication wait for the [v5 promotion gate](models/layoutlm.md#line-item-validation-and-reporting).
 
 Run `./infra/scripts/bert/train_items.sh` to train the BERT line-item control
 on the same official split and random seed. Its pipeline mode uses the exact
@@ -906,14 +914,12 @@ The item branch uses `layoutlm-items-training` and corresponding
 loader to the evaluation task to tune the saved grouped CRF checkpoint before
 test scoring.
 
-Run `./infra/scripts/layoutlm/train.sh` for body training or
-`./infra/scripts/layoutlm/train_items.sh` for item training. Both scripts
-reuse cached raw data and page images, create a prepared export when needed, and
-start `train layoutlm` with validation and test diagnostics, `last.pt`, and
-per-epoch checkpoints. Set `EXECUTION_MODE=pipeline` to start the four ClearML
-tasks. Pipeline defaults are project `ocr`, execution `local`, and queue
-`default`. Set `CLEARML_PROJECT`, `CLEARML_EXECUTION`, and `CLEARML_QUEUE`
-to change them.
+Run `./infra/scripts/layoutlm/train.sh` for body training. Set
+`EXECUTION_MODE=pipeline` in that script to start the four ClearML tasks.
+Pipeline defaults are project `ocr`, execution `local`, and queue
+`default`. Set `CLEARML_PROJECT`, `CLEARML_EXECUTION`, and
+`CLEARML_QUEUE` to change them. The final item script uses validation-only
+direct training for the v5 promotion gate.
 `./infra/scripts/layoutlm/evaluate_body.sh` evaluates the saved body checkpoint
 with validation calibration and `--publish-clearml`.
 
@@ -1091,3 +1097,30 @@ vendors from recovery.
 
 The `evaluate_items.sh` script uses the saved confidence threshold and CRF
 bias by default. Set `CALIBRATE_VALIDATION=1` to fit them on validation.
+
+Use `evaluate layoutlm --validation-only` or set `VALIDATION_ONLY=1` in
+`evaluate_items.sh` to compare saved checkpoints on validation. The script
+requires an existing prepared Parquet at `DATASET_PATH` and a saved checkpoint
+at `CHECKPOINT_PATH`. Give each candidate a
+separate `OUTPUT_DIR` so it keeps its own copy of `best.pt` and
+`validation_metrics.json`. Score checkpoints with the same 450 validation
+documents and the prepared Parquet compatible with each checkpoint. The
+command writes diagnostics and model debug reports in their configured
+`validation/` subdirectories. It rejects `--publish-clearml` and
+`--items-v6-raw` in this mode.
+
+For Stage A, compare the v4 epoch 8 and 10 checkpoints and the December 17
+and 18 v3 best checkpoints. Select the highest `validation_hybrid_score`,
+computed as `0.35 * spatial_occurrence_f1 + 0.65 * bipartite_row_f1_2d`.
+Copy the winning source run's `history.csv`, `config.json`,
+`split_manifest.csv`, and `processor/` into the winner's validation
+output directory. Then run one held-out evaluation with `CHECKPOINT_PATH`
+pointing to the validation output's `best.pt` and a new `OUTPUT_DIR`.
+Set `VALIDATION_ONLY=0 CALIBRATE_VALIDATION=0 PUBLISH_CLEARML=1` to publish
+the selected settings.
+
+For Stage B, validation-only training records train and validation in its
+split manifest. Compare the v5 validation report with the Stage A winner.
+If v5 passes the promotion gate, apply the same evaluation settings to v5's
+`best.pt` once. That evaluation writes the full split manifest. Freeze the LayoutLMv3 line-item
+track after the single post-plateau run in either case.

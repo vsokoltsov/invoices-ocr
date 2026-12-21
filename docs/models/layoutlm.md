@@ -834,17 +834,53 @@ The `items-v6.KfUTPL` audit used ClearML model
 `58385186c719468cadc5f5e13386e996`. Its checkpoint matches the December 18
 repeat byte for byte (SHA-256 prefix `cf86c7a22256`).
 
-Line-item calibration searches positive and negative CRF O biases. It keeps
-a candidate only if the validation document hybrid score is at least as
-high as the saved bias score and the public window entity F1 loss is at
-most 0.005. Set `CALIBRATE_VALIDATION=1` in `evaluate_items.sh` to enable it.
-Use `--skip-test-on-validation-reject` with `--items-v6-raw` to gate test
-scoring on the validation replay.
+The December 21 v4 epochs 8 and 10 scored 46.96% and 47.16% row F1 and
+74.76% and 75.43% description mean ANLS on the same 450 validation
+documents with zero CRF `O` bias. Both beat the December 17 validation
+control on those measures. On held-out test data, the calibrated v4
+checkpoint used bias `[-0.4, -0.4, 0.0]` and confidence cutoff `0.40`.
+The calibrated v4 checkpoint had 6.75 percentage points lower gross amount
+recall and 64 more missed total-price cells than the December 18 v3 checkpoint
+on the held-out test split. Negative bias
+increased the `O` emission in both Viterbi decoding and marginal
+probability calculations, which reduced confidence in surviving spans. See
+the [December 21 v4 report](../reports/layoutlmv3-base_2026-12-21.md#run-2-layoutlm_items_v4_20261221_115859).
+
+Line-item Viterbi decoding uses the configured `O` bias. Span confidence
+uses marginals with negative bias values set to zero. Calibration compares
+the initial bias, the search result, and half of the search result at their
+best confidence thresholds. A changed bias must improve the validation
+hybrid score `0.35 * spatial_occurrence_f1 + 0.65 * bipartite_row_f1_2d`
+and gain at least `0.010` mean document row F1. The lower bound of the
+paired 95% bootstrap interval must be above zero (1,000 resamples,
+seed 42). Each of entity F1, spatial occurrence F1, row F1, and
+description mean ANLS can drop by at most `0.005`.
+
+Use `evaluate layoutlm --validation-only` or `VALIDATION_ONLY=1` in
+`evaluate_items.sh` to select the Stage A checkpoint. Use
+`CALIBRATE_VALIDATION=1` to fit the inference settings before scoring.
+See the [CLI workflow](../cli.md#layoutlm-line-item-evaluation-and-preparation) for the
+prepared Parquet and the single held-out publication step.
 
 The v4 grouped schema adds optional tax-footer supervision. Use
 `--recover-partial-train` to expand the training cohort while keeping the
 strict validation and test cohorts. The expanded training manifest is
 incomparable to the strict full manifest.
+
+The v3 to v4 comparison triggered the plateau at a score change of
+`-0.0014` against the minimum `+0.010`. Use the one post-plateau
+training run for v5 after Stage A recovery. Line-item training defaults to
+an unweighted `O` loss (`1.0`). Invoice Body retains the grouped
+`(0.60, 0.60, 0.60)` default. Keep the strict 4,890-document cohort
+(4,007 train, 450 validation, 433 test) for the v5 comparison.
+
+Promote v5 only if its validation hybrid score is higher than the Stage A
+winner's and either entity F1 or row F1 gains at least `0.010`. Each
+companion metric can drop by at most `0.005`. Score the held-out test
+and publish v5 once if it passes. After v5, the mandatory
+`max_tuning_iterations_after_plateau == 1` gate freezes LayoutLMv3 line
+items regardless of the promotion result. Continue with the mT5 line-item
+track. See the [benchmark invariants](../definitions_of_done.md#shared-benchmark-invariants).
 
 The companion metric `bipartite_row_f1_2d_accounting_v2` treats a trailing
 minus or enclosing parentheses as a negative amount. The primary

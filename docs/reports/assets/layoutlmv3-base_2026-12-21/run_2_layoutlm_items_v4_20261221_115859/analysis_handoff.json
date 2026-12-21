@@ -1,0 +1,382 @@
+{
+  "schema_version": 2,
+  "comparison": {
+    "eligible": true,
+    "reasons": [],
+    "delta": -0.0013519220399237364
+  },
+  "metric_contract": "ocr_word_field_window_strict_iob2_v1",
+  "prediction_contract": 3,
+  "plateau": {
+    "eligible": true,
+    "triggered": true,
+    "reason": null
+  },
+  "rejected": {},
+  "diagnostics": "/Users/vadim.sokoltsov/learning/ocr/data/interim/layoutlm_items_v4_20261221_115859/diagnostics/test",
+  "epoch": 8,
+  "issues": [],
+  "samples": [
+    {
+      "document_id": "01628ff7c56f4b1995c3048e",
+      "field": "items.description",
+      "label": "ITEM_DESCRIPTION",
+      "error_type": "extra",
+      "status": "false_positive"
+    },
+    {
+      "document_id": "01628ff7c56f4b1995c3048e",
+      "field": "items.description",
+      "label": "ITEM_DESCRIPTION",
+      "error_type": "missed",
+      "status": "false_negative"
+    },
+    {
+      "document_id": "016985e27277483dbc599e9b",
+      "field": "items.description",
+      "label": "ITEM_DESCRIPTION",
+      "error_type": "missed",
+      "status": "false_negative"
+    },
+    {
+      "document_id": "016985e27277483dbc599e9b",
+      "field": "items.quantity|items.unit_price|items.total_price|items.unit_price_net|items.amount_net|items.tax|it",
+      "label": "ITEM_UNIT_PRICE_GROSS",
+      "error_type": "missed",
+      "status": "false_negative"
+    },
+    {
+      "document_id": "01cfcdac81ae44e8a06440ad",
+      "field": "items.quantity|items.unit_price|items.total_price|items.unit_price_net|items.amount_net|items.tax|it",
+      "label": "ITEM_UNIT_PRICE_GROSS",
+      "error_type": "extra",
+      "status": "false_positive"
+    }
+  ],
+  "run_dir": "/Users/vadim.sokoltsov/learning/ocr/data/interim/layoutlm_items_v4_20261221_115859/output",
+  "baseline_name": "items-v6.KfUTPL",
+  "track": {
+    "family": "layoutlm",
+    "task": "line_items"
+  },
+  "splits": {
+    "test": 433,
+    "train": 4007,
+    "val": 450
+  },
+  "history": {
+    "epochs_logged": 10,
+    "first_epoch": 1,
+    "last_epoch": 10,
+    "best_val_f1_epoch": 8,
+    "best_val_entity_f1": 0.7931605905393191,
+    "min_val_loss_epoch": 4,
+    "min_val_loss": 0.10965045006081978,
+    "final_train_loss": 0.02390169871212631,
+    "final_val_loss": 0.12586349910274908
+  },
+  "observed_metrics": {
+    "test_entity_f1": 0.809638,
+    "test_macro_entity_f1": 0.815748,
+    "numeric_columns_entity_f1": 0.833035,
+    "item_description_f1": 0.763884,
+    "item_quantity_f1": 0.884179,
+    "item_unit_price_gross_f1": 0.831704,
+    "item_amount_gross_f1": 0.783223,
+    "bipartite_row_f1_2d": 0.500163,
+    "spatial_occurrence_f1": 0.726796,
+    "item_description_mean_anls": 0.706794,
+    "table_region_iou": 0.466621,
+    "use_official_split": 1.0,
+    "random_seed": 42.0,
+    "window_stride": 128.0
+  },
+  "baseline_test_entity_f1_delta": -0.0013519220399237364,
+  "plateau_triggered_vs_baseline": true,
+  "dod_gates": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.5001633943046686,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.229837
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.7067939491343077,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.173206
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.7267964293356809,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.103204
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.8096380287832534,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.020362
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.8330353026618152,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.016965
+    },
+    {
+      "metric": "item_description_f1",
+      "actual": 0.7638841567291312,
+      "target": 0.78,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.016116
+    },
+    {
+      "metric": "use_official_split",
+      "actual": true,
+      "target": 1.0,
+      "comparator": "==",
+      "passed": true,
+      "status": "PASS",
+      "deficit": 0
+    },
+    {
+      "metric": "random_seed",
+      "actual": 42,
+      "target": 42.0,
+      "comparator": "==",
+      "passed": true,
+      "status": "PASS",
+      "deficit": 0
+    },
+    {
+      "metric": "window_stride",
+      "actual": 128,
+      "target": 128.0,
+      "comparator": "==",
+      "passed": true,
+      "status": "PASS",
+      "deficit": 0
+    },
+    {
+      "metric": "train_val_vendor_overlap",
+      "actual": null,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "reference_leakage_in_inference",
+      "actual": null,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "max_tuning_iterations_after_plateau",
+      "actual": null,
+      "target": 1.0,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "use_xy_cut",
+      "actual": null,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "test_entity_f1 - bert_items_test_entity_f1",
+      "actual": null,
+      "target": 0.05,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "invalid_bio_rate",
+      "actual": null,
+      "target": 0.001,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    }
+  ],
+  "open_dod_deficits": [
+    {
+      "metric": "bipartite_row_f1_2d",
+      "actual": 0.5001633943046686,
+      "target": 0.73,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.229837
+    },
+    {
+      "metric": "item_description_mean_anls",
+      "actual": 0.7067939491343077,
+      "target": 0.88,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.173206
+    },
+    {
+      "metric": "spatial_occurrence_f1",
+      "actual": 0.7267964293356809,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.103204
+    },
+    {
+      "metric": "test_entity_f1",
+      "actual": 0.8096380287832534,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.020362
+    },
+    {
+      "metric": "numeric_columns_entity_f1",
+      "actual": 0.8330353026618152,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.016965
+    },
+    {
+      "metric": "item_description_f1",
+      "actual": 0.7638841567291312,
+      "target": 0.78,
+      "comparator": ">=",
+      "passed": false,
+      "status": "OPEN",
+      "deficit": 0.016116
+    },
+    {
+      "metric": "train_val_vendor_overlap",
+      "actual": null,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "reference_leakage_in_inference",
+      "actual": null,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "max_tuning_iterations_after_plateau",
+      "actual": null,
+      "target": 1.0,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "use_xy_cut",
+      "actual": null,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "test_entity_f1 - bert_items_test_entity_f1",
+      "actual": null,
+      "target": 0.05,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "invalid_bio_rate",
+      "actual": null,
+      "target": 0.001,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    }
+  ],
+  "entity_error_counts": {
+    "ITEM_DESCRIPTION": {
+      "extra": 228,
+      "missed": 290,
+      "boundary": 175
+    },
+    "ITEM_UNIT_PRICE_GROSS": {
+      "missed": 99,
+      "extra": 169,
+      "wrong_field": 56,
+      "boundary": 3
+    },
+    "ITEM_AMOUNT_GROSS": {
+      "missed": 165,
+      "extra": 200,
+      "boundary": 70,
+      "wrong_field": 56
+    },
+    "ITEM_QUANTITY": {
+      "missed": 112,
+      "extra": 113,
+      "boundary": 10
+    }
+  },
+  "line_item_error_decomposition": {
+    "missed_cells": 803,
+    "net_gross_column_swaps": 212,
+    "header_footer_bleed": 4,
+    "row_grouping_errors": 198
+  },
+  "body_field_decomposition": [],
+  "planning_constraints": {
+    "exclude_agents_dir": true,
+    "require_validation_replay_before_retraining": true,
+    "zero_reference_leakage_in_inference": true,
+    "max_tuning_iterations_after_plateau": 1
+  },
+  "run_name": "layoutlm_items_v4_20261221_115859",
+  "report_path": "/Users/vadim.sokoltsov/learning/ocr/docs/reports/layoutlmv3-base_2026-12-21.md"
+}

@@ -140,3 +140,139 @@ Error counts can overlap.
 1. **Validation calibration fix & checkpoint governance (zero retraining)**: Expand `LayoutLMValidationCalibrator` to search bidirectional `o_bias` (`-0.40..+0.40`) with a validation document-hybrid guard (`0.35 * spatial_occurrence_f1 + 0.65 * bipartite_row_f1_2d`), block automatic `test` runs when validation trials reject (`--skip-test-on-validation-reject`), decouple `evaluate_items.sh` from default `--calibrate-validation`, and evaluate Dec 17 (`f964f8dbcf9e`) vs. Dec 18 (`cf86c7a22256`) on validation so the superior checkpoint is promoted to ClearML.
 2. **One targeted `LayoutLMv3` Line-Items `v4` architectural run**: Add `"subtotal.tax": "TABLE_FOOTER_TAX"` to `AUXILIARY_TABLE_BOUNDARY_FIELDS` (`Head 2`, keeping `4,007 / 450 / 433` split membership `100%` identical by default and cross-compatible in `ModelPreparation.load`), propagate document-level `TABLE_FOOTER_*` summary evidence across pages in `DocumentJSONInspector.predict_item_rows` / `LineItemRowClusterer`, and provide an opt-in `--recover-partial-train` flag to recover vendor-disjoint partial-supervision training documents while freezing `val = 450` and `test = 433`.
 3. **Versioned accounting-negative diagnostic**: Keep primary `bipartite_row_f1_2d` frozen (`v1`) for historical comparability and emit `bipartite_row_f1_2d_accounting_v2` (supporting trailing minus `1,269.12-` and parenthesized negatives `(1,269.12)`) so the `44` parser-ceiling test values are cleanly separated before benchmarking `mT5 — Line Items`.
+
+---
+
+## Run 2: `layoutlm_items_v4_20261221_115859`
+
+- **Execution mode & ClearML publication**: `EXECUTION_MODE=pipeline RECOVER_PARTIAL_TRAIN=0 bash infra/scripts/layoutlm/train_items.sh` (ClearML pipeline controller `b027d3db0ee44c60a879155f7dba7e02`, publication task `a51babdfdba14df5956fbf30ace1e507`)
+- **Configuration**: `model_name=microsoft/layoutlmv3-base`, `classifier_mode=grouped` (`21` entities / `43` BIO labels with `subtotal.tax -> TABLE_FOOTER_TAX` on `Head 2`), `num_epoch=10`, `batch_size=16`, `learning_rate=1.5e-05`, `classifier_lr_multiplier=2.5`, `background_weight=None` (implicit `(0.60, 0.60, 0.60)` per head in `LayoutLMTraining`), `window_stride=128`, `reading_order=no-xy-cut` (`use_xy_cut=False`), `use_official_split=True`, `random_seed=42`
+- **Split manifest**: `test=433`, `train=4007`, `val=450` (`4,890` accepted documents; `790` rejected in `preprocess.log` because `RECOVER_PARTIAL_TRAIN=0`; `train_val_vendor_overlap = 0.00`)
+- **Identical split membership vs `items-v6.KfUTPL`, `layoutlm_items_v3_20261218_120411`, and `layoutlm_items_v3_20261217_193902`**: `True`
+- **Selected checkpoint & post-training calibration**: Epoch `8` selected by `document_hybrid` (`0.40 * entity_f1 + 0.20 * spatial_occurrence_f1 + 0.40 * bipartite_row_f1_2d = 0.6554`); post-training `LayoutLMValidationCalibrator` overwrote `best.pt` inference settings from `o_bias = [0.0, 0.0, 0.0], min_selection_confidence = 0.35` to **`o_bias = [-0.4, -0.4, 0.0], min_selection_confidence = 0.40`** (`validation_calibration.json`), while uncalibrated weights remain preserved in `output/checkpoints/epoch_08.pt` and `output/checkpoints/epoch_10.pt` (`last.pt`)
+- **History (uncalibrated `o_bias = [0, 0, 0]`, `cutoff = 0.35`)**: epochs `1..10` | best val entity F1 = `0.7932` (epoch `8`) | best val row F1 = `0.4716` (epoch `10`) | min val loss = `0.1097` (epoch `4`) | final train/val loss = `0.0239` / `0.1259`
+- **Repeated test exposure disclosure**: Held-out `test` (`n = 433`) was evaluated once at the end of the ClearML training pipeline. All model and calibration comparisons below use the `450`-document validation split to prevent test-set selection.
+
+### Training & Validation Curves
+
+![Learning Curves](assets/layoutlmv3-base_2026-12-21/run_2_layoutlm_items_v4_20261221_115859/learning_curves.png)
+
+### Validation Progression: Uncalibrated `v4` Weights Beat Both `v3` Checkpoints Before `o_bias = [-0.4, -0.4, 0.0]` Over-Pruning
+
+Before post-training `LayoutLMValidationCalibrator` mutated `o_bias` to `[-0.4, -0.4, 0.0]`, the trained `v4` checkpoints (`epoch_08.pt` and `epoch_10.pt`, with `TABLE_FOOTER_TAX` firing `>= 0.55` on `58` validation spans alongside `51` `TABLE_FOOTER_NET` spans) outperformed both `v3` checkpoints across every validation metric on the identical `450`-document validation split:
+
+| Validation Checkpoint (`n = 450`, Contract `v3`) | `o_bias` & `cutoff` | Val Strict Entity F1 (`P / R`) | Val `ITEM_DESCRIPTION` F1 | Val Mean Row F1 | Val Spatial F1 | Val Description Mean ANLS | Complete / Pred / Ref Rows |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dec 17 `v3` Epoch `10` (`preserve=True`) | `[0, 0, 0]`, `0.35` | `78.59%` | `78.79%` | `46.66%` | `74.53%` | `71.83%` | `1,140 / 2,635 / 2,645` |
+| Dec 18 `v3` Epoch `10` (`items-v6.KfUTPL`) | `[0, 0, 0]`, `0.40` | `79.02%` (`75.11% / 83.36%`) | `78.68%` | `46.32%` | `74.93%` | `72.44%` | `1,169 / 2,664 / 2,645` |
+| **`v4` Epoch `8` (`checkpoints/epoch_08.pt`)** | **`[0, 0, 0]`, `0.35`** | **`79.32%`** (`76.06% / 82.86%`) | **`79.81%`** | **`46.96%`** *(0.40: `46.98%`)* | **`75.15%`** | **`74.76%`** | **`1,183 / 2,666 / 2,645`** |
+| **`v4` Epoch `10` (`checkpoints/epoch_10.pt`)** | **`[0, 0, 0]`, `0.35`** | `79.05%` (`75.12% / 83.41%`) | `79.69%` | **`47.16%`** | `75.00%` | **`75.43%`** | **`1,193 / 2,698 / 2,645`** |
+
+### Held-Out Test Results (`best.pt` Calibrated with `o_bias = [-0.4, -0.4, 0.0]`, `cutoff = 0.40`)
+
+- **Test metric contract**: `ocr_word_field_window_strict_iob2_v1` (prediction contract `version = 3`, `invalid_bio_rate = 0.0000`)
+- **Test strict entity**: P=`80.56%` (`+1.39 pp` vs `items-v6.KfUTPL`) R=`81.37%` (`-1.76 pp`) F1=`80.96%`
+- **Delta vs `items-v6.KfUTPL` (`v3` Dec 18, verified architectural pair)**: strict entity F1 `-0.14 pp` (`81.10%` -> `80.96%`; `-0.78 pp` vs Dec 17 `81.74%`)
+
+#### Per-Entity Strict BIO Scores (`test_metrics.json`, `n = 433`)
+
+| Entity | Precision | Recall | F1 | Support | Delta F1 vs `items-v6.KfUTPL` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ITEM_AMOUNT_GROSS | 78.91% (`+4.12 pp`) | 77.74% (`-6.75 pp`) | 78.32% | 1141 | `-1.02 pp` |
+| ITEM_DESCRIPTION | 78.01% (`+1.74 pp`) | 74.83% (`-1.34 pp`) | 76.39% | 1498 | `+0.17 pp` |
+| ITEM_QUANTITY | 88.37% (`+0.68 pp`) | 88.46% (`-0.79 pp`) | 88.42% | 1014 | `-0.05 pp` |
+| ITEM_UNIT_PRICE_GROSS | 78.22% (`-2.17 pp`) | 88.79% (`+2.75 pp`) | 83.17% | 910 | `+0.05 pp` |
+| micro avg | 80.56% (`+1.39 pp`) | 81.37% (`-1.76 pp`) | 80.96% | 4563 | `-0.14 pp` |
+| macro avg | 80.88% (`+1.09 pp`) | 82.46% (`-1.53 pp`) | 81.57% | 4563 | `-0.22 pp` |
+| weighted avg | 80.58% (`+1.32 pp`) | 81.37% (`-1.76 pp`) | 80.90% | 4563 | `-0.20 pp` |
+
+![Per-Entity Strict BIO F1](assets/layoutlmv3-base_2026-12-21/run_2_layoutlm_items_v4_20261221_115859/entity_f1.png)
+
+#### Line-Item Summary (Held-Out Test, Epoch `8`, `n = 433`)
+
+- Documents — `433`
+- Mean document row F1 (`bipartite_row_f1_2d`) — `50.02%` (`-0.81 pp` vs `50.83%` in `items-v6.KfUTPL`)
+- Companion accounting-negative row F1 (`bipartite_row_f1_2d_accounting_v2`) — **`50.42%`** (`+0.41 pp`, recovering **`+11` complete trailing-minus / parenthesized-negative rows**: `943 -> 954`)
+- Spatial occurrence F1 — `72.68%` (`-1.57 pp` vs `74.25%`)
+- Description mean ANLS — `70.68%` (`-4.40 pp` vs `75.08%`)
+- Mean table region IoU — `46.66%`
+- Matched / predicted / reference rows — **`943` (`954` `accounting_v2`) / `1,789` / `1,778`** (`+14` more complete matched rows and `-22` fewer predicted rows than `items-v6.KfUTPL`'s `929 / 1,811 / 1,778`)
+
+| Error measure | `layoutlm_items_v4` | `items-v6.KfUTPL` (`v3` Dec 18) | Delta |
+| --- | ---: | ---: | ---: |
+| Missed cells | 803 | 718 | **`+85`** *(recall loss from `-0.40` double-bias)* |
+| Net gross column swaps | 212 | 262 | **`-50` (`-19.1%`)** |
+| Header footer bleed | 4 | 4 | `0` |
+| Row grouping errors | 198 | 242 | **`-44` (`-18.2%`)** |
+
+Error counts can overlap.
+
+![Line-item error counts](assets/layoutlmv3-base_2026-12-21/run_2_layoutlm_items_v4_20261221_115859/line_item_errors.png)
+
+### Cohort Polarity Split and Three-Layer Error Decomposition
+
+#### 1. Opposite Cohort Effects on Held-Out Test (`n = 433`)
+
+| Test Cohort | Docs | `v4` Complete / Pred / Ref Rows | `v4` Mean Row F1 | `v3` (`items-v6`) Mean Row F1 | Row F1 Delta | `v4` Spatial F1 | `v3` Spatial F1 | Spatial F1 Delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `net_only` | 49 | `62 / 205 / 211` | **45.89%** | 33.88% | **`+12.01 pp`** | **63.08%** | 57.52% | **`+5.56 pp`** |
+| `0_public_rows` | 54 | `0 / 50 / 0` | **72.22%** | 70.37% | **`+1.85 pp`** | **72.22%** | 68.52% | **`+3.70 pp`** |
+| `gross_or_mixed` | 330 | `881 / 1,534 / 1,567` | 47.00% | **50.14%** | **`-3.15 pp`** | 74.18% | **77.67%** | **`-3.49 pp`** |
+| **All test docs** | **433** | **`943 / 1,789 / 1,778`** | **50.02%** | **50.83%** | `-0.81 pp` | **72.68%** | **74.25%** | `-1.57 pp` |
+
+*(Note: `2` test documents with net-only rows and zero-value fields shift between `net_only` and `gross_or_mixed` depending on empty-string filtering; paired deltas above compute exact same-document cohort averages.)*
+
+#### 2. Three-Layer Breakdown of Unmatched Test Row Field Values (`962` Unmatched Reference Values)
+
+| Public Field | Layer 1: Cell Extraction Miss | Layer 2: Row Clustering / Column Pairing | Layer 3: Decimal Parser / Unparseable Ref (`v1`) | Total Unmatched (`v4` vs `v3`) |
+| --- | ---: | ---: | ---: | ---: |
+| `items.description` | 358 (`+21` vs `v3`) | 122 (`-16` vs `v3`) | 0 | 480 (`475` in `v3`) |
+| `items.quantity` | 57 (`+13` vs `v3`) | 41 (`-2` vs `v3`) | 0 | 98 (`87` in `v3`) |
+| `items.unit_price` | 81 (`-15` vs `v3`) | 18 (`-12` vs `v3`) | 5 | **104** (`131` in `v3`) |
+| `items.total_price` | **221 (`+64` vs `v3`)** | 20 (`-9` vs `v3`) | 39 (`18` after `accounting_v2`) | 280 (`225` in `v3`) |
+| **Total** | **717 (`+83` vs `v3`)** | **201 (`-39` vs `v3`)** | **44** | **962** (`918` in `v3`) |
+
+![layoutlm_items_v4 Unmatched Reference Row Values by Failure Layer](assets/layoutlmv3-base_2026-12-21/run_2_layoutlm_items_v4_20261221_115859/field_error_decomposition.png)
+
+### Root Causes and Extractive Track Limitations
+
+1. **Double-bias confidence deflation in `GroupedBIOCRF.marginals` (`app/extraction/layoutlm/crf.py:446`)**:
+   - `LayoutLMValidationCalibrator` selected `o_bias = [-0.40, -0.40, 0.0]` (`validation_calibration.json`), the extreme lower boundary of the `[-0.40..+0.40]` grid.
+   - During evaluation, `crf.decode` (`crf.py:353`) adds `+0.40` to `"O"` emissions to prune borderline Viterbi spans, **and then** `crf.marginals` (`crf.py:446`) adds `+0.40` to `"O"` emissions **a second time** when computing forward-backward token posteriors. That second shift depresses the marginal confidence of surviving spans before `DocumentJSONInspector` applies `min_selection_confidence = 0.40`, causing `+64` extra `items.total_price` cell misses (`157 -> 221`), `-6.75 pp` `ITEM_AMOUNT_GROSS` recall (`84.49% -> 77.74%`), `-1.57 pp` `spatial_occurrence_f1`, and `-4.40 pp` `item_description_mean_anls` (because unassigned gold rows receive `0.0` ANLS in `LineItemRowEvaluator.evaluate:170-174`).
+2. **Missing companion loss guards in `LayoutLMValidationCalibrator` (`app/extraction/layoutlm/calibration.py:131`)**:
+   - `calibration.py:131` checked only `best_score < initial_score or entity_f1 + 0.005 < initial_f1`, omitting companion guards on `spatial_occurrence_f1` and `item_description_mean_anls`. Because suppressing weak cells turned `0.00` row-F1 scores on `net_only` (`+12.01 pp`) and `0_public_rows` (`+1.85 pp`) documents into `1.00` macro document scores, `0.35 * spatial_occurrence_f1 + 0.65 * bipartite_row_f1_2d` accepted `o_bias = [-0.4, -0.4, 0.0]` despite severe recall loss on `gross_or_mixed` invoices (`-3.15 pp` row F1, `-3.49 pp` spatial F1), and ClearML `layoutlmv3-items-best` was overwritten with that over-pruned checkpoint.
+3. **Training-time `"O"` down-weighting (`background_weight = 0.60` implicit default in `app/pipelines/layoutlm/training.py:129,145`)**:
+   - Even with `use_crf = True`, `LayoutLMTraining` defaults `head_background_weights` to `(0.60, 0.60, 0.60)` when `background_weight` is unset (`None`). Down-weighting `"O"` token NLL by `40%` was tuned for sparse `9`-field Invoice Body pages (`>97%` `"O"`), but on dense line-item tables it systematically trains Head 0 and Head 1 to over-emit entity spans (`val P = 76.06%` vs `R = 82.86%`), forcing post-hoc negative `o_bias` compensation.
+4. **Structural `p^4` complete-row ceiling of extractive token BIO**:
+   - Across four architectural iterations (`v1 = 50.9%`, `v3 = 50.8%–51.6%`, `v4 = 50.0%` calibrated / `~51.5%+` uncalibrated), 2D extractive BIO complete-row F1 remains near `~51%`. Because `LineItemRowEvaluator` requires **all four cells** (`description`, `quantity`, `unit_price`, `total_price`) in a row to match simultaneously with zero extra cells (`~0.81^4 = 43.0%` on 4-field rows) and `148` test values suffer from frozen DocILE OCR character errors, closing the `>= 73.0%` row F1 and `>= 88.0%` description ANLS benchmark gates requires end-to-end generative sequence decoding (`mT5 — Line Items`) after freezing the `LayoutLMv3` extractive baseline.
+
+### Planning Handoff (`improvement-plan` Input)
+
+- **Track**: `layoutlm` / `line_items`
+- **Plateau vs baseline (`< +0.010` test entity F1 on verified architectural pair `v3 -> v4`)**: **`True`** (`delta = -0.0014`; `1` post-plateau tuning iteration remaining under `max_tuning_iterations_after_plateau <= 1`)
+- **Structured handoff artifact**: [analysis_handoff.json](assets/layoutlmv3-base_2026-12-21/run_2_layoutlm_items_v4_20261221_115859/analysis_handoff.json)
+
+| DoD Gate | Actual (`v4` Calibrated) | Best Historical (`v3` Dec 17 / `items-v6`) | Target | Deficit (`v4`) | Status |
+| --- | ---: | ---: | ---: | ---: | :---: |
+| `bipartite_row_f1_2d` | `0.5002` *(v2 accounting: `0.5042`)* | `0.5160` / `0.5083` | `>= 0.7300` | `0.2298` | **OPEN** |
+| `item_description_mean_anls` | `0.7068` *(uncal val: `0.7543`)* | `0.7750` / `0.7508` | `>= 0.8800` | `0.1732` | **OPEN** |
+| `spatial_occurrence_f1` | `0.7268` *(uncal val: `0.7515`)* | `0.7418` / `0.7425` | `>= 0.8300` | `0.1032` | **OPEN** |
+| `test_entity_f1` | `0.8096` | `0.8174` / `0.8110` | `>= 0.8300` | `0.0204` | **OPEN** |
+| `numeric_columns_entity_f1` | `0.8330` | `0.8391` / `0.8364` | `>= 0.8500` | `0.0170` | **OPEN** |
+| `item_description_f1` | `0.7639` *(uncal val: `0.7981`)* | **`0.7896 (PASS)`** / `0.7622` | `>= 0.7800` | `0.0161` | **OPEN** |
+| `use_official_split` | `True` | `True` | `== 1.0` | `0` | **PASS** |
+| `random_seed` | `42` | `42` | `== 42.0` | `0` | **PASS** |
+| `window_stride` | `128` | `128` | `== 128.0` | `0` | **PASS** |
+| `invalid_bio_rate` | **`0.0000`** *(verified in `test_metrics.json`)* | `0.0000` | `<= 0.0010` | `0.0000` | **PASS** *(unparsed in handoff)* |
+| `train_val_vendor_overlap` | **`0.00`** *(verified on `split_manifest.csv`)* | `0.00` | `== 0.0` | `0.00` | **PASS** *(unparsed in handoff)* |
+| `reference_leakage_in_inference` | **`0`** | `0` | `== 0.0` | `0` | **PASS** *(verified in code)* |
+| `use_xy_cut` | **`False`** (`reading_order=no-xy-cut`) | `False` | `== 0.0` | `0` | **PASS** *(verified in `config.json`)* |
+| `max_tuning_iterations_after_plateau` | **`0 / 1` post-plateau runs used** (`v3 -> v4` triggered plateau) | `0 / 1` | `<= 1.0` | `1` final iteration left | **PASS** |
+| `test_entity_f1 - bert_items_test_entity_f1` | — | — | `>= 0.0500` | — | **UNMEASURED** *(external `BERT` track)* |
+Comparison issues — none
+Rejected IDs by split — {}
+
+### Prioritized Actions
+
+1. **Zero-retraining calibration fix & validation-only checkpoint recovery**: Decouple span selection marginals from negative `o_bias` double-penalization in `LayoutLMEvaluation`, enforce `<= 0.50 pp` companion loss guards on validation `spatial_occurrence_f1`, `bipartite_row_f1_2d`, and `item_description_mean_anls` in `LayoutLMValidationCalibrator`, add `--validation-only` to `evaluate layoutlm`, and compare saved uncalibrated `v4` (`checkpoints/epoch_08.pt`, `checkpoints/epoch_10.pt`) against `v3` (`Dec 17`, `Dec 18`) on validation (`n = 450`) to republish the uncorrupted winning checkpoint to ClearML `layoutlmv3-items-best`.
+2. **Final (`1 / 1`) post-plateau training iteration & mandatory track freeze**: Default line-item CRF training to unweighted `"O"` background loss (`background_weight = 1.0` when `line_items_only` is active and `--background-weight` is not explicitly set) so training does not down-weight `"O"` by `40%`, execute at most **one** final `v5` validation-gated run, and then **freeze `LayoutLMv3 — Line Items`** per `max_tuning_iterations_after_plateau <= 1` to advance to `mT5 — Line Items`.
