@@ -7,7 +7,7 @@ rtk python3 .agents/skills/orchestrator/scripts/workflow.py start --plan docs/pl
 rtk python3 .agents/skills/orchestrator/scripts/workflow.py status --id plan-613f13c1
 ```
 
-The controller records evidence. The active agent executes the returned action. A CLI cannot force a stopped session to resume. Direct delivery uses self-checks. Reviewed delivery adds independent review. Explicit delegated delivery adds a worker. Risk terms and multiple phases select reviewed delivery automatically. Override with a stricter mode when needed.
+The controller records evidence. The active agent executes the returned action. A CLI cannot force a stopped session to resume. Delegated delivery is the default and dispatches a native worker and an independent reviewer. Pass `--mode reviewed` for single-agent implementation with independent review, or `--mode direct` for single-agent self-checks.
 
 Each .workflow/ID contains native-state.json, manifest.json, numbered validation logs, review evidence and cost.json. Start resumes matching state. A fresh attempt archives prior state. The manifest indexes phase items and source lines. Treat the approved Markdown as authoritative. Unnumbered plans without checkboxes use a single plan task.
 

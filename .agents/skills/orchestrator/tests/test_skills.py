@@ -120,7 +120,8 @@ def test_shell_validation_and_reuse(repo: Path) -> None:
 def test_v6_manifest_and_preflight(repo: Path) -> None:
     plan = Path("docs/plans/layoutlm-items-v6.md").resolve()
     result = invoke(repo, "workflow.py", "start", "--plan", str(plan))
-    assert result["total"] == 13 and result["mode"] == "reviewed"
+    assert result["total"] == 13 and result["mode"] == "delegated"
+    assert result["native_agent"] == {"role": "worker", "thread": None}
     data = json.loads((repo / ".workflow" / result["id"] / "manifest.json").read_text())
     assert len(data["phases"]) == 3 and len(data["scripts"]) == 3
     scoped = invoke(repo, "workflow.py", "scoped", "--id", result["id"])
@@ -277,7 +278,9 @@ def test_direct_completion_and_missing_logs(
     monkeypatch.chdir(repo)
     plan = repo / "plan.md"
     plan.write_text("Update the documentation")
-    start = invoke(repo, "workflow.py", "start", "--plan", str(plan))
+    start = invoke(
+        repo, "workflow.py", "start", "--plan", str(plan), "--mode", "direct"
+    )
     wid = start["id"]
     (repo / "docs.md").write_text("New documentation")
     invoke(
@@ -424,7 +427,16 @@ def test_hook_releases_unrelated_or_finished_work(
     continuation = importlib.import_module("continuation")
     plan = repo / "plan.md"
     plan.write_text("- [ ] **1.1 Edit**")
-    args = ["workflow.py", "start", "--plan", str(plan), "--thread", "one"]
+    args = [
+        "workflow.py",
+        "start",
+        "--plan",
+        str(plan),
+        "--mode",
+        "direct",
+        "--thread",
+        "one",
+    ]
     wid = invoke(repo, *args, "--continuation", "hook")["id"]
     event = dict(session_id="one", turn_id="1", hook_event_name="Stop")
     if kind == "block":

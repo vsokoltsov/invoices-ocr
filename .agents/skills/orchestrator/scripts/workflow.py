@@ -113,12 +113,7 @@ class Workflow:
                     self.directory / f"attempt-{self.state['attempt']}.json", self.state
                 )
             baseline = asdict(report.fingerprint_after)
-            mode = args.mode or (
-                "reviewed"
-                if len(index["phases"]) > 1
-                or re.search(CONFIG["risk_pattern"], plan.read_text(), re.I)
-                else "direct"
-            )
+            mode = args.mode or "delegated"
             self.state = dict(
                 schema_version=2,
                 workflow_id=wid,

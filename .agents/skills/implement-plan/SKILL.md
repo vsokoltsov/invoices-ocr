@@ -7,7 +7,7 @@ description: Implement an approved OCR plan with persistent item progress, valid
 
 The parent owns delivery. Preserve user edits. Exclude protected paths by default. Keep operator experiments, training, calibration, benchmark runs and publication out of scope.
 
-Use `rtk python3 .agents/skills/orchestrator/scripts/workflow.py` from the repository root. Run `start --plan PATH` with the continuation mode below. Pass `--thread ID` if CODEX_THREAD_ID is unavailable. Use reviewed mode for high risk or requested review. Use delegated mode only for explicit orchestration. Read [recovery](../orchestrator/references/actions.md) on interruptions.
+Use `rtk python3 .agents/skills/orchestrator/scripts/workflow.py` from the repository root. Run `start --plan PATH` with the continuation mode below. Pass `--thread ID` if CODEX_THREAD_ID is unavailable. Default mode is `delegated`, which dispatches native `worker` and `reviewer` subagents through [orchestrator](../orchestrator/SKILL.md). Pass `--mode reviewed` or `--mode direct` only when explicitly requesting single-agent implementation. Read [recovery](../orchestrator/references/actions.md) on interruptions.
 
 - Treat `/goal` as an explicit Goal request. Use `--continuation goal` for a matching active Goal or when the host can create the requested Goal. Reuse a matching Goal. Otherwise create it with the returned objective. The workflow only prints the objective. Never replace another Goal. Honor pauses and budgets.
 - If the host cannot establish a Goal and no Goal is active, use the fallback below. If Goal status is unknown, continue directly without arming a second mechanism.
