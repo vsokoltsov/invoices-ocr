@@ -131,3 +131,47 @@ def test_failed_checkpoint_write_preserves_saved_weights(tmp_path, monkeypatch) 
         artifacts.save_calibration({"epoch": 6}, {"o_bias": [0.0, 0.0, 0.0]})
     assert artifacts.checkpoint_path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [artifacts.checkpoint_path]
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_item_calibration_checks_negative_bias_against_document_score(
+    layout_backbone, monkeypatch, reject: bool
+) -> None:
+    from app.extraction.enums import ITEM_FIELD_TO_ENTITY
+    from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
+
+    schema = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
+    model = LayoutLMFieldExtractor(
+        "local-tiny",
+        schema.num_labels,
+        schema.id2label,
+        schema.label2id,
+        classifier_mode=ClassifierMode.GROUPED,
+        use_crf=True,
+    )
+    dataset = CalibrationDataset(schema, model.layout)
+    emissions = (
+        torch.nn.functional.one_hot(dataset.labels, schema.num_labels).float() * 4
+    )
+    emissions[0, 2, int(dataset.labels[0, 0])] = 4.04
+    monkeypatch.setattr(model, "forward", Mock(return_value=emissions.unsqueeze(0)))
+
+    def compute(evaluator: LayoutLMEvaluation, loader: DataLoader) -> Mock:
+        """Make the validation document score depend on the tested bias."""
+        crf = evaluator.model.crf
+        assert isinstance(crf, GroupedBIOCRF)
+        assert crf.o_bias is not None
+        score = 0.5 if reject and crf.o_bias[0] < 0 else 1.0
+        return Mock(
+            line_items_only=True,
+            document_metrics={
+                "spatial_occurrence_f1": score,
+                "bipartite_row_f1_2d": score,
+            },
+        )
+
+    monkeypatch.setattr(LayoutLMEvaluation, "compute", compute)
+    result = LayoutLMValidationCalibrator(model, schema, torch.device("cpu")).calibrate(
+        DataLoader(dataset, batch_size=1)
+    )
+    assert (result["o_bias"][0] == 0) if reject else (result["o_bias"][0] < 0)

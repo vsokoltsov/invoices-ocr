@@ -304,17 +304,18 @@ def test_item_grouped_heads_keep_boundary_labels_separate() -> None:
     layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
     assert len(layout.groups) == 3
     assert layout.groups[0] == ("ITEM_DESCRIPTION",)
-    assert len(schema.entity_to_field) == 20
+    assert len(schema.entity_to_field) == 21
     assert {"ITEM_TAX", "ITEM_TAX_RATE"}.issubset(layout.groups[1])
     assert "ITEM_AMOUNT_NET" in layout.groups[1]
     assert "ITEM_HEADER_DESCRIPTION" in layout.groups[2]
     assert "ITEM_HEADER_TAX" in layout.groups[2]
     assert "TABLE_FOOTER_TOTAL" in layout.groups[2]
+    assert "TABLE_FOOTER_TAX" in layout.groups[2]
     assert layout.party_head_indices == ()
 
 
 def test_item_schema_versions_preserve_checkpoint_entity_orders() -> None:
-    """Keep v1 and v2 entity counts while building the clean v3 schema."""
+    """Keep v1 and v2 entity counts while building the v4 schema."""
     from app.extraction.enums import (
         AUXILIARY_ITEM_DISTRACTOR_FIELDS,
         AUXILIARY_ITEM_NET_FIELDS,
@@ -331,21 +332,25 @@ def test_item_schema_versions_preserve_checkpoint_entity_orders() -> None:
     v1 = InvoiceLabelSchema(
         ITEM_FIELD_TO_ENTITY
         | AUXILIARY_ITEM_NET_FIELDS
-        | AUXILIARY_TABLE_BOUNDARY_FIELDS
+        | {
+            key: value
+            for key, value in AUXILIARY_TABLE_BOUNDARY_FIELDS.items()
+            if key != "subtotal.tax"
+        }
     )
     v2 = InvoiceLabelSchema(
         v1.field_to_entity
         | AUXILIARY_ITEM_DISTRACTOR_FIELDS
         | LEGACY_AUXILIARY_ITEM_TEXT_FIELDS
     )
-    v3 = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
+    v4 = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
     assert len(v1.entity_to_field) == 14
     assert len(v2.entity_to_field) == 22
-    assert len(v3.entity_to_field) == 20
+    assert len(v4.entity_to_field) == 21
     assert "ITEM_CODE" in v2.entity_to_field
     assert "ITEM_UOM" in v2.entity_to_field
-    assert v3.entity_to_field["ITEM_DESCRIPTION"] == "items.description"
-    assert public_schema(v3, grouped=True).field_to_entity == ITEM_FIELD_TO_ENTITY
+    assert v4.entity_to_field["ITEM_DESCRIPTION"] == "items.description"
+    assert public_schema(v4, grouped=True).field_to_entity == ITEM_FIELD_TO_ENTITY
 
 
 def test_header_only_page_has_region_without_rows() -> None:
@@ -939,3 +944,54 @@ def test_confirmed_net_amount_ignores_lower_table_cell_inside_overlapping_bounds
             assert not amount["aligned_net_header"]
             assert not amount["confirmed_net_amount"]
             assert amount["disposition"] == "winner"
+
+
+@pytest.mark.parametrize("edge_overlap", [False, True])
+@pytest.mark.parametrize(
+    ("tax_confidence", "gross_confidence", "has_price"),
+    [(0.0, 0.0, True), (0.55, 0.0, False), (0.55, 0.70, True)],
+)
+def test_cross_page_tax_and_net_footers_penalize_net_overlapping_price(
+    tax_confidence: float, gross_confidence: float, has_price: bool, edge_overlap: bool
+) -> None:
+    from app.extraction.layoutlm.validation_replay import ValidationReplay
+
+    cells = [
+        {
+            "page": 0,
+            "label": "items.total_price",
+            "text": "10",
+            "bbox": [700, 150, 750, 170],
+            "confidence": 0.4 if edge_overlap else 0.55,
+        },
+    ]
+    anchors = [
+        {
+            "page": 0,
+            "entity": "ITEM_AMOUNT_NET",
+            "bbox": [690, 150, 710, 170] if edge_overlap else cells[0]["bbox"],
+            "confidence": 0.35,
+        },
+        {
+            "page": 0,
+            "entity": "ITEM_HEADER_AMOUNT_GROSS",
+            "bbox": [700, 100, 750, 120],
+            "confidence": gross_confidence,
+        },
+    ]
+    footers = [
+        {"page": 1, "entity": entity, "confidence": confidence}
+        for entity, confidence in (
+            ("TABLE_FOOTER_NET", 0.8),
+            ("TABLE_FOOTER_TAX", tax_confidence),
+        )
+    ]
+    regions = TableRegionDetector().detect(cells, anchors)
+    rows = LineItemRowClusterer().cluster(
+        cells, regions, anchors, document_footers=footers
+    )
+    assert any("total_price" in row["fields"] for row in rows) == has_price
+    audit = ValidationReplay.price_audit(
+        cells, anchors + footers, LineItemRowClusterer()
+    )
+    assert (audit[0]["reason"] != "low_score") == has_price

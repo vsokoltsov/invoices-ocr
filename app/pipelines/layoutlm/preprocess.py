@@ -96,7 +96,19 @@ class LayoutLMPreprocess(PreprocessPartitions):
         pages = preparation.load(frame)
         rejected = preparation.rejection_frame([])
         if pages is None:
-            pages, rejected = self.preprocessor.run(frame)
+            preprocessor = self.preprocessor
+            if (
+                "prepared_records" in frame
+                and not frame.empty
+                and "split" in frame
+                and frame["split"].eq("train").all()
+                and json.loads(frame["prepared_records"].iloc[0])["configuration"].get(
+                    "recover_partial_train"
+                )
+                is True
+            ):
+                preprocessor = preparation.partial_preprocessor(preprocessor)
+            pages, rejected = preprocessor.run(frame)
         if "json_data" in frame:
             references = {
                 document_id: source

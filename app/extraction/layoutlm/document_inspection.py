@@ -428,7 +428,7 @@ class DocumentJSONInspector:
     ) -> list[dict]:
         """Build public rows and optionally record the span and row decisions."""
         spans = LayoutLMSpanDecoder(self.schema).decode(words)
-        auxiliary = []
+        auxiliary: list[dict] = []
         for entity in self.schema.entity_to_field:
             if not (
                 entity.startswith("ITEM_HEADER_")
@@ -475,7 +475,16 @@ class DocumentJSONInspector:
             regions = TableRegionDetector().detect(cells, anchors)
             numeric_trace: list[dict] | None = [] if trace is not None else None
             rows = LineItemRowClusterer(include_provenance=trace is not None).cluster(
-                cells, regions, anchors, numeric_trace=numeric_trace
+                cells,
+                regions,
+                anchors,
+                numeric_trace=numeric_trace,
+                document_footers=[
+                    span
+                    for span in anchors
+                    if span["entity"].startswith("TABLE_FOOTER_")
+                    and span["confidence"] >= 0.55
+                ],
             )
             if trace is not None:
                 trace.append(
@@ -557,6 +566,10 @@ class DocumentJSONInspector:
             "epoch": epoch,
             "documents": len(documents),
             "bipartite_row_f1_2d": row_f1,
+            "bipartite_row_f1_2d_accounting_v2": sum(
+                score["bipartite_row_f1_2d_accounting_v2"] for score in scores
+            )
+            / len(scores),
             "spatial_occurrence_f1": sum(
                 score["spatial_occurrence_f1"] for score in scores
             )

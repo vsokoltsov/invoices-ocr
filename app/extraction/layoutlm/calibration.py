@@ -60,6 +60,8 @@ class LayoutLMValidationCalibrator:
         lookup = lookup.to(self.device)
         targets = map_public_labels(labels, lookup, -100)
         current = list(self.model.crf.o_bias or (0.0,) * self.model.layout.num_heads)
+        initial_o_bias = current.copy()
+        line_items = self.model.layout.party_head_indices == ()
         for head in range(len(current)):
             head_entities = tuple(
                 entity
@@ -71,8 +73,8 @@ class LayoutLMValidationCalibrator:
                 continue
             trials = {}
             values = (current[head], 0.00, 0.08, 0.16, 0.24, 0.32)
-            if self.model.layout.party_head_indices == ():
-                values += (0.40,)
+            if line_items:
+                values = (current[head], *(step / 100 for step in range(-40, 41, 8)))
             for value in dict.fromkeys(values):
                 bias = current.copy()
                 bias[head] = value
@@ -101,25 +103,49 @@ class LayoutLMValidationCalibrator:
                 if candidate > best_score:
                     best_score, best_bias = candidate, value
             current[head] = best_bias
-        self.model.configure_crf(True, o_bias=current)
-        # Collect words once. Each confidence trial only reruns document selection.
+        metadata = {
+            "word_ids": word_ids,
+            "page_index": torch.cat([item[0]["page_index"] for item in cache]),
+        }
         evaluator._pages = cast(InvoiceDataset, loader.dataset).pages
         evaluator._grouped = True
-        evaluator.reset()
-        evaluator.update(
-            {
-                "word_ids": word_ids,
-                "page_index": torch.cat([item[0]["page_index"] for item in cache]),
-            },
-            emissions,
-            labels,
-            torch.tensor(0.0, device=self.device),
-        )
+        confidence_values = (0.30, 0.35, 0.40, 0.45, 0.50)
+        if line_items:
+            confidence_values = (0.25, *confidence_values)
+        bias_trials = [current]
+        if line_items and current != initial_o_bias:
+            bias_trials.append(initial_o_bias)
+        results = []
+        for bias in bias_trials:
+            self.model.configure_crf(True, o_bias=bias)
+            evaluator.reset()
+            evaluator.update(
+                metadata, emissions, labels, torch.tensor(0.0, device=self.device)
+            )
+            results.append(
+                self._select_confidence(evaluator, loader, confidence_values)
+            )
+        best_score, best_conf, entity_f1 = results[0]
+        if len(results) == 2:
+            initial_score, initial_conf, initial_f1 = results[1]
+            if best_score < initial_score or entity_f1 + 0.005 < initial_f1:
+                current, best_conf = initial_o_bias, initial_conf
+            else:
+                self.model.configure_crf(True, o_bias=current)
+        self.model.min_selection_confidence = best_conf
+        self.model.backbone.config.min_selection_confidence = best_conf
+        return {"o_bias": current, "min_selection_confidence": best_conf}
+
+    def _select_confidence(
+        self,
+        evaluator: LayoutLMEvaluation,
+        loader: DataLoader,
+        confidence_values: tuple[float, ...],
+    ) -> tuple[float, float, float]:
+        """Score confidence thresholds on the same decoded validation words."""
         best_conf = self.model.min_selection_confidence
         best_score = float("-inf")
-        confidence_values = (0.30, 0.35, 0.40, 0.45, 0.50)
-        if self.model.layout.party_head_indices == ():
-            confidence_values = (0.25, *confidence_values)
+        entity_f1 = evaluator.metrics.compute().entity_f1
         for confidence in confidence_values:
             self.model.min_selection_confidence = confidence
             result = evaluator.compute(loader)
@@ -145,6 +171,4 @@ class LayoutLMValidationCalibrator:
             )
             if candidate > best_score:
                 best_score, best_conf = candidate, confidence
-        self.model.min_selection_confidence = best_conf
-        self.model.backbone.config.min_selection_confidence = best_conf
-        return {"o_bias": current, "min_selection_confidence": best_conf}
+        return best_score, best_conf, entity_f1

@@ -32,7 +32,13 @@ class ValidationReplay:
         """Keep reference data outside the prediction interface."""
         regions = TableRegionDetector().detect(entities, auxiliary)
         return decoder.cluster(
-            entities, regions, auxiliary, numeric_trace=numeric_trace
+            entities,
+            regions,
+            auxiliary,
+            numeric_trace=numeric_trace,
+            document_footers=[
+                span for span in auxiliary if span["entity"].startswith("TABLE_FOOTER_")
+            ],
         )
 
     @staticmethod
@@ -41,7 +47,16 @@ class ValidationReplay:
     ) -> list[dict]:
         """Record predicted column evidence without consulting references."""
         records = []
-        for region in TableRegionDetector().detect(cells, auxiliary):
+        membership_by_region = {}
+        regions = TableRegionDetector().detect(
+            cells, auxiliary, membership_by_region=membership_by_region
+        )
+        footer_pair = decoder._has_net_footer_pair(auxiliary)
+        for region in regions:
+            membership = membership_by_region.get((region["page"], region["header_y"]))
+            net_footer_context = footer_pair and not decoder._has_gross_header(
+                membership
+            )
             candidates = [
                 cell
                 for cell in cells
@@ -70,7 +85,9 @@ class ValidationReplay:
                     else "none"
                 )
                 omitted = decoder._consistent_net_column(cell, region, candidates)
-                score = decoder._numeric_score(cell, region, auxiliary)
+                score = decoder._numeric_score(
+                    cell, region, auxiliary, net_footer_context
+                )
                 overlap = decoder._distractor_marginal(cell, auxiliary)
                 reason = (
                     "consistent_net_column"

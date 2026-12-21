@@ -288,7 +288,31 @@ class LineItemRowClusterer:
         )
 
     @staticmethod
-    def _numeric_score(span: dict, region: dict, auxiliary: list[dict]) -> float:
+    def _has_net_footer_pair(document_footers: list[dict]) -> bool:
+        """Check for net and tax footer evidence anywhere in a document."""
+        return {"TABLE_FOOTER_NET", "TABLE_FOOTER_TAX"} <= {
+            span["entity"]
+            for span in document_footers
+            if span.get("confidence", 0.0) >= 0.55
+        }
+
+    @staticmethod
+    def _has_gross_header(membership: _TableMembership | None) -> bool:
+        """Check whether the table header band identifies a gross price column."""
+        return any(
+            header["entity"]
+            in {"ITEM_HEADER_AMOUNT_GROSS", "ITEM_HEADER_UNIT_PRICE_GROSS"}
+            and header.get("confidence", 0.0) >= 0.70
+            for header in (membership.headers if membership is not None else ())
+        )
+
+    @staticmethod
+    def _numeric_score(
+        span: dict,
+        region: dict,
+        auxiliary: list[dict],
+        net_footer_context: bool = False,
+    ) -> float:
         """Lower a gross cell score when net or tax evidence covers its column."""
         if span["label"] not in {"items.unit_price", "items.total_price"}:
             return span.get("confidence", 1.0)
@@ -305,8 +329,17 @@ class LineItemRowClusterer:
             )
             for name, interval in columns.items()
         )
+        net_overlap = net_footer_context and any(
+            anchor["entity"] in {"ITEM_AMOUNT_NET", "ITEM_UNIT_PRICE_NET"}
+            and anchor["page"] == span["page"]
+            and anchor.get("confidence", 0.0) >= 0.35
+            and min(box[2], anchor["bbox"][2]) > max(box[0], anchor["bbox"][0])
+            and _overlap(box, anchor["bbox"]) > 0
+            for anchor in auxiliary
+        )
         return (
             span.get("confidence", 1.0)
+            - 0.20 * net_overlap
             - 0.45 * LineItemRowClusterer._distractor_marginal(span, auxiliary)
             - 0.35 * net_or_tax_column
         )
@@ -320,13 +353,14 @@ class LineItemRowClusterer:
         auxiliary: list[dict],
         cells: list[dict],
         decisions: list[dict],
+        net_footer_context: bool,
     ) -> dict | None:
         """Apply numeric filters and record the stable maximum's source index."""
         best = None
         best_score = float("-inf")
         records = []
         for span in selected:
-            score = self._numeric_score(span, region, auxiliary)
+            score = self._numeric_score(span, region, auxiliary, net_footer_context)
             confidence = span.get("confidence", 1.0)
             price = span["label"] in {"items.unit_price", "items.total_price"}
             evidence = (
@@ -412,6 +446,7 @@ class LineItemRowClusterer:
         auxiliary: list[dict] | None = None,
         *,
         numeric_trace: list[dict] | None = None,
+        document_footers: list[dict] | None = None,
     ) -> list[dict]:
         """Return page rows assembled from cells inside predicted table bounds.
 
@@ -420,14 +455,16 @@ class LineItemRowClusterer:
         """
         rows = []
         auxiliary = auxiliary or []
+        footer_pair = self._has_net_footer_pair(document_footers or [])
         membership_by_region: dict[tuple[int, float], _TableMembership] = {}
-        if self.include_provenance or self.omit_confirmed_net_amount:
+        if self.include_provenance or self.omit_confirmed_net_amount or footer_pair:
             TableRegionDetector().detect(
                 cells, auxiliary, membership_by_region=membership_by_region
             )
         for region in regions:
             page = region["page"]
             membership = membership_by_region.get((page, region["header_y"]))
+            net_footer_context = footer_pair and not self._has_gross_header(membership)
             candidates: list[dict] = [
                 {**span, "_source_index": source_index}
                 for source_index, span in enumerate(cells)
@@ -755,6 +792,7 @@ class LineItemRowClusterer:
                                 auxiliary,
                                 cells,
                                 decisions,
+                                net_footer_context,
                             )
                             if best is not None:
                                 fields[key] = best["text"]

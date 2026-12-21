@@ -188,12 +188,61 @@ def test_train_and_evaluate_script_options(name: str) -> None:
         "--model-debug-dir",
         "--max-visualizations",
         "--captum-steps",
-        "--calibrate-validation",
     ):
         assert option in options
     if name == "train":
+        assert "--calibrate-validation" in options
         assert "--save-last-checkpoint" in options
         assert "--save-epoch-checkpoints" in options
     else:
+        assert "--calibrate-validation" not in options
+        assert 'CALIBRATE_VALIDATION="${CALIBRATE_VALIDATION:-0}"' in script
+        assert "CALIBRATION_ARGS=(--calibrate-validation)" in script
+        assert '${CALIBRATION_ARGS[@]+"${CALIBRATION_ARGS[@]}"}' in script
         assert "commands.cli evaluate layoutlm" in script
         assert '--checkpoint-path "${CHECKPOINT_PATH}"' in script
+
+
+@pytest.mark.parametrize(
+    ("name", "variable", "flag"),
+    [
+        ("evaluate", "CALIBRATE_VALIDATION", "--calibrate-validation"),
+        ("train", "RECOVER_PARTIAL_TRAIN", "--recover-partial-train"),
+    ],
+)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_item_script_optional_arguments(
+    name: str,
+    variable: str,
+    flag: str,
+    enabled: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = tmp_path / "uv"
+    executable.write_text(
+        f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "output"))
+    monkeypatch.setenv("PUBLISH_CLEARML", "0")
+    monkeypatch.setenv("EXECUTION_MODE", "direct")
+    monkeypatch.delenv(variable, raising=False)
+    if enabled:
+        monkeypatch.setenv(variable, "1")
+    result = subprocess.run(
+        ["bash", str(SCRIPTS / f"{name}_items.sh")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    command = "preprocess" if name == "train" else "evaluate"
+    args = next(
+        args
+        for line in result.stdout.splitlines()
+        if command in (args := json.loads(line))
+    )
+    assert (flag in args) == enabled

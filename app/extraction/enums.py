@@ -81,4 +81,5 @@ AUXILIARY_TABLE_BOUNDARY_FIELDS: dict[str, str] = {
     "line_item_headers.amount_net": "ITEM_HEADER_AMOUNT_NET",
     "subtotal.total": "TABLE_FOOTER_TOTAL",
     "other_fields.amount_total_net": "TABLE_FOOTER_NET",
+    "subtotal.tax": "TABLE_FOOTER_TAX",
 }

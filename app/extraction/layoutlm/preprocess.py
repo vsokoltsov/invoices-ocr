@@ -18,7 +18,7 @@ class BoxGeometry:
     """Validate normalized boxes and measure OCR word coverage."""
 
     @staticmethod
-    def validate_box(value):
+    def validate_box(value, epsilon: float = 0.0):
         """Validate one normalized box.
 
         Args:
@@ -33,6 +33,8 @@ class BoxGeometry:
         box = np.asarray(value, dtype=np.float64)
         if box.shape != (4,) or not np.isfinite(box).all():
             raise ValueError(f"Invalid box: {value}")
+        if epsilon > 0 and np.all((-epsilon <= box) & (box <= 1 + epsilon)):
+            box = np.clip(box, 0, 1)
         x0, y0, x1, y1 = box
         if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
             raise ValueError(f"Invalid normalized coordinates: {value}")
@@ -77,6 +79,8 @@ class CollectAnnotations(DocumentStep):
 
     fields: Mapping[str, str]
     auxiliary_fields: frozenset[str] = frozenset()
+    allow_unmatched_annotations: bool = False
+    clamp_box_epsilon: float = 0.0
     output_column = "annotations"
 
     def process(self, row: pd.Series) -> list[dict]:
@@ -123,7 +127,9 @@ class CollectAnnotations(DocumentStep):
                             "optional": field in self.auxiliary_fields,
                             "priority": int(field in self.auxiliary_fields),
                             "page": page,
-                            "box": BoxGeometry.validate_box(box),
+                            "box": BoxGeometry.validate_box(
+                                box, self.clamp_box_epsilon
+                            ),
                         }
                     )
         return annotations
@@ -142,6 +148,8 @@ class AssignWords(DocumentStep):
     independent_fields: bool = False
     classifier_mode: ClassifierMode | None = None
     layout: FieldHeadLayout | None = None
+    allow_unmatched_annotations: bool = False
+    clamp_box_epsilon: float = 0.0
     output_column = "assignment"
 
     def process(self, row: pd.Series) -> tuple[dict, set]:
@@ -175,7 +183,7 @@ class AssignWords(DocumentStep):
             page = int(word["page"])
             if not 0 <= page < page_count:
                 raise ValueError(f"Invalid OCR page: {page}")
-            box = BoxGeometry.validate_box(word["bbox"])
+            box = BoxGeometry.validate_box(word["bbox"], self.clamp_box_epsilon)
             matches = []
             for annotation_id, annotation in enumerate(row["annotations"]):
                 if annotation["page"] != page:
@@ -250,9 +258,12 @@ class AssignWords(DocumentStep):
         return dict(words_by_page), matched
 
 
+@dataclass
 class ValidateMatches(DocumentStep):
     """Reject unmatched annotations and documents without OCR words."""
 
+    allow_unmatched_annotations: bool = False
+    clamp_box_epsilon: float = 0.0
     output_column = "matched_pages"
 
     def process(self, row: pd.Series) -> dict:
@@ -273,6 +284,9 @@ class ValidateMatches(DocumentStep):
         words_by_page, matched = row.assignment
         if not words_by_page:
             raise ValueError("Document has no OCR words")
+
+        if self.allow_unmatched_annotations:
+            return words_by_page
 
         issues = []
         for annotation_id, annotation in enumerate(row["annotations"]):
@@ -413,6 +427,8 @@ class InvoicePreprocessor(BoxGeometry):
         classifier_mode: ClassifierMode | None = None,
         grouped_schema_version: int = 3,
         injected_auxiliary_fields: frozenset[str] | None = None,
+        allow_unmatched_annotations: bool = False,
+        clamp_box_epsilon: float = 0.0,
     ) -> None:
         """Configure field selection and word matching.
 
@@ -450,6 +466,8 @@ class InvoicePreprocessor(BoxGeometry):
         if self.independent_fields and self.label2id != schema.label2id:
             raise ValueError("Field heads require canonical BIO label IDs")
         self.min_coverage = min_coverage
+        self.allow_unmatched_annotations = allow_unmatched_annotations
+        self.clamp_box_epsilon = clamp_box_epsilon
 
     def pipeline(self) -> DataFramePipeline:
         """Compose independent annotation, assignment, validation, and page steps.
@@ -473,13 +491,17 @@ class InvoicePreprocessor(BoxGeometry):
                     if self.classifier_mode == ClassifierMode.GROUPED
                     and self.grouped_schema_version == 2
                     else frozenset(AUXILIARY_AMOUNT_FIELDS),
+                    clamp_box_epsilon=self.clamp_box_epsilon,
                 ),
                 AssignWords(
                     self.min_coverage,
                     classifier_mode=self.classifier_mode,
                     layout=self.layout,
+                    clamp_box_epsilon=self.clamp_box_epsilon,
                 ),
-                ValidateMatches(),
+                ValidateMatches(
+                    allow_unmatched_annotations=self.allow_unmatched_annotations
+                ),
                 CreatePages(
                     self.label2id,
                     fields=tuple(self.field_to_entity.values()),

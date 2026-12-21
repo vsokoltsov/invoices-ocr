@@ -580,3 +580,88 @@ if args[:2] == ["models", "download"]:
             ] == [("split", False), ("preserve", True)] * 2
         else:
             assert not extra
+
+
+def test_rejected_items_trial_writes_reports_and_skips_test(
+    settings, tmp_path: Path, monkeypatch
+) -> None:
+    from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
+    from app.pipelines.layoutlm.items_v6 import (
+        ValidationInputAudit,
+        ValidationReplay,
+        ValidationReplayCommand,
+    )
+
+    source = tmp_path / "source"
+    source.mkdir()
+    manifest = source / "split_manifest.csv"
+    manifest.write_text("test manifest")
+    (source / "processor").mkdir()
+    output = tmp_path / "output"
+    pipeline = Mock()
+    pipeline.artifacts = LayoutLMArtifacts(output)
+    monkeypatch.setattr(LayoutLMArtifacts, "save_checkpoint", Mock())
+    pipeline.artifacts.manifest_path.parent.mkdir(parents=True)
+    pipeline.artifacts.manifest_path.write_bytes(manifest.read_bytes())
+    model, evaluator = Mock(), Mock()
+    evaluator.model.min_selection_confidence = 0.35
+    pipeline.evaluation_step.load_evaluator.return_value = (model, evaluator, 10)
+    pipeline.evaluation_step.artifacts = pipeline.artifacts
+
+    def evaluate_validation(loader, *, epoch: int) -> None:
+        """Write predictions for one validation document."""
+        (output / "validation" / "document_predictions.jsonl").write_text(
+            json.dumps({"document_id": "val", "epoch": epoch}) + "\n"
+        )
+
+    evaluator.evaluate.side_effect = evaluate_validation
+    monkeypatch.setattr(
+        LayoutLMArtifacts,
+        "load_checkpoint",
+        lambda self: {
+            "line_items_only": True,
+            "max_length": 512,
+        },
+    )
+    monkeypatch.setattr(LayoutLMCheckpointLoader, "schema", Mock())
+    monkeypatch.setattr(
+        layoutlm_pipeline, "LayoutLMTrainingPipeline", Mock(return_value=pipeline)
+    )
+    monkeypatch.setattr(
+        ValidationReplayCommand, "accepted_validation_ids", Mock(return_value={"val"})
+    )
+    monkeypatch.setattr(ValidationInputAudit, "run", Mock(return_value=True))
+    monkeypatch.setattr(
+        ValidationReplay,
+        "compare",
+        Mock(
+            side_effect=[
+                dict(
+                    selection_status=status,
+                    mean_delta=0.0,
+                    bootstrap_95=[0.0, 0.0],
+                    rejection_reasons=[],
+                )
+                for status in ("approved", "rejected")
+            ]
+        ),
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    cli.main(
+        [
+            "evaluate",
+            "layoutlm",
+            "--use-official-split",
+            "--items-v6-raw",
+            str(tmp_path / "raw.parquet"),
+            "--skip-test-on-validation-reject",
+            "--checkpoint-path",
+            str(source / "best.pt"),
+            "--output-dir",
+            str(output),
+        ]
+    )
+    for name in ("preserve", "trial"):
+        assert (output / "validation" / f"{name}.json").is_file()
+    pipeline.evaluation_step.eval.assert_not_called()
+    pipeline.publisher_step.publish.assert_not_called()

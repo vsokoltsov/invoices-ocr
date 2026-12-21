@@ -266,3 +266,27 @@ def test_null_gold_field_rejects_extra_predicted_value() -> None:
     predicted = [{"fields": {"description": "Alpha", "quantity": "2"}}]
     reference = [{"fields": {"description": "Alpha", "quantity": None}}]
     assert LineItemRowEvaluator().evaluate(predicted, reference)["correct_rows"] == 0
+
+
+@pytest.mark.parametrize(
+    ("actual", "target", "primary", "accounting"),
+    [
+        ("1,269.12-", "-1269.12", 0, 1),
+        ("(1,269.12)", "+1,269.12", 1, 0),
+        ("2.50", "2.5", 1, 1),
+        ("15.550.25", "15.550.25", 0, 0),
+    ],
+)
+def test_accounting_diagnostic_preserves_primary_score(
+    actual: str, target: str, primary: int, accounting: int
+) -> None:
+    result = LineItemRowEvaluator().evaluate(
+        [{"fields": {"total_price": actual}}],
+        [{"fields": {"total_price": {"value": target}}}],
+    )
+    assert result["bipartite_row_f1_2d"] == result["correct_rows"] == primary
+    assert (
+        result["bipartite_row_f1_2d_accounting_v2"]
+        == result["correct_rows_accounting_v2"]
+        == accounting
+    )

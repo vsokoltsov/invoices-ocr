@@ -1,6 +1,7 @@
 """Match predicted line-item rows to annotated rows without source order hints."""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -34,6 +35,18 @@ def _decimal(value: object) -> Decimal | None:
         return None
 
 
+def _decimal_accounting_v2(value: object) -> Decimal | None:
+    """Parse accounting negatives with the existing separator rules."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text.endswith("-"):
+        text = "-" + text[:-1]
+    elif text.startswith("(") and text.endswith(")"):
+        text = "-" + text[1:-1]
+    return _decimal(text)
+
+
 @dataclass
 class LineItemRowEvaluator:
     """Compute one-to-one row scores from public cell values."""
@@ -58,7 +71,12 @@ class LineItemRowEvaluator:
             max(word[3] for word in selected),
         ]
 
-    def assign(self, predicted: list[dict], reference: list[dict]) -> dict:
+    def assign(
+        self,
+        predicted: list[dict],
+        reference: list[dict],
+        decimal_parser: Callable[[object], Decimal | None] = _decimal,
+    ) -> dict:
         """Assign rows by complete matches first, then correct field count."""
         gold = [
             {
@@ -87,8 +105,8 @@ class LineItemRowEvaluator:
                     value is not None and value != "" for value in expected.values()
                 )
                 for key in ("quantity", "unit_price", "total_price"):
-                    actual = _decimal(fields.get(key))
-                    target = _decimal(expected.get(key))
+                    actual = decimal_parser(fields.get(key))
+                    target = decimal_parser(expected.get(key))
                     if actual is not None and actual == target:
                         keys.append(key)
                 description = fields.get("description")
@@ -149,9 +167,14 @@ class LineItemRowEvaluator:
             ),
         }
 
-    def evaluate(self, predicted: list[dict], reference: list[dict]) -> dict:
+    def evaluate(
+        self,
+        predicted: list[dict],
+        reference: list[dict],
+        decimal_parser: Callable[[object], Decimal | None] = _decimal,
+    ) -> dict:
         """Match rows by maximum correct cell count and report F1."""
-        assignment = self.assign(predicted, reference)
+        assignment = self.assign(predicted, reference, decimal_parser)
         gold = assignment["gold"]
         assigned = [
             (pair["predicted_index"], pair["reference_index"])
@@ -172,6 +195,8 @@ class LineItemRowEvaluator:
             for j, row in enumerate(gold)
             if row.get("description") not in (None, "") and j not in assigned_gold
         )
+        accounting = self.assign(predicted, reference, _decimal_accounting_v2)
+        accounting_correct = sum(pair["complete"] for pair in accounting["pairs"])
         empty = not predicted and not gold
         precision = correct / len(predicted) if predicted else float(empty)
         recall = correct / len(gold) if gold else float(empty)
@@ -182,6 +207,12 @@ class LineItemRowEvaluator:
             "row_precision": precision,
             "row_recall": recall,
             "correct_rows": correct,
+            "correct_rows_accounting_v2": accounting_correct,
+            "bipartite_row_f1_2d_accounting_v2": (
+                2 * accounting_correct / (len(predicted) + len(gold))
+                if not empty
+                else 1.0
+            ),
             "predicted_rows": len(predicted),
             "reference_rows": len(gold),
             "item_description_mean_anls": (

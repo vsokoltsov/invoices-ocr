@@ -24,7 +24,7 @@ class ItemsV6Validation:
     source_manifest: Path
     output: Path
 
-    def run(self, step: EvaluateTraining, loader: DataLoader) -> None:
+    def run(self, step: EvaluateTraining, loader: DataLoader) -> dict[str, dict]:
         """Check split membership and produce validation diagnostics at the saved cutoff."""
         manifest = step.artifacts.manifest_path
         if self.source_manifest.read_bytes() != manifest.read_bytes():
@@ -49,9 +49,9 @@ class ItemsV6Validation:
             output=audit,
         ):
             raise ValueError(f"Validation inputs differ. See {audit}")
-        self.compare(expected, epoch, cutoff)
+        return self.compare(expected, epoch, cutoff)
 
-    def compare(self, expected: set[str], epoch: int, cutoff: float) -> None:
+    def compare(self, expected: set[str], epoch: int, cutoff: float) -> dict[str, dict]:
         """Compare split and preserved controls on the same fresh validation cells."""
         with (self.output / "document_predictions.jsonl").open() as stream:
             documents = [json.loads(line) for line in stream]
@@ -64,6 +64,7 @@ class ItemsV6Validation:
                 "Fresh predictions differ from the validation cohort or epoch"
             )
         preserved = LineItemRowClusterer(preserve_single_anchor_descriptions=True)
+        reports = {}
         for name, trial in (("preserve", False), ("trial", True)):
             report = ValidationReplay().compare(
                 documents,
@@ -84,9 +85,11 @@ class ItemsV6Validation:
             )
             with (self.output / f"{name}.json").open("x") as stream:
                 json.dump(report, stream, indent=2, allow_nan=False)
+            reports[name] = report
             print(
                 f"Validation {name}: {report['selection_status']}, "
                 f"mean row F1 change {report['mean_delta']:+.4f}, "
                 f"95% interval {report['bootstrap_95']}, "
                 f"rejection reasons {report['rejection_reasons']}"
             )
+        return reports

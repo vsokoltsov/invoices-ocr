@@ -636,3 +636,91 @@ def test_layoutlm_preprocess_loads_no_xy_cut_line_items_cache(tmp_path):
     assert rejected.empty
     assert len(pages) == 1
     assert pages.iloc[0]["document_id"] == "doc-items"
+
+
+@pytest.mark.parametrize("old_to_new", [True, False])
+def test_item_cache_rebuilds_after_tax_footer_schema_change(old_to_new: bool) -> None:
+    from app.extraction.enums import ITEM_FIELD_TO_ENTITY
+
+    schema = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
+    fields = dict(schema.field_to_entity)
+    del fields["subtotal.tax"]
+    versions = [
+        ModelPreparation(
+            "layoutlm",
+            LayoutLMPreprocessor(
+                mapping,
+                classifier_mode=ClassifierMode.GROUPED,
+                injected_auxiliary_fields=frozenset(
+                    mapping.keys() - ITEM_FIELD_TO_ENTITY.keys()
+                ),
+            ),
+            reading_order="no-xy-cut",
+        )
+        for mapping in (fields, schema.field_to_entity)
+    ]
+    source, target = versions if old_to_new else versions[::-1]
+    frame = pd.DataFrame(
+        [{"prepared_records": json.dumps({"configuration": source.configuration})}]
+    )
+    assert target.load(frame) is None
+
+
+def test_partial_recovery_keeps_strict_validation_and_test(tmp_path) -> None:
+    from app.datasets.split import DatasetsSplit
+
+    documents = []
+    for index in range(24):
+        rejected = index >= 20
+        source = {
+            "metadata": {"page_count": 1},
+            "invoice": {"seller_name": {"value": f"Vendor {index}"}},
+            "items": [
+                {
+                    "fields": {
+                        "description": {
+                            "pages": [0],
+                            "bbox": [[0.8, 0.1, 1.0005, 0.2]],
+                        },
+                        "quantity": {"pages": [0], "bbox": [[0.1, 0.2, 0.2, 0.3]]},
+                    }
+                }
+            ]
+            if rejected
+            else [],
+        }
+        documents.append(
+            dict(
+                document_id=str(index),
+                pdf_path="invoice.pdf",
+                json_data=source,
+                split="val" if index == 19 else "train",
+                text_with_boxes=[
+                    dict(text="Part", start=0, page=0, bbox=[0.8, 0.1, 1, 0.2])
+                ],
+            )
+        )
+    frame = pd.DataFrame(documents)
+    preprocessor = LayoutLMPreprocessor(
+        {"items.description": "ITEM_DESCRIPTION", "items.quantity": "ITEM_QUANTITY"}
+    )
+    prepare = ModelPreparation("layoutlm", preprocessor, tmp_path / "reject.csv")
+    strict = DatasetsSplit.from_source(prepare(frame), 42)
+    vendor = strict.val.iloc[0].json_data["invoice"]["seller_name"]["value"]
+    frame.at[23, "json_data"]["invoice"]["seller_name"]["value"] = vendor
+    prepare.recover_partial_train = True
+    recovered = DatasetsSplit.from_source(prepare(frame), 42)
+    assert set(recovered.train.document_id) - set(strict.train.document_id) == {
+        "20",
+        "21",
+        "22",
+    }
+    assert recovered.val.document_id.tolist() == strict.val.document_id.tolist()
+    assert recovered.test.document_id.tolist() == strict.test.document_id.tolist()
+    train_vendors = {
+        DatasetsSplit._vendor_key(row) for row in recovered.train.to_dict("records")
+    }
+    val_vendors = {
+        DatasetsSplit._vendor_key(row) for row in recovered.val.to_dict("records")
+    }
+    assert train_vendors.isdisjoint(val_vendors)

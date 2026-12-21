@@ -231,9 +231,13 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
             raise ValueError(
                 "Items v6 requires an item checkpoint and --use-official-split"
             )
-        if args.publish_clearml or args.calibrate_validation or args.OVERFIT:
+        if (
+            args.calibrate_validation
+            or args.OVERFIT
+            or (args.publish_clearml and not args.skip_test_on_validation_reject)
+        ):
             raise ValueError(
-                "Items v6 requires a saved model without calibration, publication or overfit"
+                "Items v6 requires a saved model without calibration or overfit. Publication requires the validation guard."
             )
         source.require_file(source.manifest_path)
         source.require_directory(source.processor_dir)
@@ -316,11 +320,17 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
         from app.pipelines.layoutlm.items_v6 import ItemsV6Validation
 
         with timings.measure("items_v6_validation"):
-            ItemsV6Validation(
+            reports = ItemsV6Validation(
                 args.items_v6_raw,
                 source.manifest_path,
                 pipeline.artifacts.output_dir / "validation",
             ).run(pipeline.evaluation_step, loaders["val"])
+        if (
+            args.skip_test_on_validation_reject
+            and reports["trial"]["selection_status"] != "approved"
+        ):
+            print(pipeline.artifacts.output_dir / "validation" / "trial.json")
+            return
     result = pipeline.evaluation_step.eval(
         TrainingResult(
             pipeline.artifacts.checkpoint_path, pipeline.artifacts.history_path
@@ -463,6 +473,7 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
             args.model,
             preprocessor,
             output.with_name(f"{output.stem}_rejected.csv"),
+            recover_partial_train=getattr(args, "recover_partial_train", False),
             reading_order="xy-cut-v2"
             if (
                 args.use_xy_cut
@@ -709,6 +720,9 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         metavar="RAW_PARQUET",
         help="Audit fresh validation OCR and compare both item policies before test scoring",
     )
+    layoutlm_evaluate.add_argument(
+        "--skip-test-on-validation-reject", action="store_true"
+    )
     layoutlm_evaluate.set_defaults(handler=evaluate_layoutlm)
 
     from app.aggregates.pipeline import BertRunMode
@@ -799,6 +813,9 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
             else {"MIN_WORD_COVERAGE", "CLASSIFIER_MODE", "LINE_ITEMS_ONLY"}
         )
         if model_name == "layoutlm":
+            model_preprocess.add_argument(
+                "--recover-partial-train", action="store_true"
+            )
             model_preprocess.add_argument(
                 "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
             )

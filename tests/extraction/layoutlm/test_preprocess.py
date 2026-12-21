@@ -509,3 +509,29 @@ def test_grouped_auxiliary_fields_use_their_head_and_map_to_public_o(
     assert field not in public_schema(schema, grouped=True).field_to_entity
     assert public_label_ids(schema, grouped=True)[schema.label2id[f"B-{entity}"]] == 0
     assert public_label_ids(schema, grouped=True)[schema.label2id[f"I-{entity}"]] == 0
+
+
+def test_tax_footer_is_optional_and_on_boundary_head() -> None:
+    from app.extraction.enums import ITEM_FIELD_TO_ENTITY
+    from app.extraction.layoutlm.preprocess import CollectAnnotations
+
+    schema = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
+    annotations = CollectAnnotations(
+        schema.field_to_entity, schema.injected_auxiliary_fields or frozenset()
+    ).process(
+        pd.Series(
+            {
+                "json_data": {
+                    "metadata": {"page_count": 1},
+                    "subtotal": {"tax": {"pages": [0], "bbox": [[0, 0, 1, 1]]}},
+                }
+            }
+        )
+    )
+    assert annotations[0]["optional"]
+    assert annotations[0]["field"] == "TABLE_FOOTER_TAX"
+    assert (
+        "TABLE_FOOTER_TAX"
+        in FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED).groups[2]
+    )
+    assert "subtotal.tax" not in public_schema(schema, grouped=True).field_to_entity

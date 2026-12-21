@@ -7,7 +7,15 @@ from pathlib import Path
 
 import pandas as pd
 
+from app.datasets.split import DatasetsSplit
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
+from app.extraction.enums import (
+    AUXILIARY_ITEM_DISTRACTOR_FIELDS,
+    AUXILIARY_ITEM_NET_FIELDS,
+    AUXILIARY_TABLE_BOUNDARY_FIELDS,
+    ITEM_FIELD_TO_ENTITY,
+    LEGACY_AUXILIARY_ITEM_TEXT_FIELDS,
+)
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
@@ -34,6 +42,7 @@ class ModelPreparation(PreprocessStatistics):
     preprocessor: BertPreprocessor | LayoutLMPreprocessor
     rejection_path: Path | None = None
     reading_order: str = "xy-cut-v2"
+    recover_partial_train: bool = False
     record_name = "records"
 
     @property
@@ -71,6 +80,7 @@ class ModelPreparation(PreprocessStatistics):
             "reading_order": self.reading_order,
             "fields": self.preprocessor.field_to_entity,
             "labels": self.preprocessor.label2id,
+            **({"recover_partial_train": True} if self.recover_partial_train else {}),
             "min_coverage": self.preprocessor.min_coverage,
             "classifier": layout.classifier_id,
             **(
@@ -113,6 +123,41 @@ class ModelPreparation(PreprocessStatistics):
         """Check whether a cache differs only by added auxiliary labels."""
         if "grouped_schema_version" not in expected:
             return False
+        item_fields = (
+            ITEM_FIELD_TO_ENTITY
+            | AUXILIARY_ITEM_DISTRACTOR_FIELDS
+            | AUXILIARY_ITEM_NET_FIELDS
+            | AUXILIARY_TABLE_BOUNDARY_FIELDS
+            | LEGACY_AUXILIARY_ITEM_TEXT_FIELDS
+        )
+        if all(
+            expected["fields"].get(key) == value
+            for key, value in ITEM_FIELD_TO_ENTITY.items()
+        ):
+            schema_keys = {
+                "fields",
+                "labels",
+                "head_groups",
+                "injected_auxiliary_fields",
+            }
+            if stored == expected:
+                return False
+            for config in (stored, expected):
+                fields = config.get("fields", {})
+                if (
+                    any(
+                        fields.get(key) != value
+                        for key, value in ITEM_FIELD_TO_ENTITY.items()
+                    )
+                    or any(
+                        item_fields.get(key) != value for key, value in fields.items()
+                    )
+                    or config.get("labels") != InvoiceLabelSchema(fields).label2id
+                ):
+                    return False
+            return {k: v for k, v in stored.items() if k not in schema_keys} == {
+                k: v for k, v in expected.items() if k not in schema_keys
+            }
         auxiliary = (
             AUXILIARY_GROUPED_FIELDS
             if expected["grouped_schema_version"] == 2
@@ -228,6 +273,11 @@ class ModelPreparation(PreprocessStatistics):
         if self.rejection_path is None:
             raise ValueError("Model export requires a rejection report path")
         records, failures = self.preprocessor.run(frame)
+        if self.recover_partial_train:
+            frame, recovered, failures = self._recover(
+                frame, records, self.rejection_frame(failures)
+            )
+            records.extend(recovered)
         rejected = self.rejection_frame(failures)
         report = rejected.copy()
         if "issues" in report:
@@ -262,6 +312,69 @@ class ModelPreparation(PreprocessStatistics):
         ]
         return result
 
+    def _recover(
+        self,
+        frame: pd.DataFrame,
+        records: list[dict],
+        failures: pd.DataFrame,
+    ) -> tuple[pd.DataFrame, list[dict], pd.DataFrame]:
+        """Recover rejected training documents while fixing the strict split."""
+        strict = self.preprocessor
+        if not isinstance(strict, LayoutLMPreprocessor):
+            raise ValueError("Partial training recovery requires LayoutLM")
+        if "split" not in frame or frame["split"].isna().any():
+            raise ValueError("Partial training recovery requires official split labels")
+        strict_ids = {record["document_id"] for record in records}
+        split = DatasetsSplit.from_source(
+            frame.loc[frame.document_id.isin(strict_ids)], 42, use_official_split=True
+        )
+        val_vendors = {
+            DatasetsSplit._vendor_key(row) for row in split.val.to_dict("records")
+        }
+        if any(
+            DatasetsSplit._vendor_key(row) in val_vendors
+            for row in split.train.to_dict("records")
+        ):
+            raise ValueError("Strict training and validation share vendors")
+        candidates = frame.loc[
+            frame["split"].astype(str).str.strip().str.lower().eq("train")
+            & ~frame.document_id.isin(strict_ids)
+        ]
+        candidates = candidates.loc[
+            [
+                DatasetsSplit._vendor_key(row) not in val_vendors
+                for row in candidates.to_dict("records")
+            ]
+        ]
+        partial = self.partial_preprocessor(strict)
+        recovered, _ = partial.run(candidates) if not candidates.empty else ([], None)
+        recovered_ids = {record["document_id"] for record in recovered}
+        result = frame.copy()
+        for name in ("train", "val", "test"):
+            ids = set(getattr(split, name).document_id)
+            if name == "train":
+                ids.update(recovered_ids)
+            result.loc[result.document_id.isin(ids), "split"] = name
+        return (
+            result,
+            recovered,
+            failures.loc[~failures.document_id.isin(recovered_ids)],
+        )
+
+    @staticmethod
+    def partial_preprocessor(strict: LayoutLMPreprocessor) -> LayoutLMPreprocessor:
+        """Use the same labels and coverage for partial training recovery."""
+        return LayoutLMPreprocessor(
+            strict.field_to_entity,
+            label2id=strict.label2id,
+            min_coverage=strict.min_coverage,
+            classifier_mode=strict.classifier_mode,
+            grouped_schema_version=strict.grouped_schema_version,
+            injected_auxiliary_fields=strict.layout.schema.injected_auxiliary_fields,
+            allow_unmatched_annotations=True,
+            clamp_box_epsilon=1e-3,
+        )
+
     def load(self, frame: pd.DataFrame) -> list[dict] | None:
         """Read saved records and check that their model settings match.
 
@@ -282,6 +395,8 @@ class ModelPreparation(PreprocessStatistics):
             payload = json.loads(row.prepared_records)
             stored_config = payload["configuration"]
             expected = self.configuration
+            if stored_config.get("recover_partial_train") is True:
+                expected["recover_partial_train"] = True
             old_reading_order = {
                 key: value
                 for key, value in stored_config.items()

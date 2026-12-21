@@ -35,6 +35,7 @@ fi
 
 # Compare both policies on validation. Score the saved policy on test.
 "${cli[@]}" evaluate layoutlm \
+    --skip-test-on-validation-reject \
     --items-v6-raw "$run/docile/raw.parquet" \
     --checkpoint-path "$run/model/best.pt" \
     --dataset-path "$run/items.parquet" \
@@ -47,8 +48,12 @@ fi
     --max-visualizations 0 --device "${DEVICE:-cuda}" \
     2>&1 | tee "$run/evaluate.log"
 
-printf 'Validation reports: %s\nTest metrics: %s\n' \
-    "$run/output/validation" "$run/output/test_metrics.json"
+printf 'Validation reports: %s\n' "$run/output/validation"
+if [[ -f "$run/output/test_metrics.json" ]]; then
+    printf 'Test metrics: %s\n' "$run/output/test_metrics.json"
+else
+    echo "Test metrics: skipped (validation trial rejected)"
+fi
 
 # Run the original two-export comparison when the frozen reports are available.
 if [[ -n "${FROZEN_RUNS_DIR:-}" ]]; then

@@ -13,9 +13,16 @@ RAW_DIR="./data/raw/docile-clearml"
 RAW_PARQUET="${RAW_DIR}/raw.parquet"
 IMAGES_BUNDLE_DIR="./data/docile-images-bundle"
 IMAGES_DIR="${IMAGES_BUNDLE_DIR}/images"
-PREPROCESSED_PARQUET="./data/interim/docile-layoutlm-items-v3.parquet"
+PREPROCESSED_PARQUET="./data/interim/docile-layoutlm-items-v4.parquet"
 
-RUN_NAME="layoutlm_items_v3_$(date +%Y%m%d_%H%M%S)"
+RECOVER_PARTIAL_TRAIN="${RECOVER_PARTIAL_TRAIN:-0}"
+RECOVERY_ARGS=()
+if [[ "${RECOVER_PARTIAL_TRAIN}" == "1" ]]; then
+    PREPROCESSED_PARQUET="${PREPROCESSED_PARQUET%.parquet}-partial.parquet"
+    RECOVERY_ARGS=(--recover-partial-train)
+fi
+
+RUN_NAME="layoutlm_items_v4_$(date +%Y%m%d_%H%M%S)"
 RUN_DIR="./runs/${RUN_NAME}"
 mkdir -p "${RUN_DIR}" ./data/raw ./data/interim
 
@@ -40,6 +47,7 @@ if [[ ! -f "${PREPROCESSED_PARQUET}" ]]; then
     uv run --env-file .env python -m commands.cli preprocess layoutlm \
         --source-path "${RAW_PARQUET}" \
         --output-path "${PREPROCESSED_PARQUET}" \
+        ${RECOVERY_ARGS[@]+"${RECOVERY_ARGS[@]}"} \
         --use-snapped-boxes \
         --no-xy-cut \
         --line-items-only \
@@ -58,7 +66,7 @@ else
     COMMAND=(train layoutlm)
 fi
 uv run --env-file .env python -m commands.cli "${COMMAND[@]}" \
-    "${CLEARML_ARGS[@]}" \
+    ${CLEARML_ARGS[@]+"${CLEARML_ARGS[@]}"} \
     --dataset-path "${PREPROCESSED_PARQUET}" \
     --images-path "${IMAGES_DIR}" \
     --model-name microsoft/layoutlmv3-base \
