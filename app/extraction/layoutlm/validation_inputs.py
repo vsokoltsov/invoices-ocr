@@ -20,8 +20,11 @@ class WordKey:
     word_index: int
 
 
+@dataclass(frozen=True)
 class ValidationInputAudit:
-    """Compare ordered inputs for the verified epoch 10 validation cohort."""
+    """Compare frozen epoch 10 inputs or a fresh verified validation cohort."""
+
+    verified_ids: set[str] | None = None
 
     columns: ClassVar[set[str]] = {
         "document_id",
@@ -64,7 +67,7 @@ class ValidationInputAudit:
                 if len(values) <= last_input:
                     raise ValueError("Word export has an incomplete input row")
                 row = {name: values[index] for name, index in columns.items()}
-                if int(row["epoch"]) != 10:
+                if int(row["epoch"]) != report["epoch"]:
                     continue
                 document_id = row["document_id"]
                 mismatch["document_id"] = document_id
@@ -129,9 +132,13 @@ class ValidationInputAudit:
             "first_mismatch": None,
         }
         try:
-            if epoch != 10:
+            if self.verified_ids is None and epoch != 10:
                 raise ValueError("Input audit requires epoch 10")
-            expected = ValidationReplayCommand().validation_ids(manifest)
+            expected = (
+                self.verified_ids
+                if self.verified_ids is not None
+                else ValidationReplayCommand().validation_ids(manifest)
+            )
             report["expected_documents"] = len(expected)
             self._compare(expected, raw_parquet.resolve(), words, report)
         except (csv.Error, KeyError, OSError, TypeError, ValueError) as error:
@@ -144,12 +151,17 @@ class ValidationInputAudit:
         return report["status"] == "match"
 
 
-def main() -> None:
-    """Run the input audit and exit with an error on any discrepancy."""
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the validation input paths for both CLI entry points."""
     for argument in ("manifest", "raw-parquet", "words", "output"):
         parser.add_argument(f"--{argument}", type=Path, required=True)
     parser.add_argument("--epoch", type=int, required=True)
+
+
+def main() -> None:
+    """Run the input audit and exit with an error on any discrepancy."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_arguments(parser)
     args = parser.parse_args()
     if not ValidationInputAudit().run(**vars(args)):
         parser.exit(1, f"Validation inputs differ. See {args.output}\n")

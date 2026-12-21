@@ -492,3 +492,29 @@ def test_joint_exposure_includes_matched_amount_on_extra_only_row() -> None:
         "extra_only": 1
     }
     assert record["numeric_decisions"]["joint_exposure_by_row_outcome"] == {"mixed": 1}
+
+
+def test_fresh_validation_replays_only_the_downloaded_cohort(
+    tmp_path: Path, wrapped_document: dict
+) -> None:
+    from app.pipelines.layoutlm.items_v6 import ItemsV6Validation
+
+    validation = ItemsV6Validation(
+        tmp_path / "raw.parquet", tmp_path / "manifest.csv", tmp_path
+    )
+    wrapped_document["epoch"] = 8
+    wrapped_document["rows"] = ValidationReplay().predict(
+        wrapped_document["entities"], [], LineItemRowClusterer()
+    )
+    export = tmp_path / "document_predictions.jsonl"
+    export.write_text(json.dumps(wrapped_document))
+    with pytest.raises(ValueError, match="validation cohort or epoch"):
+        validation.compare({"other"}, 8, 0.4)
+    validation.compare({"one"}, 8, 0.4)
+    control = json.loads((tmp_path / "preserve.json").read_text())
+    trial = json.loads((tmp_path / "trial.json").read_text())
+    assert control["selection_status"] == "approved"
+    assert control["candidate_summary"] == trial["control_summary"]
+    assert trial["source"] == "fresh_validation"
+    assert trial["min_selection_confidence"] == 0.4
+    assert "no_op" in trial["rejection_reasons"]

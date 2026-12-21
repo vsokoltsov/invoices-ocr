@@ -518,7 +518,9 @@ the replay. It writes `prediction_contract.json` with contract version 3 and
 `document_fields.csv` with document-level field results. Contract version 3
 identifies single-anchor BIO description preservation in the row grouping policy.
 
-Replay saved line-item validation exports with the standalone validator. The
+#### Replay frozen validation exports
+
+Use the evaluation CLI to replay saved line-item validation exports. The
 export needs its sibling `prediction_contract.json`; pass `--prediction-contract`
 to use another path. The validator accepts contract v2 (split row grouping)
 and v3 (single-anchor description preservation). Use `--control split` to
@@ -535,7 +537,7 @@ out="$(mktemp -d ./data/interim/items-v6.XXXXXX)"
 for run in layoutlm_items_v3_20261217_193902 layoutlm_items_v3_20261218_120411
 do
   source="./data/interim/$run"
-  replay=(uv run python -m app.extraction.layoutlm.validation_replay
+  replay=(uv run python -m commands.cli evaluate validation-replay
     --manifest "$source/output/split_manifest.csv"
     --export "$source/diagnostics/document_predictions.jsonl"
     --prediction-contract "$source/diagnostics/prediction_contract.json"
@@ -562,7 +564,7 @@ reports the first discrepancy. Held-out evaluation measures model
 predictions on test data.
 
 ```sh
-uv run python -m app.extraction.layoutlm.validation_inputs \
+uv run python -m commands.cli evaluate validation-inputs \
   --manifest ./data/interim/layoutlm_items_v3_20261218_120411/output/split_manifest.csv \
   --raw-parquet ./data/raw/docile-clearml/raw.parquet \
   --words ./data/interim/layoutlm_items_v3_20261218_120411/diagnostics/word_predictions.csv \

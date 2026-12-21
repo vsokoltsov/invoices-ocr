@@ -519,3 +519,64 @@ def test_line_item_options_reach_train_evaluate_and_preprocess(settings):
     assert evaluate.publish_clearml is True
     assert preprocess.LINE_ITEMS_ONLY is True
     assert preprocess.use_xy_cut is False
+
+
+def test_items_v6_script_uses_evaluation_cli(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parse each shell invocation without downloading data or running a model."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    relative = Path("infra/scripts/layoutlm/verify_items_v6.sh")
+    script = tmp_path / relative
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(Path(__file__).resolve().parents[2] / relative, script)
+    stub = tmp_path / "uv"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        """import json
+import sys
+from pathlib import Path
+
+args = sys.argv[sys.argv.index("commands.cli") + 1:]
+with Path("calls.jsonl").open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:2] == ["models", "download"]:
+    model = Path(args[args.index("--destination-path") + 1])
+    model.mkdir()
+    (model / "split_manifest.csv").write_text("manifest")
+"""
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    parser = cli.build_parser(settings)
+    for frozen in (False, True):
+        calls = tmp_path / "calls.jsonl"
+        calls.write_text("")
+        monkeypatch.setenv(
+            "FROZEN_RUNS_DIR", str(tmp_path / "saved runs") if frozen else ""
+        )
+        subprocess.run(["bash", str(script)], check=True)
+        args = [
+            parser.parse_args(json.loads(line))
+            for line in calls.read_text().splitlines()
+        ]
+        model, dataset, preprocess, evaluation, *extra = args
+        assert model.handler == cli.download_clearml_model
+        assert dataset.handler == cli.download_clearml_dataset
+        assert preprocess.handler == cli.preprocess_model
+        assert evaluation.handler == cli.evaluate_layoutlm
+        assert evaluation.items_v6_raw == Path(dataset.destination_path) / "raw.parquet"
+        assert Path(evaluation.CHECKPOINT_PATH) == model.destination_path / "best.pt"
+        assert evaluation.DATASET_PATH == preprocess.OUTPUT_PATH
+        assert not evaluation.calibrate_validation
+        if frozen:
+            assert extra[0].handler == cli.evaluate_validation_inputs
+            assert [
+                (item.control, item.omit_confirmed_net_amount) for item in extra[1:]
+            ] == [("split", False), ("preserve", True)] * 2
+        else:
+            assert not extra

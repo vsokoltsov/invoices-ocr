@@ -226,6 +226,19 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     )
     checkpoint = source.load_checkpoint()
     LayoutLMCheckpointLoader.schema(checkpoint)
+    if args.items_v6_raw:
+        if not checkpoint.get("line_items_only") or not args.USE_OFFICIAL_SPLIT:
+            raise ValueError(
+                "Items v6 requires an item checkpoint and --use-official-split"
+            )
+        if args.publish_clearml or args.calibrate_validation or args.OVERFIT:
+            raise ValueError(
+                "Items v6 requires a saved model without calibration, publication or overfit"
+            )
+        source.require_file(source.manifest_path)
+        source.require_directory(source.processor_dir)
+        if Path(args.OUTPUT_DIR).resolve() == source.output_dir:
+            raise ValueError("Items v6 requires a separate output directory")
     if args.LINE_ITEMS_ONLY and not checkpoint.get("line_items_only", False):
         raise ValueError("--line-items-only requires a line-item checkpoint")
     if (
@@ -290,7 +303,24 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     with timings.measure("preprocess"):
         prepared = pipeline.preprocess_step.run(split)
     with timings.measure("build_loaders"):
-        loaders = pipeline.loader_step.build(prepared)
+        if args.items_v6_raw:
+            loaders = {
+                name: pipeline.loader_step.create_loader(
+                    getattr(prepared.records, name), training=False
+                )
+                for name in ("val", "test")
+            }
+        else:
+            loaders = pipeline.loader_step.build(prepared)
+    if args.items_v6_raw:
+        from app.pipelines.layoutlm.items_v6 import ItemsV6Validation
+
+        with timings.measure("items_v6_validation"):
+            ItemsV6Validation(
+                args.items_v6_raw,
+                source.manifest_path,
+                pipeline.artifacts.output_dir / "validation",
+            ).run(pipeline.evaluation_step, loaders["val"])
     result = pipeline.evaluation_step.eval(
         TrainingResult(
             pipeline.artifacts.checkpoint_path, pipeline.artifacts.history_path
@@ -301,6 +331,27 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     if args.publish_clearml:
         pipeline.publisher_step.publish(result)
     print(result.metrics_path)
+
+
+def evaluate_validation_inputs(args: argparse.Namespace, settings: Settings) -> None:
+    """Check a frozen validation word export against the dataset OCR."""
+    from app.extraction.layoutlm.validation_inputs import ValidationInputAudit
+
+    if not ValidationInputAudit().run(
+        manifest=args.manifest,
+        raw_parquet=args.raw_parquet,
+        words=args.words,
+        epoch=args.epoch,
+        output=args.output,
+    ):
+        raise SystemExit(f"Validation inputs differ. See {args.output}")
+
+
+def evaluate_validation_replay(args: argparse.Namespace, settings: Settings) -> None:
+    """Replay the selected policy on a frozen validation export."""
+    from app.extraction.layoutlm.validation_replay import ValidationReplayCommand
+
+    ValidationReplayCommand().execute(args, args.replay_parser)
 
 
 def run_clearml_pipeline(args: argparse.Namespace, settings: Settings) -> None:
@@ -633,6 +684,18 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
 
     evaluate = commands.add_parser("evaluate", help="Score a saved model")
     evaluate_models = evaluate.add_subparsers(dest="model", required=True)
+    from app.extraction.layoutlm import validation_inputs, validation_replay
+
+    inputs = evaluate_models.add_parser(
+        "validation-inputs", help="Check frozen validation OCR"
+    )
+    validation_inputs.add_arguments(inputs)
+    inputs.set_defaults(handler=evaluate_validation_inputs)
+    replay = evaluate_models.add_parser(
+        "validation-replay", help="Compare frozen validation rows"
+    )
+    validation_replay.ValidationReplayCommand.add_arguments(replay)
+    replay.set_defaults(handler=evaluate_validation_replay, replay_parser=replay)
     layoutlm_evaluate = evaluate_models.add_parser("layoutlm")
     add_config_options(layoutlm_evaluate, settings.LAYOUTLM)
     layoutlm_evaluate.add_argument("--calibrate-validation", action="store_true")
@@ -640,6 +703,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
     )
     layoutlm_evaluate.add_argument("--publish-clearml", action="store_true")
+    layoutlm_evaluate.add_argument(
+        "--items-v6-raw",
+        type=Path,
+        metavar="RAW_PARQUET",
+        help="Audit fresh validation OCR and compare both item policies before test scoring",
+    )
     layoutlm_evaluate.set_defaults(handler=evaluate_layoutlm)
 
     from app.aggregates.pipeline import BertRunMode

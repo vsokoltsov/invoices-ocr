@@ -449,6 +449,10 @@ class ValidationReplayCommand:
         """Read the exact accepted validation cohort from the pinned manifest."""
         if hashlib.sha256(manifest.read_bytes()).hexdigest() != self.split_sha256:
             raise ValueError("Split manifest SHA-256 differs")
+        return self.accepted_validation_ids(manifest)
+
+    def accepted_validation_ids(self, manifest: Path) -> set[str]:
+        """Select accepted validation documents from a verified split."""
         with manifest.open(newline="") as stream:
             accepted = [
                 row
@@ -487,9 +491,9 @@ class ValidationReplayCommand:
             raise ValueError("Expected exactly the 450 accepted validation IDs")
         return documents
 
-    def run(self) -> None:
-        """Write a separate report without changing source exports."""
-        parser = argparse.ArgumentParser(description=__doc__)
+    @staticmethod
+    def add_arguments(parser: argparse.ArgumentParser) -> None:
+        """Register the frozen replay options for both CLI entry points."""
         parser.add_argument("--export", type=Path, required=True)
         parser.add_argument("--manifest", type=Path, required=True)
         parser.add_argument("--prediction-contract", type=Path)
@@ -506,7 +510,17 @@ class ValidationReplayCommand:
             action=argparse.BooleanOptionalAction,
             default=False,
         )
-        args = parser.parse_args()
+
+    def run(self) -> None:
+        """Run the standalone replay command."""
+        parser = argparse.ArgumentParser(description=__doc__)
+        self.add_arguments(parser)
+        self.execute(parser.parse_args(), parser)
+
+    def execute(
+        self, args: argparse.Namespace, parser: argparse.ArgumentParser
+    ) -> None:
+        """Write a separate report without changing source exports."""
         if args.omit_confirmed_net_amount:
             if (
                 args.control != "preserve"
