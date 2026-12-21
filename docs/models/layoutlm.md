@@ -827,3 +827,25 @@ prediction, 244 have a match elsewhere, and 192 fail the OCR or parsing
 check. The grouping estimate of 244 counts rows using a separate measure.
 Keep the 192 cases and the 44 unparseable references available for the mT5
 comparison. The v6 trial uses validation exports only.
+
+### Line-item validation and reporting
+
+The `items-v6.KfUTPL` audit used ClearML model
+`58385186c719468cadc5f5e13386e996`. Its checkpoint matches the December 18
+repeat byte for byte (SHA-256 prefix `cf86c7a22256`).
+
+Line-item calibration searches positive and negative CRF O biases. It keeps
+a candidate only if the validation document hybrid score is at least as
+high as the saved bias score and the public window entity F1 loss is at
+most 0.005. Set `CALIBRATE_VALIDATION=1` in `evaluate_items.sh` to enable it.
+Use `--skip-test-on-validation-reject` with `--items-v6-raw` to gate test
+scoring on the validation replay.
+
+The v4 grouped schema adds optional tax-footer supervision. Use
+`--recover-partial-train` to expand the training cohort while keeping the
+strict validation and test cohorts. The expanded training manifest is
+incomparable to the strict full manifest.
+
+The companion metric `bipartite_row_f1_2d_accounting_v2` treats a trailing
+minus or enclosing parentheses as a negative amount. The primary
+`bipartite_row_f1_2d` metric keeps its original parsing rules.

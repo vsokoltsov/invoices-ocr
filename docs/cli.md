@@ -1076,3 +1076,18 @@ The frozen-control command also checks description ANLS/support and both gross-f
 The prediction JSONL is an append-only epoch history. `EpochReports.jsonl` adds the epoch to each record. Replay selects epoch 10 before checking the 450-document cohort; records without epoch metadata are rejected.
 
 Use `--preserve-single-anchor-descriptions` to preserve multi-line BIO descriptions with at most one numeric anchor. The audit CLI defaults to false; `--no-preserve-single-anchor-descriptions` disables it explicitly. Normal inference enables this rule by default and uses the first text line to attach the description to its row.
+
+### LayoutLM line-item evaluation and preparation
+
+Use `evaluate layoutlm --items-v6-raw RAW_PARQUET --skip-test-on-validation-reject`
+to stop after writing `validation/preserve.json` and `validation/trial.json`
+when the validation trial is rejected. Test scoring and ClearML publication
+require an approved trial when this guard is set.
+
+Use `preprocess layoutlm --line-items-only --classifier-mode grouped --recover-partial-train`
+to recover eligible rejected training documents. The flag keeps the strict
+validation and test cohorts and excludes their document IDs and validation
+vendors from recovery.
+
+The `evaluate_items.sh` script uses the saved confidence threshold and CRF
+bias by default. Set `CALIBRATE_VALIDATION=1` to fit them on validation.
