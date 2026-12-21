@@ -208,22 +208,37 @@ def layoutlm_params(args: argparse.Namespace) -> LayoutLMTrainingParams:
 
 
 def train_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
+    """Train LayoutLM and optionally stop after validation for promotion."""
     from app.pipelines.layoutlm.pipeline import LayoutLMTrainingPipeline
 
-    LayoutLMTrainingPipeline(params=layoutlm_params(args)).run()
+    pipeline = LayoutLMTrainingPipeline(params=layoutlm_params(args))
+    if args.validation_only:
+        print(pipeline.run_validation().metrics_path)
+    else:
+        pipeline.run()
 
 
 def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
-    """Score a saved LayoutLM model on the official held-out split."""
+    """Score a saved LayoutLM model on validation or held-out test data."""
     from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
     from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
     from app.extraction.results import TrainingResult
     from app.pipelines.layoutlm.pipeline import LayoutLMTrainingPipeline
 
-    source = LayoutLMArtifacts(
-        Path(args.CHECKPOINT_PATH).expanduser().resolve().parent,
-        checkpoint_path=Path(args.CHECKPOINT_PATH).expanduser().resolve(),
-    )
+    if args.validation_only and (args.publish_clearml or args.items_v6_raw):
+        raise ValueError(
+            "--validation-only cannot be combined with --publish-clearml or --items-v6-raw"
+        )
+    if args.validation_only and args.OVERFIT:
+        raise ValueError("--validation-only requires a disjoint validation split")
+
+    source = LayoutLMArtifacts.for_checkpoint(Path(args.CHECKPOINT_PATH))
+    output_dir = Path(args.OUTPUT_DIR).expanduser().resolve()
+    if args.validation_only and (
+        output_dir == source.output_dir
+        or (output_dir / "best.pt").resolve() == source.checkpoint_path
+    ):
+        raise ValueError("--validation-only requires a separate output directory")
     checkpoint = source.load_checkpoint()
     LayoutLMCheckpointLoader.schema(checkpoint)
     if args.items_v6_raw:
@@ -300,6 +315,25 @@ def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
                 pipeline.artifacts.processor_dir,
                 dirs_exist_ok=True,
             )
+    if args.validation_only:
+        with timings.measure("load_validation_source"):
+            validation = pipeline.load_validation_source()
+        with timings.measure("preprocess"):
+            records, rejected = pipeline.preprocess_step.prepare_partition(validation)
+            pipeline.artifacts.save_rejections("val", rejected)
+            if records.empty:
+                raise ValueError("No accepted pages in val")
+        with timings.measure("build_loaders"):
+            loader = pipeline.loader_step.create_loader(records, training=False)
+        result = pipeline.evaluation_step.eval_validation(
+            TrainingResult(
+                pipeline.artifacts.checkpoint_path, pipeline.artifacts.history_path
+            ),
+            {"val": loader},
+            timings=timings,
+        )
+        print(result.metrics_path)
+        return
     with timings.measure("load_source"):
         frame = pipeline.load_source()
     with timings.measure("split"):
@@ -685,6 +719,7 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     add_config_options(layoutlm, settings.LAYOUTLM)
+    layoutlm.add_argument("--validation-only", action="store_true")
     layoutlm.add_argument("--calibrate-validation", action="store_true")
     layoutlm.add_argument("--save-last-checkpoint", action="store_true")
     layoutlm.add_argument("--save-epoch-checkpoints", action="store_true")
@@ -710,6 +745,7 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layoutlm_evaluate = evaluate_models.add_parser("layoutlm")
     add_config_options(layoutlm_evaluate, settings.LAYOUTLM)
     layoutlm_evaluate.add_argument("--calibrate-validation", action="store_true")
+    layoutlm_evaluate.add_argument("--validation-only", action="store_true")
     layoutlm_evaluate.add_argument(
         "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
     )

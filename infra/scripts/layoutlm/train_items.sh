@@ -3,6 +3,12 @@ set -euo pipefail
 
 export PYTHONUNBUFFERED=1
 
+EXECUTION_MODE="${EXECUTION_MODE:-direct}"
+if [[ "${EXECUTION_MODE}" != "direct" ]]; then
+    echo "The final line-item run requires EXECUTION_MODE=direct for validation-only training." >&2
+    exit 1
+fi
+
 RAW_ID="${RAW_ID:-1b154ac732494dd580f0b3544b7ea5aa}"
 IMAGES_ID="${IMAGES_ID:-9e252f10407e4959a4f6c5c3124f10e7}"
 DEVICE="${DEVICE:-cuda}"
@@ -13,7 +19,11 @@ RAW_DIR="./data/raw/docile-clearml"
 RAW_PARQUET="${RAW_DIR}/raw.parquet"
 IMAGES_BUNDLE_DIR="./data/docile-images-bundle"
 IMAGES_DIR="${IMAGES_BUNDLE_DIR}/images"
-PREPROCESSED_PARQUET="./data/interim/docile-layoutlm-items-v4.parquet"
+PREPROCESSED_PARQUET="${PREPROCESSED_PARQUET:-./data/interim/docile-layoutlm-items-v4.parquet}"
+BACKGROUND_ARGS=()
+if [[ -n "${BACKGROUND_WEIGHT:-}" ]]; then
+    BACKGROUND_ARGS=(--background-weight "${BACKGROUND_WEIGHT}")
+fi
 
 RECOVER_PARTIAL_TRAIN="${RECOVER_PARTIAL_TRAIN:-0}"
 RECOVERY_ARGS=()
@@ -22,12 +32,12 @@ if [[ "${RECOVER_PARTIAL_TRAIN}" == "1" ]]; then
     RECOVERY_ARGS=(--recover-partial-train)
 fi
 
-RUN_NAME="layoutlm_items_v4_$(date +%Y%m%d_%H%M%S)"
+RUN_NAME="${RUN_NAME:-layoutlm_items_v5_$(date +%Y%m%d_%H%M%S)}"
 RUN_DIR="./runs/${RUN_NAME}"
 mkdir -p "${RUN_DIR}" ./data/raw ./data/interim
 
 # 1. Download raw DocILE Parquet and PDFs from ClearML.
-if [[ ! -f "${RAW_PARQUET}" ]]; then
+if [[ ! -f "${PREPROCESSED_PARQUET}" && ! -f "${RAW_PARQUET}" ]]; then
     uv run --env-file .env python -m commands.cli datasets download clearml \
         --dataset-id "${RAW_ID}" \
         --destination-path "${RAW_DIR}" \
@@ -57,16 +67,8 @@ if [[ ! -f "${PREPROCESSED_PARQUET}" ]]; then
 fi
 
 # 4. Train LayoutLMv3 with grouped BIO CRF and validation calibration.
-EXECUTION_MODE="${EXECUTION_MODE:-direct}"
-CLEARML_ARGS=()
-if [[ "${EXECUTION_MODE}" == "pipeline" ]]; then
-    CLEARML_ARGS=(--project "${CLEARML_PROJECT:-ocr}" --execution "${CLEARML_EXECUTION:-local}" --queue "${CLEARML_QUEUE:-default}")
-    COMMAND=(pipeline layoutlm)
-else
-    COMMAND=(train layoutlm)
-fi
-uv run --env-file .env python -m commands.cli "${COMMAND[@]}" \
-    ${CLEARML_ARGS[@]+"${CLEARML_ARGS[@]}"} \
+uv run --env-file .env python -m commands.cli train layoutlm \
+    --validation-only \
     --dataset-path "${PREPROCESSED_PARQUET}" \
     --images-path "${IMAGES_DIR}" \
     --model-name microsoft/layoutlmv3-base \
@@ -90,6 +92,7 @@ uv run --env-file .env python -m commands.cli "${COMMAND[@]}" \
     --lr-scheduler cosine \
     --learning-rate 1.5e-5 \
     --classifier-lr-multiplier 2.5 \
+    ${BACKGROUND_ARGS[@]+"${BACKGROUND_ARGS[@]}"} \
     --weight-decay 0.02 \
     --warmup-ratio 0.1 \
     --window-stride 128 \

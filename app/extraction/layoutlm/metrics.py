@@ -72,6 +72,15 @@ class ValidationMetricsResult(WindowValidationMetricsResult):
     line_items_only: bool = False
 
     @property
+    def line_item_validation_score(self) -> float:
+        """Return the document hybrid score for validation-only item selection."""
+        assert self.line_items_only and self.document_metrics is not None
+        return (
+            0.35 * self.document_metrics["spatial_occurrence_f1"]
+            + 0.65 * self.document_metrics["bipartite_row_f1_2d"]
+        )
+
+    @property
     def score(self) -> float:
         """Return the configured checkpoint score, or entity F1 if unavailable."""
         if (

@@ -16,6 +16,7 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
+from app.extraction.layoutlm.crf import span_marginals
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.field_window import FieldWindow
@@ -255,7 +256,7 @@ def predict(
             logits,
             sample["labels"].unsqueeze(0),
             predictions=crf.decode(logits, ids) if crf else None,
-            probabilities=crf.marginals(logits, ids) if crf else None,
+            probabilities=span_marginals(crf, logits, ids, line_items=True),
             layout=layout,
             include_probabilities=word_trace is not None,
         )

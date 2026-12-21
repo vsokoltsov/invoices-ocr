@@ -22,8 +22,26 @@ CALIBRATION_ARGS=()
 if [[ "${CALIBRATE_VALIDATION}" == "1" ]]; then
     CALIBRATION_ARGS=(--calibrate-validation)
 fi
+VALIDATION_ONLY="${VALIDATION_ONLY:-0}"
+PUBLISH_CLEARML="${PUBLISH_CLEARML:-0}"
+VALIDATION_ARGS=()
+if [[ "${VALIDATION_ONLY}" == "1" ]]; then
+    if [[ "${PUBLISH_CLEARML}" == "1" ]]; then
+        echo "VALIDATION_ONLY=1 cannot be combined with PUBLISH_CLEARML=1." >&2
+        exit 1
+    fi
+    if [[ ! -f "${DATASET_PATH}" ]]; then
+        echo "VALIDATION_ONLY=1 requires an existing prepared Parquet: ${DATASET_PATH}" >&2
+        exit 1
+    fi
+    if [[ ! -f "${CHECKPOINT_PATH}" ]]; then
+        echo "VALIDATION_ONLY=1 requires a saved checkpoint: ${CHECKPOINT_PATH}" >&2
+        exit 1
+    fi
+    VALIDATION_ARGS=(--validation-only)
+fi
 PUBLISH_ARGS=()
-if [[ "${PUBLISH_CLEARML:-0}" == "1" ]]; then
+if [[ "${PUBLISH_CLEARML}" == "1" ]]; then
     PUBLISH_ARGS=(--publish-clearml)
 fi
 
@@ -82,6 +100,7 @@ uv run --env-file .env python -m commands.cli evaluate layoutlm \
     --debug-max-samples "${DEBUG_MAX_SAMPLES:-8}" \
     --captum-steps "${CAPTUM_STEPS:-16}" \
     ${CALIBRATION_ARGS[@]+"${CALIBRATION_ARGS[@]}"} \
+    ${VALIDATION_ARGS[@]+"${VALIDATION_ARGS[@]}"} \
     --batch-size 16 \
     --dataloader-num-workers 4 \
     --device "${DEVICE}" \

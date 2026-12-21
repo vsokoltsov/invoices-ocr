@@ -541,3 +541,25 @@ class GroupedBIOCRF(nn.Module):
         )
         posteriors = log_unnormalized.softmax(dim=-1)
         return torch.where(mask.unsqueeze(-1), posteriors, torch.zeros_like(posteriors))
+
+
+def line_item_span_bias(bias: tuple[float, ...] | None) -> tuple[float, ...] | None:
+    """Return a marginal override only when a line-item bias is negative."""
+    if bias is None or all(value >= 0.0 for value in bias):
+        return None
+    return tuple(max(0.0, value) for value in bias)
+
+
+def span_marginals(
+    crf: GroupedBIOCRF | None,
+    logits: torch.Tensor,
+    word_ids: torch.Tensor,
+    *,
+    line_items: bool,
+) -> torch.Tensor | None:
+    """Keep the negative line-item bias in decoding only."""
+    if crf is None:
+        return None
+    if line_items and (bias := line_item_span_bias(crf.o_bias)) is not None:
+        return crf.marginals(logits, word_ids, o_bias=bias)
+    return crf.marginals(logits, word_ids)

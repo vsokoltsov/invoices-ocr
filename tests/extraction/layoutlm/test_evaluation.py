@@ -1,17 +1,20 @@
 import json
 import math
 from dataclasses import asdict
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.metrics import ValidationMetricsResult
 from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
@@ -85,9 +88,15 @@ def test_auxiliary_predictions_map_to_o_in_public_word_and_entity_metrics() -> N
         ]
 
 
-def test_test_step_loads_saved_weights_without_live_trainer(
-    document_row, layout_tokenizer, image_processor, layout_backbone, tmp_path
-):
+@pytest.mark.parametrize("split", ["test", "val"])
+def test_evaluation_loads_saved_weights_without_live_trainer(
+    document_row,
+    layout_tokenizer,
+    image_processor,
+    layout_backbone,
+    tmp_path,
+    split: str,
+) -> None:
     schema = InvoiceLabelSchema()
     pages = InvoicePreprocessor(schema.field_to_entity).prepare_document(document_row)
     dataset = InvoiceDataset(
@@ -117,18 +126,90 @@ def test_test_step_loads_saved_weights_without_live_trainer(
     # The in-memory classifier cannot be used to produce valid metrics now.
     with torch.no_grad():
         model.classifier.weight.fill_(float("nan"))
-    result = EvaluateTraining(
+    step = EvaluateTraining(
         LayoutLMArtifacts(tmp_path / "reports", checkpoint_path=checkpoint_path),
         torch.device("cpu"),
-    ).eval(
+    )
+    evaluate = step.eval_validation if split == "val" else step.eval
+    result = evaluate(
         TrainingResult(checkpoint_path, tmp_path / "history.csv"),
-        {"test": DataLoader(dataset, batch_size=2)},
+        {split: DataLoader(dataset, batch_size=2)},
     )
     assert result.checkpoint_path == checkpoint_path
+    assert result.metrics_path.name == (
+        "validation_metrics.json" if split == "val" else "test_metrics.json"
+    )
     metrics = json.loads(result.metrics_path.read_text())
     assert math.isfinite(metrics["word_metrics"]["loss"])
     assert metrics["entity_report"]["SELLER_NAME"]["support"] == 1
     assert "occurrences" in metrics["document_metrics"]
+
+
+@pytest.mark.parametrize(
+    ("items", "bias", "expected"),
+    [
+        (True, (-0.08, 0.24, -0.16), {"o_bias": (0.0, 0.24, 0.0)}),
+        (True, (0.0, 0.24, 0.0), {}),
+        (False, (-0.08, 0.24, -0.16), {}),
+    ],
+)
+def test_item_negative_bias_changes_decode_but_not_marginal_o_scores(
+    layout_backbone,
+    monkeypatch: pytest.MonkeyPatch,
+    items: bool,
+    bias: tuple[float, ...],
+    expected: dict,
+) -> None:
+    schema = grouped_training_schema(
+        InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY) if items else InvoiceLabelSchema()
+    )
+    model = LayoutLMFieldExtractor(
+        "local-tiny",
+        schema.num_labels,
+        schema.id2label,
+        schema.label2id,
+        classifier_mode=ClassifierMode.GROUPED,
+        use_crf=True,
+        o_bias=bias,
+    )
+    assert model.crf is not None
+    decode = Mock(wraps=model.crf.decode)
+    marginals = Mock(wraps=model.crf.marginals)
+    monkeypatch.setattr(model.crf, "decode", decode)
+    monkeypatch.setattr(model.crf, "marginals", marginals)
+    evaluator = LayoutLMEvaluation(
+        model=model,
+        metrics=WindowMetrics(schema.id2label),
+        schema=schema,
+        device=torch.device("cpu"),
+        criterion=torch.nn.CrossEntropyLoss(),
+    )
+    evaluator._pages = [
+        {
+            "document_id": "doc",
+            "page": 0,
+            "head_groups": [list(group) for group in model.layout.groups],
+            "words": ["Alpha"],
+            "boxes": [[0, 0, 100, 100]],
+        }
+    ]
+    words = torch.tensor([[0]])
+    labels = torch.zeros((1, model.layout.num_heads, 1), dtype=torch.long)
+    logits = torch.zeros((*labels.shape, schema.num_labels))
+    for head, group in enumerate(model.layout.groups):
+        logits[0, head, 0, schema.label2id[f"B-{group[0]}"]] = 0.04
+
+    evaluator.update(
+        {"page_index": torch.tensor([0]), "word_ids": words},
+        logits,
+        labels,
+        torch.tensor(0.0),
+    )
+
+    decode.assert_called_once_with(logits, words)
+    marginals.assert_called_once_with(logits, words, **expected)
+    if bias[0] < 0:
+        assert evaluator._words[0]["predicted_label"] == "O"
 
 
 class OccurrenceDataset(Dataset):

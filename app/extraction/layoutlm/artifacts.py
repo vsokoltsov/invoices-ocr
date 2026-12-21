@@ -22,6 +22,15 @@ class LayoutLMArtifacts(RunArtifacts):
     diagnostics_dir: Path | None = None
 
     @classmethod
+    def for_checkpoint(cls, path: Path) -> "LayoutLMArtifacts":
+        """Locate the original run artifacts for a best or epoch checkpoint."""
+        path = path.expanduser().resolve()
+        directory = path.parent
+        if directory.name == "checkpoints" and path.name.startswith("epoch_"):
+            directory = directory.parent
+        return cls(directory, checkpoint_path=path)
+
+    @classmethod
     def from_params(cls, params: LayoutLMTrainingParams) -> "LayoutLMArtifacts":
         """Keep configured report, checkpoint, and image-cache paths independent."""
         source = DatasetSource(params.images_path).resolve("images")

@@ -521,6 +521,143 @@ def test_line_item_options_reach_train_evaluate_and_preprocess(settings):
     assert preprocess.use_xy_cut is False
 
 
+@pytest.mark.parametrize(
+    "conflict", [["--publish-clearml"], ["--items-v6-raw", "raw.parquet"]]
+)
+def test_evaluate_validation_only_rejects_conflicting_options(
+    settings: Settings, conflict: list[str]
+) -> None:
+    args = cli.build_parser(settings).parse_args(
+        ["evaluate", "layoutlm", "--validation-only", *conflict]
+    )
+    with pytest.raises(ValueError, match="--validation-only cannot be combined"):
+        cli.evaluate_layoutlm(args, settings)
+
+
+def test_train_validation_only_runs_validation_training(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    pipeline = Mock()
+    pipeline.run_validation.return_value.metrics_path = Path(
+        "output/validation_metrics.json"
+    )
+    monkeypatch.setattr(
+        layoutlm_pipeline, "LayoutLMTrainingPipeline", Mock(return_value=pipeline)
+    )
+    args = cli.build_parser(settings).parse_args(
+        ["train", "layoutlm", "--validation-only"]
+    )
+
+    cli.train_layoutlm(args, settings)
+
+    pipeline.run_validation.assert_called_once_with()
+    pipeline.run.assert_not_called()
+    assert capsys.readouterr().out.strip() == "output/validation_metrics.json"
+
+
+@pytest.mark.parametrize("filename", ["best.pt", "checkpoints/epoch_08.pt"])
+def test_evaluate_validation_only_rejects_source_as_output(
+    settings: Settings, tmp_path: Path, filename: str
+) -> None:
+    args = cli.build_parser(settings).parse_args(
+        [
+            "evaluate",
+            "layoutlm",
+            "--validation-only",
+            "--checkpoint-path",
+            str(tmp_path / filename),
+            "--output-dir",
+            str(tmp_path),
+        ]
+    )
+    with pytest.raises(ValueError, match="requires a separate output directory"):
+        cli.evaluate_layoutlm(args, settings)
+
+
+def test_evaluate_validation_only_prepares_and_scores_only_validation(
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    from dataclasses import asdict
+
+    import pandas as pd
+    import torch
+
+    from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
+    from app.extraction.layoutlm.metrics import ValidationMetricsResult
+    from app.extraction.metrics import WindowMetrics
+    from app.pipelines.layoutlm.evaluate import EvaluateTraining
+
+    source = LayoutLMArtifacts(tmp_path / "source")
+    source.save_checkpoint({"line_items_only": True, "max_length": 512})
+    monkeypatch.setattr(LayoutLMCheckpointLoader, "schema", Mock())
+    output = tmp_path / "output"
+    diagnostics = tmp_path / "diagnostics"
+    artifacts = LayoutLMArtifacts(output, diagnostics_dir=diagnostics)
+    step = EvaluateTraining(artifacts, torch.device("cpu"))
+    loader = Mock()
+    model, evaluator = Mock(), Mock()
+    windows = WindowMetrics({0: "O", 1: "B-ITEM_DESCRIPTION", 2: "I-ITEM_DESCRIPTION"})
+    windows.update(
+        torch.tensor([[[0.0, 1.0, 0.0]]]), torch.tensor([[1]]), torch.tensor(0.0)
+    )
+    metrics = ValidationMetricsResult.from_dict(
+        {
+            **asdict(windows.compute()),
+            "line_items_only": True,
+            "document_metrics": {
+                "spatial_occurrence_f1": 0.6,
+                "bipartite_row_f1_2d": 0.4,
+            },
+        }
+    )
+    evaluator.evaluate.return_value = metrics
+    restore = Mock(return_value=(model, evaluator, 3))
+    monkeypatch.setattr(step, "load_evaluator", restore)
+    pipeline = Mock(artifacts=artifacts, evaluation_step=step)
+    val_source = object()
+    pipeline.load_validation_source.return_value = val_source
+    pages = pd.DataFrame([{"document_id": "val"}])
+    pipeline.preprocess_step.prepare_partition.return_value = (pages, pd.DataFrame())
+    pipeline.loader_step.create_loader.return_value = loader
+    monkeypatch.setattr(
+        layoutlm_pipeline, "LayoutLMTrainingPipeline", Mock(return_value=pipeline)
+    )
+    args = cli.build_parser(settings).parse_args(
+        [
+            "evaluate",
+            "layoutlm",
+            "--validation-only",
+            "--checkpoint-path",
+            str(source.checkpoint_path),
+            "--output-dir",
+            str(output),
+        ]
+    )
+
+    cli.evaluate_layoutlm(args, settings)
+
+    pipeline.preprocess_step.prepare_partition.assert_called_once_with(val_source)
+    pipeline.load_source.assert_not_called()
+    pipeline.split_documents.assert_not_called()
+    pipeline.preprocess_step.run.assert_not_called()
+    pipeline.loader_step.create_loader.assert_called_once_with(pages, training=False)
+    pipeline.loader_step.build.assert_not_called()
+    restore.assert_called_once_with(split="validation")
+    evaluator.evaluate.assert_called_once_with(loader, epoch=3)
+    pipeline.publisher_step.publish.assert_not_called()
+    metrics_path = output / "validation_metrics.json"
+    assert str(metrics_path) in capsys.readouterr().out
+    assert json.loads(metrics_path.read_text())[
+        "validation_hybrid_score"
+    ] == pytest.approx(0.47)
+    assert not (output / "test_metrics.json").exists()
+
+
 def test_items_v6_script_uses_evaluation_cli(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

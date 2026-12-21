@@ -21,6 +21,16 @@ from app.extraction.line_item_evaluation import LineItemRowEvaluator, _decimal
 class ValidationReplay:
     """Compare opt-in decoders against exact saved baseline rows."""
 
+    @staticmethod
+    def paired_bootstrap_95(deltas: np.ndarray, *, resamples: int) -> list[float]:
+        """Return the seeded 95% bootstrap interval for paired document changes."""
+        random = np.random.default_rng(42)
+        samples = [
+            float(random.choice(deltas, size=len(deltas), replace=True).mean())
+            for _ in range(resamples)
+        ]
+        return np.quantile(samples, [0.025, 0.975]).tolist()
+
     def predict(
         self,
         entities: list[dict],
@@ -316,12 +326,7 @@ class ValidationReplay:
                 }
             )
         deltas = np.array([record["delta"] for record in records])
-        random = np.random.default_rng(42)
-        samples = [
-            float(random.choice(deltas, size=len(deltas), replace=True).mean())
-            for _ in range(10000)
-        ]
-        interval = np.quantile(samples, [0.025, 0.975]).tolist()
+        interval = self.paired_bootstrap_95(deltas, resamples=10000)
         guardrails = {}
         fields = ("unit_price", "total_price")
         if decoder.omit_confirmed_net_amount:

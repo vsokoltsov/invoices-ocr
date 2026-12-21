@@ -12,8 +12,10 @@ from seqeval.scheme import IOB2, Entities
 from torch.utils.data import DataLoader
 
 from app.extraction.batches import TensorBatchAdapter, autocast_context, token_loss
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
+from app.extraction.layoutlm.crf import span_marginals
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.field_window import FieldWindow
@@ -179,6 +181,9 @@ class EntityErrorInspector:
             ClassifierMode.from_page(dataset.pages[0] if dataset.pages else {}),
         )
         window_index = 0
+        line_items = any(
+            path in self.label_schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY
+        )
         for batch in loader:
             labels = batch["labels"].to(self.device)
             if not (labels != metrics.ignore_index).any():
@@ -201,8 +206,8 @@ class EntityErrorInspector:
                 if crf is not None
                 else logits.argmax(dim=-1)
             )
-            probabilities = (
-                crf.marginals(logits, batch["word_ids"]) if crf is not None else None
+            probabilities = span_marginals(
+                crf, logits, batch["word_ids"], line_items=line_items
             )
             mapped_guesses = map_public_labels(guesses, lookup, metrics.ignore_index)
             mapped_labels = map_public_labels(labels, lookup, metrics.ignore_index)

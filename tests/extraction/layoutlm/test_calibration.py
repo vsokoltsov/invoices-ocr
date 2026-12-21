@@ -133,9 +133,23 @@ def test_failed_checkpoint_write_preserves_saved_weights(tmp_path, monkeypatch) 
     assert list(tmp_path.iterdir()) == [artifacts.checkpoint_path]
 
 
-@pytest.mark.parametrize("reject", [False, True])
+@pytest.mark.parametrize(
+    ("row_scores", "spatial", "anls", "selected"),
+    [
+        pytest.param((0.52, 0.52), 0.60, 0.70, -0.12, id="half-step-gain"),
+        pytest.param((0.60, 0.60), 0.59, 0.70, 0.0, id="spatial-drop"),
+        pytest.param((0.60, 0.60), 0.60, 0.69, 0.0, id="anls-drop"),
+        pytest.param((0.509, 0.509), 0.65, 0.70, 0.0, id="small-gain"),
+        pytest.param((0.90, 0.49), 0.60, 0.70, 0.0, id="uncertain-gain"),
+    ],
+)
 def test_item_calibration_checks_negative_bias_against_document_score(
-    layout_backbone, monkeypatch, reject: bool
+    layout_backbone,
+    monkeypatch: pytest.MonkeyPatch,
+    row_scores: tuple[float, float],
+    spatial: float,
+    anls: float,
+    selected: float,
 ) -> None:
     from app.extraction.enums import ITEM_FIELD_TO_ENTITY
     from app.extraction.layoutlm.evaluation import LayoutLMEvaluation
@@ -161,12 +175,20 @@ def test_item_calibration_checks_negative_bias_against_document_score(
         crf = evaluator.model.crf
         assert isinstance(crf, GroupedBIOCRF)
         assert crf.o_bias is not None
-        score = 0.5 if reject and crf.o_bias[0] < 0 else 1.0
+        negative = crf.o_bias[0] < 0
+        scores = row_scores if negative else (0.50, 0.50)
+        if crf.o_bias[0] == -0.24:
+            scores = tuple(value - 0.001 for value in scores)
+        row_f1 = sum(scores) / len(scores)
+        spatial_f1 = spatial if negative else 0.60
         return Mock(
             line_items_only=True,
+            line_item_validation_score=0.35 * spatial_f1 + 0.65 * row_f1,
             document_metrics={
-                "spatial_occurrence_f1": score,
-                "bipartite_row_f1_2d": score,
+                "spatial_occurrence_f1": spatial_f1,
+                "bipartite_row_f1_2d": row_f1,
+                "item_description_mean_anls": anls if negative else 0.70,
+                "rows": [{"bipartite_row_f1_2d": value} for value in scores],
             },
         )
 
@@ -174,4 +196,6 @@ def test_item_calibration_checks_negative_bias_against_document_score(
     result = LayoutLMValidationCalibrator(model, schema, torch.device("cpu")).calibrate(
         DataLoader(dataset, batch_size=1)
     )
-    assert (result["o_bias"][0] == 0) if reject else (result["o_bias"][0] < 0)
+    assert result["o_bias"][0] == selected
+    assert model.crf is not None
+    assert model.crf.o_bias == tuple(result["o_bias"])

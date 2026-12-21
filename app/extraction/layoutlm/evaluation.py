@@ -9,6 +9,7 @@ from app.extraction.batches import TensorBatchAdapter
 from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.evaluation import TokenClassificationEvaluation
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.crf import span_marginals
 from app.extraction.layoutlm.dataset import InvoiceDataset
 from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
 from app.extraction.layoutlm.field_window import FieldWindow
@@ -103,8 +104,13 @@ class LayoutLMEvaluation(TokenClassificationEvaluation[ValidationMetricsResult])
             if crf is not None
             else logits.argmax(dim=-1)
         )
-        probabilities = (
-            crf.marginals(logits, batch["word_ids"]) if crf is not None else None
+        probabilities = span_marginals(
+            crf,
+            logits,
+            batch["word_ids"],
+            line_items=any(
+                path in self.schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY
+            ),
         )
         mapped_predictions = map_public_labels(
             predictions, self._label_lookup, self.ignore_index

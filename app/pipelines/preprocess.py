@@ -268,9 +268,22 @@ class PreprocessPartitions(PreprocessStatistics, ABC):
         Raises:
             ValueError: A partition contains no accepted records.
         """
+        return self._run_partitions(split, ("train", "val", "test"))
+
+    def run_development(self, split: DatasetsSplit) -> PreprocessResult:
+        """Prepare train and validation without accessing held-out payloads."""
+        return self._run_partitions(
+            DatasetsSplit(split.train, split.val, split.val.iloc[:0]),
+            ("train", "val"),
+        )
+
+    def _run_partitions(
+        self, split: DatasetsSplit, names: tuple[str, ...]
+    ) -> PreprocessResult:
+        """Prepare the requested partitions and record their acceptance."""
         records, rejected = {}, {}
         totals = Counter()
-        for name in ("train", "val", "test"):
+        for name in names:
             source = getattr(split, name)
             accepted, failures = self.prepare_partition(source)
             records[name], rejected[name] = accepted, failures
@@ -290,7 +303,14 @@ class PreprocessPartitions(PreprocessStatistics, ABC):
             if accepted.empty:
                 self.print_rejection_reasons(failures)
                 raise ValueError(f"No accepted {self.record_name} in {name}")
-        result = PreprocessResult(DatasetsSplit(**records), DatasetsSplit(**rejected))
+        result = PreprocessResult(
+            DatasetsSplit(
+                records["train"], records["val"], records.get("test", split.test)
+            ),
+            DatasetsSplit(
+                rejected["train"], rejected["val"], rejected.get("test", split.test)
+            ),
+        )
         self.save_manifest(split, result.rejected)
         self.print_statistics("total", totals)
         self.print_rejection_reasons(pd.concat(rejected.values(), ignore_index=True))

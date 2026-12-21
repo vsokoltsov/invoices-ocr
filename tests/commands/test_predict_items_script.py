@@ -191,6 +191,7 @@ def test_train_and_evaluate_script_options(name: str) -> None:
     ):
         assert option in options
     if name == "train":
+        assert "--validation-only" in options
         assert "--calibrate-validation" in options
         assert "--save-last-checkpoint" in options
         assert "--save-epoch-checkpoints" in options
@@ -207,6 +208,7 @@ def test_train_and_evaluate_script_options(name: str) -> None:
     ("name", "variable", "flag"),
     [
         ("evaluate", "CALIBRATE_VALIDATION", "--calibrate-validation"),
+        ("evaluate", "VALIDATION_ONLY", "--validation-only"),
         ("train", "RECOVER_PARTIAL_TRAIN", "--recover-partial-train"),
     ],
 )
@@ -228,6 +230,13 @@ def test_item_script_optional_arguments(
     monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "output"))
     monkeypatch.setenv("PUBLISH_CLEARML", "0")
     monkeypatch.setenv("EXECUTION_MODE", "direct")
+    if name == "evaluate":
+        prepared = tmp_path / "prepared.parquet"
+        prepared.touch()
+        monkeypatch.setenv("DATASET_PATH", str(prepared))
+        checkpoint = tmp_path / "epoch_08.pt"
+        checkpoint.touch()
+        monkeypatch.setenv("CHECKPOINT_PATH", str(checkpoint))
     monkeypatch.delenv(variable, raising=False)
     if enabled:
         monkeypatch.setenv(variable, "1")
@@ -246,6 +255,101 @@ def test_item_script_optional_arguments(
         if command in (args := json.loads(line))
     )
     assert (flag in args) == enabled
+
+
+@pytest.mark.parametrize("background_weight", [None, "0.75"])
+def test_train_items_uses_v5_validation_gate_and_optional_background_weight(
+    background_weight: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = tmp_path / "uv"
+    executable.write_text(
+        f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("EXECUTION_MODE", "direct")
+    monkeypatch.delenv("RUN_NAME", raising=False)
+    monkeypatch.delenv("PREPROCESSED_PARQUET", raising=False)
+    monkeypatch.delenv("BACKGROUND_WEIGHT", raising=False)
+    monkeypatch.delenv("RECOVER_PARTIAL_TRAIN", raising=False)
+    if background_weight is not None:
+        monkeypatch.setenv("BACKGROUND_WEIGHT", background_weight)
+    result = subprocess.run(
+        ["bash", str(SCRIPTS / "train_items.sh")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    args = next(
+        args
+        for line in result.stdout.splitlines()
+        if "train" in (args := json.loads(line))
+    )
+    assert "--validation-only" in args
+    assert args[args.index("--output-dir") + 1].startswith("./runs/layoutlm_items_v5_")
+    assert args[args.index("--dataset-path") + 1].endswith(
+        "docile-layoutlm-items-v4.parquet"
+    )
+    if background_weight is None:
+        assert "--background-weight" not in args
+    else:
+        assert args[args.index("--background-weight") + 1] == background_weight
+
+
+@pytest.mark.parametrize(
+    ("name", "options", "prepared", "error"),
+    [
+        (
+            "train",
+            {"EXECUTION_MODE": "pipeline"},
+            False,
+            "requires EXECUTION_MODE=direct",
+        ),
+        (
+            "evaluate",
+            {"PUBLISH_CLEARML": "0"},
+            False,
+            "requires an existing prepared Parquet",
+        ),
+        ("evaluate", {"PUBLISH_CLEARML": "0"}, True, "requires a saved checkpoint"),
+        (
+            "evaluate",
+            {"PUBLISH_CLEARML": "1"},
+            False,
+            "cannot be combined with PUBLISH_CLEARML=1",
+        ),
+    ],
+)
+def test_item_scripts_stop_before_downloads_when_validation_gate_is_invalid(
+    name: str,
+    options: dict[str, str],
+    prepared: bool,
+    error: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VALIDATION_ONLY", "1")
+    dataset_path = tmp_path / "prepared.parquet"
+    if prepared:
+        dataset_path.touch()
+    monkeypatch.setenv("DATASET_PATH", str(dataset_path))
+    monkeypatch.setenv("CHECKPOINT_PATH", str(tmp_path / "missing.pt"))
+    for key, value in options.items():
+        monkeypatch.setenv(key, value)
+    result = subprocess.run(
+        ["bash", str(SCRIPTS / f"{name}_items.sh")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert error in result.stderr
+    assert list(tmp_path.iterdir()) == ([dataset_path] if prepared else [])
 
 
 @pytest.mark.parametrize(

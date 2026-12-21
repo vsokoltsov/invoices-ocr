@@ -10,7 +10,7 @@ from transformers import (
 )
 
 from app.aggregates.layoutlm.params import LayoutLMScheduler
-from app.extraction.enums import IGNORE_INDEX
+from app.extraction.enums import IGNORE_INDEX, ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.debug import LayoutLMModelDebugger
 from app.extraction.layoutlm.head_layout import ClassifierMode
@@ -44,7 +44,7 @@ class LayoutLMTraining:
             before stopping. Zero disables early stopping.
         classifier_lr_multiplier: Multiplier applied to classifier parameter
             learning rates relative to backbone parameters.
-        background_weight: Cross-entropy loss weight for the background O label.
+        background_weight: Optional loss weight for the background O label.
         lr_scheduler: Learning rate decay schedule after linear warmup.
     """
 
@@ -124,9 +124,16 @@ class LayoutLMTraining:
             num_warmup_steps=warmup_steps,
             num_training_steps=total_steps,
         )
+        line_items_default = (
+            self.background_weight is None
+            and self.head_background_weights is None
+            and any(
+                path in self.schema.field_to_entity for path in ITEM_FIELD_TO_ENTITY
+            )
+        )
         background_weight = self.background_weight
         if background_weight is None:
-            background_weight = 0.60
+            background_weight = 1.0 if line_items_default else 0.60
         weights = None
         if background_weight != 1.0:
             weights = torch.tensor(
@@ -140,6 +147,7 @@ class LayoutLMTraining:
         if (
             head_weights is None
             and self.background_weight is None
+            and not line_items_default
             and self.model.classifier_mode == ClassifierMode.GROUPED
         ):
             head_weights = (0.60,) * len(self.model.layout.groups)

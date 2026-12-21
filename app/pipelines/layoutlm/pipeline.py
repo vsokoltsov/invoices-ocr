@@ -3,7 +3,8 @@ from functools import cached_property
 from pathlib import Path
 from typing import cast
 
-from transformers import AutoTokenizer, LayoutLMv3ImageProcessor
+import pandas as pd
+from transformers import AutoTokenizer, LayoutLMv3ImageProcessor, set_seed
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
@@ -20,6 +21,7 @@ from app.extraction.layoutlm.model import LayoutLMFieldExtractor
 from app.extraction.layoutlm.preprocess import InvoicePreprocessor
 from app.extraction.layoutlm.publisher import ClearMLPublisher
 from app.extraction.layoutlm.supervision import grouped_training_schema
+from app.extraction.results import EvaluationResult
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.components import ModelPipeline
 from app.pipelines.device import DeviceSelector
@@ -29,6 +31,7 @@ from app.pipelines.layoutlm.preprocess import LayoutLMPreprocess
 from app.pipelines.layoutlm.training import LayoutLMTraining
 from app.pipelines.loading import DocileDataset
 from app.pipelines.publish import PublishModel
+from app.pipelines.timing import StageTimings
 
 
 @dataclass
@@ -46,12 +49,52 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         """Return the document split and training seed."""
         return self.params.random_seed
 
-    def load_source(self):
+    def load_source(self) -> pd.DataFrame:
         """Load validated DocILE documents with OCR boxes and PDF paths.
 
         Returns:
             Prepared source DataFrame.
         """
+        return self.source.load()
+
+    def load_validation_source(self) -> pd.DataFrame:
+        """Load validation documents without reading held-out document payloads."""
+        return self.source.load_validation(
+            self.random_seed,
+            use_official_split=self.params.use_official_split,
+        )
+
+    def run_validation(self) -> EvaluationResult:
+        """Train and score validation before the held-out promotion gate."""
+        if self.is_overfit:
+            raise ValueError("--validation-only requires a disjoint validation split")
+        timings = StageTimings(self.artifacts.output_dir / "stage_timings.csv")
+        set_seed(self.random_seed)
+        with timings.measure("load_source"):
+            split = self.source.load_development(
+                self.random_seed, use_official_split=self.params.use_official_split
+            )
+            _ = self.device
+        with timings.measure("prepare_run"):
+            self.prepare_run()
+        with timings.measure("preprocess"):
+            prepared = self.preprocess_step.run_development(split)
+        with timings.measure("build_loaders"):
+            loaders = {
+                "train": self.loader_step.create_loader(
+                    prepared.records.train, training=True
+                ),
+                "val": self.loader_step.create_loader(
+                    prepared.records.val, training=False
+                ),
+            }
+        with timings.measure("train"):
+            trained = self.train_prepared(loaders, prepared, split)
+        return self.evaluation_step.eval_validation(trained, loaders, timings=timings)
+
+    @property
+    def source(self) -> DocileDataset:
+        """Use the same source schema and document selection for every split."""
         return DocileDataset(
             self.params.dataset_path,
             frozenset(
@@ -64,7 +107,7 @@ class LayoutLMTrainingPipeline(ModelPipeline):
             ),
             document_ids=self.params.document_ids,
             minimum_documents=1 if self.params.overfit else 6,
-        ).load()
+        )
 
     @property
     def is_overfit(self) -> bool:
@@ -107,9 +150,9 @@ class LayoutLMTrainingPipeline(ModelPipeline):
         """Select an optional local checkpoint without changing its source files."""
         if not self.params.initial_checkpoint:
             return None
-        path = Path(self.params.initial_checkpoint).expanduser().resolve()
         return LayoutLMCheckpointLoader(
-            LayoutLMArtifacts(path.parent, checkpoint_path=path), self.device
+            LayoutLMArtifacts.for_checkpoint(Path(self.params.initial_checkpoint)),
+            self.device,
         )
 
     @cached_property

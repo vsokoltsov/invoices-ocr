@@ -22,9 +22,10 @@ from tests.extraction.layoutlm.conftest import layout_tokenizer as layout_tokeni
 class FakeCRF:
     """Supply a path whose selected net label differs from the marginal maximum."""
 
-    def __init__(self, schema: InvoiceLabelSchema) -> None:
+    def __init__(self, schema: InvoiceLabelSchema, o_bias: tuple[float, ...]) -> None:
         """Store the net-label ID to adjust its marginal in the trace."""
         self.net_id = schema.label2id["B-ITEM_AMOUNT_NET"]
+        self.o_bias = o_bias
         self.decode_calls = 0
         self.marginal_calls = 0
 
@@ -33,9 +34,17 @@ class FakeCRF:
         self.decode_calls += 1
         return logits.argmax(dim=-1).masked_fill(word_ids[:, None] < 0, 0)
 
-    def marginals(self, logits: torch.Tensor, word_ids: torch.Tensor) -> torch.Tensor:
+    def marginals(
+        self,
+        logits: torch.Tensor,
+        word_ids: torch.Tensor,
+        *,
+        o_bias: tuple[float, ...] | None = None,
+    ) -> torch.Tensor:
         """Prefer O marginally where the selected path emits a net label."""
         self.marginal_calls += 1
+        assert self.o_bias == (-0.08, 0.15, 0.0)
+        assert o_bias == (0.0, 0.15, 0.0)
         scores = logits.softmax(dim=-1)
         net = (scores[..., self.net_id] > 0) & (word_ids[:, None] >= 0)
         scores[..., self.net_id][net] = 0.4
@@ -51,8 +60,8 @@ class FakeModel(torch.nn.Module):
         super().__init__()
         self.layout = layout
         self.min_selection_confidence = 0.45
-        self.o_bias = (0.0, 0.15, 0.0) if use_crf else None
-        self.crf = FakeCRF(layout.schema) if use_crf else None
+        self.o_bias = (-0.08, 0.15, 0.0) if use_crf else None
+        self.crf = FakeCRF(layout.schema, self.o_bias) if self.o_bias else None
         self.parameter = torch.nn.Parameter(torch.zeros(1))
         self.calls = 0
 
@@ -238,7 +247,7 @@ def test_predict_uses_same_windows_with_and_without_tracing(
     assert sidecar["probability_source"] == (
         "crf_marginals" if use_crf else "token_softmax"
     )
-    assert sidecar["o_bias"] == ([0.0, 0.15, 0.0] if use_crf else None)
+    assert sidecar["o_bias"] == ([-0.08, 0.15, 0.0] if use_crf else None)
     if source == "docile":
         canonical = json.dumps(
             [

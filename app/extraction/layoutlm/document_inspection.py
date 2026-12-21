@@ -9,6 +9,7 @@ import pandas as pd
 from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.address import AddressReconstructor
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
+from app.extraction.layoutlm.crf import line_item_span_bias
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.line_items import (
     AUXILIARY_CONFIDENCE_CUTOFF,
@@ -552,14 +553,20 @@ class DocumentJSONInspector:
             scores.append(score)
             document.update(reference_json=source, row_metrics=score)
         row_f1 = sum(score["bipartite_row_f1_2d"] for score in scores) / len(scores)
+        contract: dict[str, int | str | tuple[float, ...] | None] = {
+            "version": 3,
+            "mode": "line_items",
+            "table_geometry": "predicted header and footer anchors",
+            "row_grouping": "page-local geometric bands with single-anchor BIO description preservation",
+        }
+        if (
+            self.decoder == "grouped_bio_crf"
+            and (marginal_bias := line_item_span_bias(self.o_bias)) is not None
+        ):
+            contract.update(o_bias=self.o_bias, span_marginal_o_bias=marginal_bias)
         predictions = {
             "epoch": epoch,
-            "prediction_contract": {
-                "version": 3,
-                "mode": "line_items",
-                "table_geometry": "predicted header and footer anchors",
-                "row_grouping": "page-local geometric bands with single-anchor BIO description preservation",
-            },
+            "prediction_contract": contract,
             "documents": documents,
         }
         metrics = {

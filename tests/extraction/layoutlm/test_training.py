@@ -14,7 +14,7 @@ from transformers import LayoutLMv3Config
 
 from app.aggregates.layoutlm.params import LayoutLMScheduler
 from app.extraction.batches import token_loss
-from app.extraction.enums import FIELD_TO_ENTITY
+from app.extraction.enums import FIELD_TO_ENTITY, ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.metrics import CheckpointMetric, EpochMetrics
@@ -652,25 +652,30 @@ def test_single_classifier_with_one_head_weight_uses_scalar_loss(
 
 
 @pytest.mark.parametrize(
-    "background_weight,head_weights,explicit,expected",
+    "line_items,background_weight,head_weights,explicit,expected",
     [
-        (None, None, False, [0.60, 0.60, 0.60]),
-        (0.45, None, False, [0.45, 0.45, 0.45]),
-        (0.45, None, True, [0.45, 0.45, 0.45]),
-        (0.45, (0.45, 0.45, 0.45), False, [0.45, 0.45, 0.45]),
-        (0.6, None, False, [0.6, 0.6, 0.6]),
+        (False, None, None, False, [0.60, 0.60, 0.60]),
+        (False, 0.45, None, False, [0.45, 0.45, 0.45]),
+        (False, 0.45, None, True, [0.45, 0.45, 0.45]),
+        (False, 0.45, (0.45, 0.45, 0.45), False, [0.45, 0.45, 0.45]),
+        (False, 0.6, None, False, [0.6, 0.6, 0.6]),
+        pytest.param(True, None, None, False, None, id="items-default-unweighted"),
+        pytest.param(True, 0.75, None, True, [0.75, 0.75, 0.75], id="items-override"),
     ],
 )
 def test_grouped_training_configures_head_background_weights(
     tmp_path,
     monkeypatch,
     layout_backbone,
-    background_weight,
-    head_weights,
-    explicit,
-    expected,
-):
-    schema = grouped_training_schema(InvoiceLabelSchema(FIELD_TO_ENTITY))
+    line_items: bool,
+    background_weight: float | None,
+    head_weights: tuple[float, ...] | None,
+    explicit: bool,
+    expected: list[float] | None,
+) -> None:
+    schema = grouped_training_schema(
+        InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY if line_items else FIELD_TO_ENTITY)
+    )
     model = LayoutLMFieldExtractor(
         model_name="local-tiny",
         num_labels=schema.num_labels,
@@ -703,6 +708,10 @@ def test_grouped_training_configures_head_background_weights(
         explicit_background_weight=explicit,
     ).train({"train": loader, "val": loader})
     criterion = captured[0].criterion
+    if expected is None:
+        assert isinstance(criterion, nn.CrossEntropyLoss)
+        assert criterion.weight is None
+        return
     actual = (
         [item.weight[0].item() for item in criterion]
         if isinstance(criterion, nn.ModuleList)

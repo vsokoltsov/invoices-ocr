@@ -219,7 +219,10 @@ def test_price_label_swaps_do_not_mutate_input_cells() -> None:
     assert cells == before
 
 
-def test_item_inspection_exports_rows_and_region_without_row_ids() -> None:
+@pytest.mark.parametrize("o_bias", [(0.0, 0.0, 0.0), (-0.08, 0.24, -0.16)])
+def test_item_inspection_exports_rows_and_region_without_row_ids(
+    o_bias: tuple[float, ...],
+) -> None:
     """Use predicted words for rows and keep row IDs in reference metadata only."""
     import pandas as pd
 
@@ -272,10 +275,13 @@ def test_item_inspection_exports_rows_and_region_without_row_ids() -> None:
         ],
         "line_item_headers": {},
     }
-    prediction, document_fields, metrics = DocumentJSONInspector(schema).inspect(
-        words, [{"document_id": "doc", "reference_json": reference}], epoch=1
-    )
+    prediction, document_fields, metrics = DocumentJSONInspector(
+        schema, decoder="grouped_bio_crf", o_bias=o_bias
+    ).inspect(words, [{"document_id": "doc", "reference_json": reference}], epoch=1)
     assert prediction["prediction_contract"]["version"] == 3
+    assert prediction["prediction_contract"].get("span_marginal_o_bias") == (
+        (0.0, 0.24, 0.0) if o_bias[0] < 0 else None
+    )
     assert prediction["prediction_contract"]["row_grouping"] == (
         "page-local geometric bands with single-anchor BIO description preservation"
     )

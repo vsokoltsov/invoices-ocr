@@ -17,11 +17,11 @@ class TrainingResult:
 
 @dataclass(frozen=True)
 class EvaluationResult:
-    """Identify the checkpoint and held-out metrics passed to publication.
+    """Identify the checkpoint and its evaluation metrics.
 
     Attributes:
-        checkpoint_path: Checkpoint evaluated on the test split.
-        metrics_path: JSON file containing the test result.
+        checkpoint_path: Checkpoint evaluated on the selected split.
+        metrics_path: JSON file containing the evaluation result.
     """
 
     checkpoint_path: Path

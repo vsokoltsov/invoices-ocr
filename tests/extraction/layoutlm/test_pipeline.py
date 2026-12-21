@@ -362,7 +362,10 @@ def test_document_selection_filters_before_splitting_and_rejects_missing_ids(
     factory.assert_not_called()
 
 
-@pytest.mark.parametrize("independent", [False, True])
+@pytest.mark.parametrize(
+    ("independent", "checkpoint_name"),
+    [(False, "best.pt"), (True, "checkpoints/epoch_10.pt")],
+)
 def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
     pipeline_params,
     document_row,
@@ -372,6 +375,7 @@ def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
     tmp_path,
     monkeypatch,
     independent,
+    checkpoint_name,
 ):
     from transformers import AutoModel
 
@@ -381,7 +385,9 @@ def test_pipeline_continues_saved_weights_offline_and_keeps_source_checkpoint(
             "invoice.seller_address": "SELLER_ADDRESS",
         }
     )
-    source = LayoutLMArtifacts(tmp_path / "source")
+    source = LayoutLMArtifacts(
+        tmp_path / "source", checkpoint_path=Path(checkpoint_name)
+    )
     source.prepare()
     source.save_processor(layout_tokenizer, image_processor)
     initial = LayoutLMFieldExtractor(
