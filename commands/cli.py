@@ -569,6 +569,31 @@ def download_clearml_dataset(args: argparse.Namespace, settings: Settings) -> No
     print(ClearMLDatasetDownload(args.dataset_id, Path(args.destination_path)).run())
 
 
+LAYOUTLM_BODY_MODEL = "layoutlmv3-body-best"
+LAYOUTLM_ITEMS_MODEL = "layoutlmv3-items-best"
+
+
+def download_layoutlm_bundle(args: argparse.Namespace, settings: Settings) -> None:
+    """Download a missing published bundle into the inference model cache.
+
+    Args:
+        args: Model role, either body or items.
+        settings: Inference model names, ClearML project, and local cache root.
+    """
+    from app.extraction.layoutlm.inference import ClearMLModelCache
+
+    config = settings.INFERENCE
+    if args.role == "body":
+        name = config.BODY_MODEL_NAME or LAYOUTLM_BODY_MODEL
+    else:
+        name = config.ITEMS_MODEL_NAME or LAYOUTLM_ITEMS_MODEL
+    cache = ClearMLModelCache(
+        Path(config.MODELS_CACHE_DIR).expanduser(), config.PROJECT
+    )
+    with cache.resolve(name) as bundle:
+        print(bundle)
+
+
 def download_clearml_model(args: argparse.Namespace, settings: Settings) -> None:
     """Save a published model and its companion artifacts in a local directory."""
     from clearml import Model, Task
@@ -645,9 +670,9 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
             **settings.INFERENCE.model_dump(),
             "MODEL_NAME": args.model_name,
             "BODY_MODEL_NAME": args.body_model_name
-            or ("layoutlmv3-body-best" if args.full_invoice else ""),
+            or (LAYOUTLM_BODY_MODEL if args.full_invoice else ""),
             "ITEMS_MODEL_NAME": args.items_model_name
-            or ("layoutlmv3-items-best" if args.full_invoice else ""),
+            or (LAYOUTLM_ITEMS_MODEL if args.full_invoice else ""),
             "PROJECT": args.project,
             "MODELS_CACHE_DIR": str(models_cache),
             "CACHE_DIR": str(cache),
@@ -764,6 +789,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layoutlm.set_defaults(handler=predict_layoutlm)
     registry = commands.add_parser("models", help="Retrieve published models")
     registry_commands = registry.add_subparsers(dest="registry_command", required=True)
+    bundle = registry_commands.add_parser(
+        "download-layoutlm",
+        help="Download a missing body or line-item model into the inference cache",
+    )
+    bundle.add_argument("role", choices=("body", "items"))
+    bundle.set_defaults(handler=download_layoutlm_bundle)
     model_download = registry_commands.add_parser(
         "download", help="Download a ClearML checkpoint and processor"
     )

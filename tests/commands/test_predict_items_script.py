@@ -28,6 +28,10 @@ if args[:3] == ["datasets", "download", "clearml"]:
     (bundle / "pdfs" / "first.pdf").touch()
     (bundle / "raw.parquet").touch()
     print("dataset download")
+elif args[:2] == ["models", "download-layoutlm"]:
+    print("download " + args[2])
+    if os.getenv("FAIL_DOWNLOAD") == args[2]:
+        sys.exit(6)
 elif args[:2] == ["predict", "layoutlm"]:
     print("inference log")
     if os.getenv("FAIL_PREDICTION"):
@@ -126,7 +130,12 @@ def test_docile_download_and_dual_model_forwarding(
     monkeypatch.setenv("INFERENCE_ITEMS_MODEL_NAME", "items")
     result = _run(scripts / "predict.sh", "first")
     assert result.returncode == 0, result.stderr
-    assert "dataset download" in result.stderr
+    assert result.stderr.splitlines() == [
+        "dataset download",
+        "download body",
+        "download items",
+        "inference log",
+    ]
     assert "--full-invoice" in json.loads(result.stdout)
     args = json.loads(result.stdout)
     bundle = tmp_path / "docile bundle"
@@ -134,6 +143,17 @@ def test_docile_download_and_dual_model_forwarding(
     assert args[args.index("--pdf") + 1] == str(bundle / "pdfs/first.pdf")
     assert args[args.index("--body-model-name") + 1] == "body"
     assert args[args.index("--items-model-name") + 1] == "items"
+
+
+@pytest.mark.parametrize("role", ["body", "items"])
+def test_failed_download_stops_prediction(
+    scripts: Path, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    monkeypatch.setenv("FAIL_DOWNLOAD", role)
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+    assert result.returncode == 6
+    assert "inference log" not in result.stderr
+    assert not result.stdout
 
 
 def test_failed_inference_does_not_print_stale_json(

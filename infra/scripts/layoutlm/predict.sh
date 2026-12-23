@@ -89,6 +89,11 @@ raise SystemExit(missing)'
     fi
 fi
 
+if [[ -z "${MODEL_DIR:-}" && "${LAYOUTLM_ITEMS_ONLY:-0}" != 1 ]]; then
+    "${cli[@]}" python -m commands.cli models download-layoutlm body >&2
+    "${cli[@]}" python -m commands.cli models download-layoutlm items >&2
+fi
+
 filename="${pdf##*/}"
 document_id="${filename}"
 if [[ "${filename}" == ?*.?* ]]; then
