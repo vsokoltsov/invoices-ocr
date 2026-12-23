@@ -765,7 +765,36 @@ Full report and diagnostic plots: [layoutlmv3-base_2026-12-07.md](../reports/lay
 | Layer-2 selection errors / `extra` span FPs | 84 / 640 | **59 / 493** | **-25 / -147** |
 | Complete-document Normalized JSON accuracy | **18.37%** (val ep 6: 23.08%) | 17.75% (val ep 5: **24.70%**, ep 8: 19.64%) | -0.62 pp |
 
+### Invoice inference
+
+Use `predict layoutlm` for body fields, line items, or both.
+`INFERENCE_RENDER_DPI=300` controls the shared PDF render used by PaddleOCR
+and the image processor. The frozen checkpoints use a `224 x 224` model
+input. The service validates the image processor size when it loads the
+checkpoint. See the [inference settings and CLI examples](../cli.md#predict-with-layoutlm)
+and the [operator runbook](../plans/layoutlm-paddleocr-inference-v1.md#5-operator-runbook).
+
+Create the service once per Kafka or API worker. Reuse it for each invoice.
+
+```python
+from pathlib import Path
+
+from app.config import get_settings
+from app.extraction.layoutlm.inference import LayoutLMInferenceService
+
+service = LayoutLMInferenceService.from_settings(get_settings())
+prepared = service.prepare_attachment(Path("/tmp/invoice.pdf"))
+invoice = service.predict_prepared(prepared)
+```
+
 ### Frozen line-item results
+
+The frozen `v5` run `layoutlm_items_v5_20261222_190411_2` was published
+as `layoutlmv3-items-best`. It recorded strict entity F1 of `0.8106`,
+macro F1 of `0.8184`, spatial occurrence F1 of `0.7456`, and description
+ANLS of `0.7631`. Its bipartite row F1 was `0.5126`, or `0.5167` with
+`accounting_v2`. The external BERT gate remains unmeasured.
+See the [Dec 22 benchmark](../reports/layoutlmv3-base_2026-12-22.md#run-1-layoutlm_items_v5_20261222_190411_2-published-as-layoutlm_items_final_published).
 
 The Dec 19 run evaluated the Dec 18 epoch 10 weights. It found complete
 matches for 928 of 1,778 reference rows. Of 433 invoices, 174 passed every
