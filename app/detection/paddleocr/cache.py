@@ -1,0 +1,94 @@
+"""Cache source page images and OCR results by PDF content."""
+
+import hashlib
+import json
+import re
+from dataclasses import asdict
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import pymupdf
+
+from app.detection.paddleocr.models import DetectedPage, DetectedWord
+
+
+class PdfPageCache:
+    """Share rendered RGB pages and OCR results between inference calls."""
+
+    def __init__(self, cache_dir: Path | str) -> None:
+        """Set the root directory for cached attachments."""
+        self.cache_dir = Path(cache_dir)
+
+    def render(self, pdf_path: Path, render_dpi: int = 300) -> tuple[Path, ...]:
+        """Render and cache upright RGB pages for a PDF.
+
+        Args:
+            pdf_path: Source PDF. Its content and render resolution identify
+                the cache entry even when two invoices share a filename.
+            render_dpi: Resolution in pixels per inch.
+
+        Returns:
+            Cached PNG paths in PDF page order.
+        """
+        data = pdf_path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()[:16]
+        stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", pdf_path.stem).strip("._")[:80]
+        directory = self.cache_dir / f"{stem or 'pdf'}_{digest}" / f"dpi_{render_dpi}"
+        directory.mkdir(parents=True, exist_ok=True)
+        with pymupdf.open(stream=data, filetype="pdf") as document:
+            paths = tuple(
+                directory / f"page_{page:04d}.png" for page in range(len(document))
+            )
+            for index, path in enumerate(paths):
+                if not path.is_file():
+                    pixmap = document[index].get_pixmap(
+                        dpi=render_dpi, colorspace=pymupdf.csRGB, alpha=False
+                    )
+                    self._write(path, pixmap.tobytes("png"))
+        return paths
+
+    @staticmethod
+    def ocr_path(page_path: Path, render_dpi: int, settings_json: str) -> Path:
+        """Get the OCR result path for these page images and settings."""
+        digest = hashlib.sha256(settings_json.encode()).hexdigest()[:12]
+        return page_path.parent / f"ocr_dpi{render_dpi}_{digest}.json"
+
+    @staticmethod
+    def load_ocr(path: Path) -> tuple[DetectedPage, ...]:
+        """Read typed pages from cached JSON."""
+        records = json.loads(path.read_text(encoding="utf-8"))
+        return tuple(
+            DetectedPage(
+                page=record["page"],
+                width=record["width"],
+                height=record["height"],
+                dpi=record["dpi"],
+                words=tuple(
+                    DetectedWord(
+                        word["text"],
+                        tuple(word["bbox"]),
+                        word["page"],
+                        word["confidence"],
+                    )
+                    for word in record["words"]
+                ),
+            )
+            for record in records
+        )
+
+    def save_ocr(self, path: Path, pages: tuple[DetectedPage, ...]) -> None:
+        """Save the complete OCR result before making it visible to readers."""
+        data = json.dumps([asdict(page) for page in pages], ensure_ascii=False)
+        self._write(path, data.encode("utf-8"))
+
+    @staticmethod
+    def _write(path: Path, data: bytes) -> None:
+        """Replace a cache file only after the new data is complete."""
+        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            try:
+                file.write(data)
+                file.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
