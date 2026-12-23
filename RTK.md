@@ -1,18 +1,19 @@
 # RTK - Rust Token Killer (Codex CLI)
 
-**Usage**: Token-optimized CLI proxy for shell commands.
+**Usage**: Token-optimized CLI proxy for external shell commands.
 
 ## Rule
 
-Always prefix shell commands with `rtk`.
+Prefix external CLI commands with `rtk` when supported. Do not prefix shell
+builtins (`cd`, `export`, `source`) or shell control keywords; prefix the
+external commands inside them when supported.
 
 Examples:
 
 ```bash
 rtk git status
-rtk cargo test
-rtk npm run build
-rtk pytest -q
+rtk uv run pytest -q
+rtk uv run ruff check app commands tests
 ```
 
 ## Meta Commands

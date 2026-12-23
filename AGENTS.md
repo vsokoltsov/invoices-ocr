@@ -2,93 +2,77 @@
 
 # Coding Guidelines
 
-These are the principles to follow when writing code, in every project and in
-every language. Always keep them in mind!
+These principles apply to Python development in this repository. Follow the
+project instructions, linter configuration, and existing code style when they
+differ from these guidelines.
 
-Follow the project instructions, linter configuration and existing code
-style when they differ from these guidelines.
-
-Each language has its own guidelines under the same name in each tool:
-`python-guidelines`, `go-guidelines`, `cpp-guidelines` and
-`rust-guidelines` (a skill or a rule file). Before you write, change or
-review code in one of these languages, read its guidelines if they are
-not already in your context.
+Before you write, change, or review Python code, read the `python-guidelines`
+skill if it is not already in your context.
 
 ## Conceptual
 
-- **One agent's output becomes another agent's context.** Most code these days
-  is written by agents and also read by agents. This doesn't mean that it
-  should be any less readable or less well documented. Keep everything neatly
-  organized, well explained and easy to read. The easier and shorter the code
-  is to read, the more of it can fit into an agent's (or even human's) context
-  window when working on the codebase.
-- **Simplify! Simplify! Simplify!** There is no glory in complicated
-  implementation if there is a simple way of doing it. Don't compromise on
-  performance, but keep it straight to the point. Complexity costs, so spend
-  the budget wisely.
-- **Avoid AI fluff at all costs.** No fancy wording, no overly fancy
-  implementation just for the sake of it.
-- **Avoid spaghetti code at all costs.** Split the code into functions and
-  modules, each with a defined input and output. Then we can safely change the
-  logic inside one of them without the risk of hidden dependencies. Changes
-  become a lot easier to manage!
-- **Testing.** Stick to a high-level testing approach. The idea is not to
-  excessively test every single function or line of code, but rather test the
-  functions and modules themselves. The tests should ensure that behavior is
-  preserved. Generate tests based on the concept of input and expected output.
-  Where applicable, combine several checks into one test (work with input and
-  expected outcome and feed individual case data to the same test function:
-  parametrized or table-driven tests). Look at existing tests before you add
-  new ones. Stick to their style and logic and make sure tests are efficient,
-  i.e. they cover maximum ground with minimum lines of code.
-- **Keep things self-contained, also in terms of documentation.** Avoid
-  cross-referencing things that are outside of the respective function / class
-  / module scope when documenting it, unless it really makes sense in the
-  specific context.
+- **One agent's output becomes another agent's context.** Keep code neatly
+  organized, clearly documented, and easy to read. Shorter, clearer code fits
+  more context into an agent or human review window.
+- **Keep implementations simple.** Choose the simplest design that preserves
+  required performance. Avoid unnecessary abstraction and filler wording.
+- **Avoid hidden dependencies.** Split code into cohesive modules, classes, and
+  functions with explicit inputs and outputs so that each unit can change
+  safely in isolation.
+- **Testing.** Test the public behavior of modules and components using inputs
+  and expected outputs rather than testing private helpers or individual lines.
+  Combine related cases with `pytest.mark.parametrize`. Match existing test
+  conventions and keep tests concise while covering important behavior.
+- **Keep documentation self-contained.** Document each function, class, or
+  module within its own scope. Avoid cross-referencing external details unless
+  they are necessary to understand the code.
 
 ## Specific
 
-- Favor class-based implementations over function-based alternatives.
-- Document code with a doc comment for each and every function, type, or
-  method, no matter how small. Use the doc comment format of the language
-  (Google-style docstrings for Python).
-  - One summary sentence is often enough. Add sections for parameters,
-    return values or errors only when they tell more than the names and types
-    (a unit, an edge case, an error the caller must handle).
+- Use classes for stateful components, pipelines, and services. Use plain
+  functions for small stateless helpers.
+- Write a Google-style docstring for every non-test function, class, and
+  method.
+  - One summary sentence is often sufficient. Add `Args:`, `Returns:`,
+    `Yields:`, or `Raises:` sections only when they provide information beyond
+    names and type hints (such as units, edge cases, or errors the caller must
+    handle).
   - Explain why the code exists or which edge case it handles, not what each
-    line does. The code shows that already.
-  - In tests, the test name states the behavior. Add a doc comment only when
+    line does.
+  - In tests, let the test name state the behavior. Add a docstring only when
     the reason for the test is not obvious from its name.
-- Use inline comments where they help improve the code's readability.
-- Use ASD-STE100 Simplified Technical English for all text that you write
-  down: docstrings, comments, documents, commit messages, pull request
-  descriptions and review comments. Keep the full grammar (do not drop
-  articles) and every fact.
-- Use caveman mode by default in every session. Load the caveman skill at
-  the start if it is available. Apply these two steps to chat replies:
-  1. Write the content in ASD-STE100: every fact, path, number, command,
-     error name, decision and open question.
-  2. Shorten the reply. Remove filler. Use short words and short sentences.
-     Remove articles where the sentence stays clear.
+- Use inline comments only where they improve readability.
+- Use ASD-STE100 Simplified Technical English with full grammar (do not drop
+  articles) for all written artifacts: docstrings, comments, documents, commit
+  messages, pull request descriptions, and review comments.
+- Use caveman mode by default for chat replies in every session. Load the
+  `caveman` skill at the start if it is available. Apply these two steps to
+  chat replies only:
+  1. Formulate the content in ASD-STE100 with every fact, path, number,
+     command, error name, decision, and open question.
+  2. Shorten the reply: remove filler, use short words and short sentences, and
+     remove articles where the sentence stays clear.
 
-  Keep every fact. Keep code, paths, symbols and error text exact. When the
-  user says "talk normal" or "stop caveman", skip step 2 until the user
-  asks for caveman mode again.
-- Use one word for one thing, and the same word everywhere in the code,
-  comments and tests. Use the words of the project's domain.
-- Errors should never pass silently. Let an error go up to the caller, unless
-  the code can do something useful with it. When you ignore an error on
-  purpose, write a comment that says why.
-- Don't describe earlier versions of the code in doc comments or inline
-  comments. Mention the past only when it is the reason the code exists, such
-  as an alias that loads data saved under an old name. The history goes in
-  commit messages and pull request descriptions.
+  Preserve every fact and keep code, paths, symbols, and error text exact. This
+  rule overrides the `caveman` skill's bullet limits and never applies to code
+  comments or other written artifacts. When the user says "talk normal" or
+  "stop caveman", skip step 2 until the user requests caveman mode again.
+- Use one term for one concept everywhere in code, comments, and tests, using
+  the project domain vocabulary.
+- Do not let errors pass silently. Let exceptions propagate to the caller
+  unless the code can handle them meaningfully. When an exception is ignored
+  intentionally, write an inline comment that states why.
+- Do not describe earlier versions of the code in docstrings or inline
+  comments. Mention past behavior only when it is the reason the code exists,
+  such as an alias that loads data saved under an old name. Keep change history
+  in commit messages and pull request descriptions.
 
-## Linting and type checking
+## Linting and Type Checking
 
-- Before you finish, run the project's formatter, linter, type checker and the
-  tests of the code you changed.
-- Use the commands that the project defines (Makefile, package scripts, CI
-  workflows). Find them before you write your own.
-- Fix the cause of a warning. Disable a check only on one line, with a comment
-  that says why. Don't change the lint configuration to make your code pass.
+- Before you finish, run the project formatter, linter, type checker, and tests
+  for the code you changed.
+- Use the commands defined by the project (`pyproject.toml`, scripts, and CI
+  workflows) before writing custom commands.
+- Fix the root cause of each warning. Disable a check only on a single line
+  with an inline comment that explains why. Do not relax lint or type-checker
+  configuration to make code pass.
