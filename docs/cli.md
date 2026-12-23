@@ -446,68 +446,91 @@ Run `./infra/scripts/layoutlm/evaluate_body.sh` to calibrate, evaluate, and publ
 `CHECKPOINT_PATH`, `DATASET_PATH`, `IMAGES_PATH`, `OUTPUT_DIR`, or
 `DEVICE` to change its inputs and output.
 
-To extract line items from an accepted test invoice, run this script from the
-repository root.
+### Download a ClearML model
+
+Use the model ID from the ClearML model registry to pin a checkpoint.
+Choose a new local directory for the bundle.
 
 ```sh
-./infra/scripts/layoutlm/predict_items.sh
-./infra/scripts/layoutlm/predict_items.sh invoice.pdf layoutlmv3-items-best
+uv run python -m commands.cli models download \
+  --model-id "$MODEL_ID" --destination-path ./models/invoice
 ```
 
-The Bash script fetches the DocILE bundle when required and downloads the
-newest published model with the specified name. The model download includes
-the processor and split manifest. The default name, `layoutlmv3-items-best`,
-can resolve to a different checkpoint over time. Pin a prior run with
-`MODEL_DIR` pointing to its local `best.pt` and `processor/`. Supply a
-local model directory or a model name. When present, the `model-id` file
-identifies the model in the output.
+The command saves `best.pt`, `processor/`, `model-id`, and the split
+manifest when available. Pass `--checkpoint-dir ./models/invoice` to
+`predict layoutlm` to use the bundle. To look up a published model by
+name, use `--name layoutlmv3-body-best --project ocr` in place of
+`--model-id`.
 
-With no PDF argument, the script requires the model's `split_manifest.csv`
-and picks its first accepted test invoice. You can also give a local PDF path
-or a DocILE document ID. Set `DOCILE_TEST_DATASET_ID` to use another dataset version or
-`DOCILE_TEST_DATA_DIR` to use an existing local bundle. For all three ways to
-choose an invoice, the script saves `<document_id>_items.json` in the
-repository root. The document ID is the PDF filename without its last
-extension. For example, `invoices/May 1.final.pdf` produces
-`May 1.final_items.json`. Set `OUTPUT_PATH` to override the path. The script
-prints the saved file to stdout after success and sends logs to stderr.
+### Predict with LayoutLM
 
-The default OCR source is `pdf`. It reads embedded text and uses Tesseract
-on each page with an empty text layer. Install Tesseract language data
-for these pages. Set `OCR_SOURCE=docile` to use the
-ordered dataset OCR. This mode requires a document ID or manifest selection.
-The PDF must be in `pdfs/<document_id>.pdf` next to the bundle's `raw.parquet`.
-Prediction uses the matching OCR record. Each PDF page needs an OCR page
-record. A blank page can have an empty record.
+Run `predict layoutlm` to extract body fields, line items, or both from a PDF.
 
 ```sh
-DOCILE_TEST_DATA_DIR=./data/raw/docile-clearml MODEL_DIR=./model \
-  OCR_SOURCE=docile TRACE_OUTPUT=./diagnostics/docile-trace.json \
-  ./infra/scripts/layoutlm/predict_items.sh 00134dd365a24343b35b78c6
+uv run python -m commands.cli predict layoutlm --pdf invoice.pdf
+uv run python -m commands.cli predict layoutlm --pdf invoice.pdf \
+  --checkpoint-dir ./model --output ./predictions/invoice.json \
+  --trace-output ./predictions/invoice-trace.json
+
+./infra/scripts/layoutlm/predict.sh invoice.pdf
+
+./infra/scripts/layoutlm/predict_items.sh invoice.pdf
 ```
 
-Use the Python command directly when the inputs are local. Its default
-output is `items.json`. Its processor defaults to `processor/` beside the
-checkpoint.
+The Python command prints JSON to stdout by default. Use `--output` to
+write a file atomically. Result metadata includes the model IDs, render DPI,
+and the `layoutlm-inference-v1` prediction contract. Use `--trace-output` to
+save a new diagnostics file with word predictions, spans before and after the
+confidence filter,
+auxiliary spans, and table regions. A local checkpoint directory must
+contain `best.pt` and `processor/`. It takes precedence over published model
+names. Use `--refresh-model` to fetch a current published model and
+`--refresh-ocr` to run OCR again on cached pages.
 
-```sh
-uv run python -m commands.cli predict layoutlm-items \
-  --pdf invoice.pdf --checkpoint ./model/best.pt --output ./diagnostics/pdf-items.json
+The scripts take one PDF path or DocILE test document ID. On startup,
+`predict.sh` downloads missing body and line-item bundles from ClearML
+and loads both before PDF processing. Later runs reuse the model cache.
+The defaults are `layoutlmv3-body-best` and `layoutlmv3-items-best`.
+Set `INFERENCE_BODY_MODEL_NAME` or `INFERENCE_ITEMS_MODEL_NAME` to override them.
+`predict_items.sh` defaults to `layoutlmv3-items-best` and accepts a model
+name as its second argument. Set `MODEL_DIR` to use a local checkpoint
+directory. The scripts save JSON as `<document_id>.json` or
+`<document_id>_items.json`, then print the saved file. Set `OUTPUT_PATH`
+to change the output path and `TRACE_OUTPUT` to save diagnostics.
 
-uv run python -m commands.cli predict layoutlm-items \
-  --pdf ./data/raw/docile-clearml/pdfs/00134dd365a24343b35b78c6.pdf \
-  --docile-raw ./data/raw/docile-clearml/raw.parquet \
-  --checkpoint ./model/best.pt --output ./diagnostics/docile-items.json \
-  --trace-output ./diagnostics/local-docile-trace.json
-```
+For a DocILE ID, the scripts fetch the test bundle if necessary.
+`DOCILE_TEST_DATASET_ID` selects the dataset version and
+`DOCILE_TEST_DATA_DIR` selects the local bundle directory. Set
+`OCR_SOURCE=docile` with a document ID, or pass `--docile-raw` to the Python
+command, to use dataset OCR for a parity check.
 
-Set `TRACE_OUTPUT` in Bash or use `--trace-output` in Python to write a new
-JSON file. The trace records each page's OCR source and word count, the
-ordered input hash, the PDF, checkpoint and processor hashes, and the runtime
-settings. Scored words include their decoded label, public label, selected
-probability, and probabilities for every valid label on the head. The trace
-also records spans before and after the confidence filter and numeric row
-decisions.
+PaddleOCR uses the shared `300` DPI RGB pages by default. Install
+PaddleOCR and the CPU or CUDA PaddlePaddle package for your runtime.
+The saved checkpoint controls the model image size, `224 x 224` for the
+frozen checkpoints.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `INFERENCE_MODEL_NAME` | `layoutlmv3-body-best` | Select one published model. |
+| `INFERENCE_BODY_MODEL_NAME` | Empty | Select the body model for dual inference. |
+| `INFERENCE_ITEMS_MODEL_NAME` | Empty | Select the line-item model for dual inference. |
+| `INFERENCE_RENDER_DPI` | `300` | Set PDF render resolution from 150 to 600 DPI. |
+| `INFERENCE_PROJECT` | `ocr` | Select the ClearML project. |
+| `INFERENCE_MODELS_CACHE_DIR` | `./data/interim/models_cache` | Store published checkpoints and processors. |
+| `INFERENCE_CACHE_DIR` | `./data/interim/inference_cache` | Store rendered pages and OCR results. |
+| `INFERENCE_BATCH_SIZE` | `8` | Set the number of windows per model batch. |
+| `INFERENCE_DEVICE` | `auto` | Select the LayoutLM device. |
+| `PADDLEOCR_LANG` | `en` | Select the PaddleOCR language. |
+| `PADDLEOCR_MIN_CONFIDENCE` | `0.30` | Set the minimum OCR score. |
+| `PADDLEOCR_USE_TEXTLINE_ORIENTATION` | `true` | Classify text-line orientation. |
+| `PADDLEOCR_DEVICE` | `auto` | Select the PaddleOCR device. |
+| `PADDLEOCR_DET_MODEL_DIR` | Empty | Use a local detection model. |
+| `PADDLEOCR_REC_MODEL_DIR` | Empty | Use a local recognition model. |
+
+Set both model names for dual inference. The service uses one attachment
+preparation for both models. See the [Python service example](models/layoutlm.md#invoice-inference).
+
+### Evaluate line items
 
 Run `./infra/scripts/layoutlm/evaluate_items.sh` to replay frozen `v3`
 checkpoint `layoutlm_items_v3_20261217_193902` with

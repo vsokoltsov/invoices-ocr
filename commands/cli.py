@@ -9,7 +9,7 @@ from app.aggregates.bert.params import (
     BertPytorchDebugParams,
     BertPytorchParams,
 )
-from app.aggregates.layoutlm.params import LayoutLMTrainingParams
+from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMTrainingParams
 from app.config import (
     BertPytorchConfig,
     BertPytorchDebugConfig,
@@ -573,15 +573,20 @@ def download_clearml_model(args: argparse.Namespace, settings: Settings) -> None
     """Save a published model and its companion artifacts in a local directory."""
     from clearml import Model, Task
 
-    models = Model.query_models(
-        project_name=args.project,
-        model_name=args.name,
-        only_published=True,
-        max_results=1,
-    )
-    if not models:
-        raise ValueError(f"No published model named {args.name!r} in {args.project!r}")
-    model = models[0]
+    if args.model_id:
+        model = Model(model_id=args.model_id)
+    else:
+        models = Model.query_models(
+            project_name=args.project,
+            model_name=args.name,
+            only_published=True,
+            max_results=1,
+        )
+        if not models:
+            raise ValueError(
+                f"No published model named {args.name!r} in {args.project!r}"
+            )
+        model = models[0]
     task = Task.get_task(task_id=model.task)
     destination = args.destination_path
     destination.mkdir(parents=True, exist_ok=True)
@@ -598,48 +603,90 @@ def download_clearml_model(args: argparse.Namespace, settings: Settings) -> None
     (destination / "model-id").write_text(f"{model.id}\n")
 
 
-def predict_layoutlm_items(args: argparse.Namespace, settings: Settings) -> None:
-    """Write predicted invoice rows using a local checkpoint and processor."""
+def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
+    """Extract invoice fields and write JSON to the selected destination."""
     import json
-    from tempfile import TemporaryDirectory
+    import sys
+    from contextlib import redirect_stdout
+    from tempfile import NamedTemporaryFile
 
-    import torch
-
-    from app.extraction.layoutlm.inference import predict
+    from app.config import InferenceConfig, PaddleOCRConfig
+    from app.extraction.layoutlm.inference import LayoutLMInferenceService
 
     pdf = args.pdf.expanduser()
-    checkpoint = args.checkpoint.expanduser().resolve()
-    processor = (args.processor or checkpoint.parent / "processor").expanduser()
+    checkpoint_dir = args.checkpoint_dir.expanduser() if args.checkpoint_dir else None
     raw = args.docile_raw.expanduser() if args.docile_raw else None
     trace = args.trace_output.expanduser() if args.trace_output else None
-    output = args.output.expanduser()
-    prediction_paths = [output, trace] if trace is not None else [output]
-    inputs = [pdf, checkpoint, *([raw] if raw is not None else [])]
-    for path in prediction_paths:
-        if _prediction_paths_conflict(path, processor) or any(
-            _prediction_paths_conflict(path, source) for source in inputs
-        ):
-            raise ValueError(f"Prediction output conflicts with a model input: {path}")
+    output = args.output.expanduser() if args.output else None
+    cache = args.cache_dir.expanduser()
+    models_cache = args.models_cache_dir.expanduser()
+    inputs = [pdf, cache, models_cache]
+    inputs.extend(path for path in (checkpoint_dir, raw) if path is not None)
+    if (
+        output is not None
+        and trace is not None
+        and _prediction_paths_conflict(output, trace)
+    ):
+        raise ValueError("Prediction output and trace output must be different files")
+    for path in (output, trace):
+        if path is None:
+            continue
+        if any(_prediction_paths_conflict(path, source) for source in inputs):
+            raise ValueError(
+                f"Prediction output conflicts with an input or cache: {path}"
+            )
         if path.is_dir():
             raise IsADirectoryError(path)
-    if trace is not None and _prediction_paths_conflict(output, trace):
-        raise ValueError("Prediction output and trace output must be different files")
+    if trace is not None and (trace.exists() or trace.is_symlink()):
+        raise FileExistsError(f"Trace output already exists: {trace}")
 
-    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
-    with TemporaryDirectory() as cache:
-        result = predict(
-            pdf,
-            checkpoint,
-            processor,
-            torch.device(device),
-            Path(cache),
+    inference = InferenceConfig.model_validate(
+        {
+            **settings.INFERENCE.model_dump(),
+            "MODEL_NAME": args.model_name,
+            "BODY_MODEL_NAME": args.body_model_name
+            or ("layoutlmv3-body-best" if args.full_invoice else ""),
+            "ITEMS_MODEL_NAME": args.items_model_name
+            or ("layoutlmv3-items-best" if args.full_invoice else ""),
+            "PROJECT": args.project,
+            "MODELS_CACHE_DIR": str(models_cache),
+            "CACHE_DIR": str(cache),
+            "RENDER_DPI": args.render_dpi,
+            "BATCH_SIZE": args.batch_size,
+            "DEVICE": args.device,
+        }
+    )
+    ocr = PaddleOCRConfig.model_validate(
+        {
+            **settings.PADDLEOCR.model_dump(),
+            "LANG": args.ocr_lang,
+            "MIN_CONFIDENCE": args.ocr_min_confidence,
+        }
+    )
+    with redirect_stdout(sys.stderr):
+        service = LayoutLMInferenceService.from_settings(
+            settings.model_copy(update={"INFERENCE": inference, "PADDLEOCR": ocr}),
+            checkpoint_dir=checkpoint_dir,
             docile_raw=raw,
-            trace_output=trace,
-            model_id=args.model_id if trace is not None else None,
+            refresh_model=args.refresh_model,
+            refresh_ocr=args.refresh_ocr,
         )
+        result = service.predict_pdf(pdf, trace_output=trace)
+    report = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+    if output is None:
+        print(report, end="")
+        return
     output.parent.mkdir(parents=True, exist_ok=True)
-    report = {"model": args.model_id or str(checkpoint), **result}
-    output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=output.parent, delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(report)
+            stream.close()
+            temporary.replace(output)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _prediction_paths_conflict(path: Path, other: Path) -> bool:
@@ -667,38 +714,62 @@ def cache_docile_images(args: argparse.Namespace, settings: Settings) -> None:
 
 
 def build_parser(settings: Settings) -> argparse.ArgumentParser:
+    """Build the CLI with defaults from the active settings."""
     parser = argparse.ArgumentParser(prog="python -m commands.cli")
     commands = parser.add_subparsers(dest="command", required=True)
     predict = commands.add_parser("predict", help="Run model prediction")
     predict_models = predict.add_subparsers(dest="model", required=True)
-    items = predict_models.add_parser(
-        "layoutlm-items", help="Extract line items from a PDF with local model files"
+    layoutlm = predict_models.add_parser(
+        "layoutlm", help="Extract invoice fields and line items from a PDF"
     )
-    items.add_argument("--pdf", type=Path, required=True)
-    items.add_argument("--checkpoint", type=Path, required=True)
-    items.add_argument(
-        "--processor", type=Path, help="Defaults to processor/ beside the checkpoint"
+    inference = settings.INFERENCE
+    layoutlm.add_argument("--pdf", type=Path, required=True)
+    layoutlm.add_argument("--model-name", default=inference.MODEL_NAME)
+    layoutlm.add_argument(
+        "--full-invoice",
+        action="store_true",
+        help="Load both published models before prediction",
     )
-    items.add_argument("--model-id", help="Record a ClearML model ID in the result")
-    items.add_argument("--output", type=Path, default=Path("items.json"))
-    items.add_argument(
+    layoutlm.add_argument("--body-model-name", default=inference.BODY_MODEL_NAME)
+    layoutlm.add_argument("--items-model-name", default=inference.ITEMS_MODEL_NAME)
+    layoutlm.add_argument("--checkpoint-dir", type=Path)
+    layoutlm.add_argument("--project", default=inference.PROJECT)
+    layoutlm.add_argument(
+        "--models-cache-dir", type=Path, default=inference.MODELS_CACHE_DIR
+    )
+    layoutlm.add_argument("--cache-dir", type=Path, default=inference.CACHE_DIR)
+    layoutlm.add_argument("--refresh-model", action="store_true")
+    layoutlm.add_argument("--refresh-ocr", action="store_true")
+    layoutlm.add_argument("--render-dpi", type=int, default=inference.RENDER_DPI)
+    layoutlm.add_argument("--ocr-lang", default=settings.PADDLEOCR.LANG)
+    layoutlm.add_argument(
+        "--ocr-min-confidence", type=float, default=settings.PADDLEOCR.MIN_CONFIDENCE
+    )
+    layoutlm.add_argument(
         "--docile-raw", type=Path, help="Use OCR from a local DocILE bundle"
     )
-    items.add_argument(
+    layoutlm.add_argument("--batch-size", type=int, default=inference.BATCH_SIZE)
+    layoutlm.add_argument(
+        "--device",
+        type=LayoutLMDevice,
+        choices=list(LayoutLMDevice),
+        default=inference.DEVICE,
+    )
+    layoutlm.add_argument(
+        "--output", type=Path, help="Save JSON instead of printing it"
+    )
+    layoutlm.add_argument(
         "--trace-output", type=Path, help="Save diagnostics to a new JSON file"
     )
-    items.add_argument(
-        "--device", help="Defaults to CUDA when available, otherwise CPU"
-    )
-    items.set_defaults(handler=predict_layoutlm_items)
+    layoutlm.set_defaults(handler=predict_layoutlm)
     registry = commands.add_parser("models", help="Retrieve published models")
     registry_commands = registry.add_subparsers(dest="registry_command", required=True)
     model_download = registry_commands.add_parser(
         "download", help="Download a ClearML checkpoint and processor"
     )
-    model_download.add_argument(
-        "--name", required=True, help="Exact name of the published model"
-    )
+    selector = model_download.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--name", help="Name of the published model")
+    selector.add_argument("--model-id", help="ClearML model ID for an exact checkpoint")
     model_download.add_argument("--project", default=settings.CLEARML_PIPELINE.PROJECT)
     model_download.add_argument("--destination-path", type=Path, required=True)
     model_download.set_defaults(handler=download_clearml_model)
