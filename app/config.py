@@ -352,6 +352,39 @@ class ClearMLDatasetConfig(BaseSettings):
     )
 
 
+class PaddleOCRConfig(BaseSettings):
+    """Set the runtime options for PaddleOCR."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="PADDLEOCR_", env_file=".env", extra="ignore"
+    )
+
+    LANG: str = "en"
+    MIN_CONFIDENCE: float = Field(default=0.30, ge=0.0, le=1.0)
+    USE_TEXTLINE_ORIENTATION: bool = True
+    DEVICE: LayoutLMDevice = LayoutLMDevice.AUTO
+    DET_MODEL_DIR: str = ""
+    REC_MODEL_DIR: str = ""
+
+
+class InferenceConfig(BaseSettings):
+    """Set the published models and runtime options for inference."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="INFERENCE_", env_file=".env", extra="ignore"
+    )
+
+    MODEL_NAME: str = "layoutlmv3-body-best"
+    BODY_MODEL_NAME: str = ""
+    ITEMS_MODEL_NAME: str = ""
+    RENDER_DPI: int = Field(default=300, ge=150, le=600)
+    PROJECT: str = "ocr"
+    MODELS_CACHE_DIR: str = "./data/interim/models_cache"
+    CACHE_DIR: str = "./data/interim/inference_cache"
+    BATCH_SIZE: int = Field(default=8, gt=0)
+    DEVICE: LayoutLMDevice = LayoutLMDevice.AUTO
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -369,6 +402,8 @@ class Settings(BaseSettings):
         default_factory=ClearMLPipelineConfig
     )
     CLEARML_DATASET: ClearMLDatasetConfig = Field(default_factory=ClearMLDatasetConfig)
+    PADDLEOCR: PaddleOCRConfig = Field(default_factory=PaddleOCRConfig)
+    INFERENCE: InferenceConfig = Field(default_factory=InferenceConfig)
     RANDOM_SEED: int = 42
     DOCILE_TOKEN: str = Field(default="", repr=False)
 
