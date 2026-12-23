@@ -17,9 +17,16 @@ class DocileInvoicePages:
 
     @staticmethod
     def load(
-        pdf: Path, raw_parquet: Path, groups: tuple[tuple[str, ...], ...]
+        pdf: Path,
+        raw_parquet: Path,
+        groups: tuple[tuple[str, ...], ...],
+        *,
+        normalized: bool = False,
     ) -> list[dict]:
-        """Return ordered pages for the matching PDF in the same DocILE bundle."""
+        """Return ordered pages for the matching PDF in the same DocILE bundle.
+
+        Use normalized coordinates for inference reading order and blank pages.
+        """
         document_id = pdf.stem
         raw_parquet = raw_parquet.resolve()
         if pdf.resolve() != raw_parquet.parent / "pdfs" / f"{document_id}.pdf":
@@ -61,15 +68,17 @@ class DocileInvoicePages:
         except (AttributeError, KeyError, TypeError) as error:
             raise ValueError(f"Invalid DocILE OCR data for {document_id}") from error
         ordered = OrderOCRWords()(extracted)["text_with_boxes"].iloc[0]
-        if not ordered:
+        if not ordered and not normalized:
             raise ValueError(f"No usable DocILE OCR words for {document_id}")
         words_by_page: dict[int, list[str]] = defaultdict(list)
-        boxes_by_page: dict[int, list[list[int]]] = defaultdict(list)
+        boxes_by_page: dict[int, list[list[int] | list[float]]] = defaultdict(list)
         for word in ordered:
             page = word["page"]
             box = BoxGeometry.validate_box(word["bbox"])
             words_by_page[page].append(word["text"])
-            boxes_by_page[page].append([int(value * 1000) for value in box])
+            boxes_by_page[page].append(
+                list(box) if normalized else [int(value * 1000) for value in box]
+            )
         return [
             {
                 "document_id": document_id,

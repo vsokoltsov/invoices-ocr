@@ -16,17 +16,19 @@ import os
 import sys
 from pathlib import Path
 
+if "-c" in sys.argv:
+    sys.exit(0)
 args = sys.argv[sys.argv.index("commands.cli") + 1:]
 def path(flag):
     return Path(args[args.index(flag) + 1])
 
-if args[:2] == ["models", "download"]:
-    model = path("--destination-path")
-    (model / "best.pt").touch()
-    (model / "processor").mkdir()
-    (model / "model-id").write_text("downloaded")
-    print("model download")
-elif args[:2] == ["predict", "layoutlm-items"]:
+if args[:3] == ["datasets", "download", "clearml"]:
+    bundle = path("--destination-path")
+    (bundle / "pdfs").mkdir(parents=True)
+    (bundle / "pdfs" / "first.pdf").touch()
+    (bundle / "raw.parquet").touch()
+    print("dataset download")
+elif args[:2] == ["predict", "layoutlm"]:
     print("inference log")
     if os.getenv("FAIL_PREDICTION"):
         sys.exit(7)
@@ -37,35 +39,33 @@ else:
 
 
 @pytest.fixture
-def script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Provide an isolated repository, bundle, model and uv executable."""
+def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Provide an isolated repository, model, and uv executable."""
     location = tmp_path / "infra/scripts/layoutlm"
     location.mkdir(parents=True)
-    script = location / "predict_items.sh"
-    shutil.copyfile(SCRIPTS / script.name, script)
+    for name in ("predict.sh", "predict_items.sh"):
+        shutil.copyfile(SCRIPTS / name, location / name)
     executable = tmp_path / "uv"
     executable.write_text(f"#!{sys.executable}\n{UV_STUB}")
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    for option in ("MODEL_NAME", "OUTPUT_PATH", "OCR_SOURCE", "TRACE_OUTPUT", "DEVICE"):
+    for option in (
+        "MODEL_DIR",
+        "INFERENCE_MODEL_NAME",
+        "INFERENCE_BODY_MODEL_NAME",
+        "INFERENCE_ITEMS_MODEL_NAME",
+        "INFERENCE_RENDER_DPI",
+        "INFERENCE_CACHE_DIR",
+        "INFERENCE_MODELS_CACHE_DIR",
+        "OUTPUT_PATH",
+        "OCR_SOURCE",
+        "TRACE_OUTPUT",
+        "DEVICE",
+    ):
         monkeypatch.delenv(option, raising=False)
-    bundle = tmp_path / "docile bundle"
-    (bundle / "pdfs").mkdir(parents=True)
-    (bundle / "raw.parquet").touch()
-    for document_id in ("first", "second"):
-        (bundle / "pdfs" / f"{document_id}.pdf").touch()
-    model = tmp_path / "local model"
-    model.mkdir()
-    (model / "best.pt").touch()
-    (model / "processor").mkdir()
-    (model / "split_manifest.csv").write_text(
-        "document_id,split,accepted\nignored,train,true\nfirst,test,True\n"
-    )
-    (tmp_path / "invoices").mkdir()
-    (tmp_path / "invoices/May 1.final.pdf").touch()
-    monkeypatch.setenv("MODEL_DIR", str(model))
-    monkeypatch.setenv("DOCILE_TEST_DATA_DIR", str(bundle))
-    return script
+    monkeypatch.setenv("DOCILE_TEST_DATA_DIR", str(tmp_path / "docile bundle"))
+    (tmp_path / "May 1.final.pdf").touch()
+    return location
 
 
 def _run(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -76,103 +76,75 @@ def _run(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.mark.parametrize(
-    ("arguments", "output"),
+    ("name", "output", "model"),
     [
-        ((), "first_items.json"),
-        (("first",), "first_items.json"),
-        (("invoices/May 1.final.pdf",), "May 1.final_items.json"),
+        ("predict.sh", "May 1.final.json", None),
+        ("predict_items.sh", "May 1.final_items.json", "layoutlmv3-items-best"),
     ],
 )
-def test_default_output_matches_stdout(
-    script: Path, tmp_path: Path, arguments: tuple[str, ...], output: str
+def test_prediction_scripts_forward_options(
+    scripts: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    output: str,
+    model: str | None,
 ) -> None:
-    result = _run(script, *arguments)
+    script = scripts / name
+    subprocess.run(["bash", "-n", str(script)], check=True)
+    model_dir = tmp_path / "local model"
+    (model_dir / "processor").mkdir(parents=True)
+    (model_dir / "best.pt").touch()
+    options = {
+        "MODEL_DIR": (str(model_dir), "--checkpoint-dir"),
+        "INFERENCE_RENDER_DPI": ("450", "--render-dpi"),
+        "INFERENCE_MODELS_CACHE_DIR": ("model cache", "--models-cache-dir"),
+        "INFERENCE_CACHE_DIR": ("page cache", "--cache-dir"),
+        "TRACE_OUTPUT": ("word trace.json", "--trace-output"),
+    }
+    for env, (value, _) in options.items():
+        monkeypatch.setenv(env, value)
+    result = _run(script, "May 1.final.pdf")
     assert result.returncode == 0, result.stderr
     assert result.stdout == (tmp_path / output).read_text()
-    assert "--docile-raw" not in json.loads(result.stdout)
     assert "inference log" in result.stderr
-    assert "model download" not in result.stderr
+    args = json.loads(result.stdout)
+    assert args[:4] == ["predict", "layoutlm", "--pdf", "May 1.final.pdf"]
+    for value, flag in options.values():
+        assert args[args.index(flag) + 1] == value
+    if model is not None:
+        assert args[args.index("--model-name") + 1] == model
+    else:
+        assert "--model-name" not in args
 
 
-def test_docile_outputs_and_override(
-    script: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_docile_download_and_dual_model_forwarding(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OCR_SOURCE", "docile")
-    monkeypatch.setenv("TRACE_OUTPUT", "traces/word trace.json")
-    (tmp_path / "items.json").write_text("legacy")
-    for document_id, arguments in (("first", ()), ("second", ("second",))):
-        result = _run(script, *arguments)
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == (tmp_path / f"{document_id}_items.json").read_text()
-        args = json.loads(result.stdout)
-        assert args[args.index("--docile-raw") + 1] == str(
-            tmp_path / "docile bundle/raw.parquet"
-        )
-        assert args[args.index("--trace-output") + 1] == "traces/word trace.json"
-    monkeypatch.setenv("OUTPUT_PATH", "chosen output.json")
-    result = _run(script, "first")
+    monkeypatch.setenv("INFERENCE_BODY_MODEL_NAME", "body")
+    monkeypatch.setenv("INFERENCE_ITEMS_MODEL_NAME", "items")
+    result = _run(scripts / "predict.sh", "first")
     assert result.returncode == 0, result.stderr
-    assert result.stdout == (tmp_path / "chosen output.json").read_text()
-    assert (tmp_path / "items.json").read_text() == "legacy"
-    assert (tmp_path / "first_items.json").is_file()
-    assert (tmp_path / "second_items.json").is_file()
-    assert (tmp_path / "local model/best.pt").is_file()
+    assert "dataset download" in result.stderr
+    assert "--full-invoice" in json.loads(result.stdout)
+    args = json.loads(result.stdout)
+    bundle = tmp_path / "docile bundle"
+    assert args[args.index("--docile-raw") + 1] == str(bundle / "raw.parquet")
+    assert args[args.index("--pdf") + 1] == str(bundle / "pdfs/first.pdf")
+    assert args[args.index("--body-model-name") + 1] == "body"
+    assert args[args.index("--items-model-name") + 1] == "items"
 
 
 def test_failed_inference_does_not_print_stale_json(
-    script: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stale = tmp_path / "first_items.json"
+    stale = tmp_path / "May 1.final_items.json"
     stale.write_text("stale")
     monkeypatch.setenv("FAIL_PREDICTION", "1")
-    result = _run(script, "first")
+    result = _run(scripts / "predict_items.sh", "May 1.final.pdf")
     assert (result.returncode, result.stdout) == (7, "")
     assert stale.read_text() == "stale"
-    assert (tmp_path / "local model/best.pt").is_file()
-
-
-def test_download_model_uses_temporary_directory(
-    script: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("MODEL_DIR")
-    result = _run(script, "first", "published-model")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == (tmp_path / "first_items.json").read_text()
-    args = json.loads(result.stdout)
-    assert args[args.index("--model-id") + 1] == "downloaded"
-    assert not Path(args[args.index("--checkpoint") + 1]).parent.exists()
-    assert "model download" in result.stderr
-
-
-@pytest.mark.parametrize(
-    ("options", "arguments", "error"),
-    [
-        ({}, ("first", "named"), "explicit model name"),
-        ({"OCR_SOURCE": "bad"}, ("first",), "must be pdf or docile"),
-        ({"OCR_SOURCE": "docile"}, ("invoices/May 1.final.pdf",), "document ID"),
-    ],
-)
-def test_invalid_options(
-    script: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    options: dict[str, str],
-    arguments: tuple[str, ...],
-    error: str,
-) -> None:
-    for name, value in options.items():
-        monkeypatch.setenv(name, value)
-    result = _run(script, *arguments)
-    assert result.returncode != 0
-    assert result.stdout == ""
-    assert error in result.stderr
-
-
-def test_missing_processor(script: Path, tmp_path: Path) -> None:
-    (tmp_path / "local model/processor").rmdir()
-    result = _run(script, "first")
-    assert result.returncode != 0
-    assert result.stdout == ""
-    assert "requires best.pt and processor/" in result.stderr
 
 
 @pytest.mark.parametrize("name", ["train", "evaluate"])

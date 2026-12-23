@@ -1,338 +1,398 @@
-"""Verify inference sources and sidecar fields with synthetic model outputs."""
+"""Exercise the warm inference service with local PDFs and synthetic logits."""
 
-import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from threading import Event
+from unittest.mock import Mock
 
 import pandas as pd
 import pymupdf
 import pytest
 import torch
+from PIL import Image
+from transformers import LayoutLMv3ImageProcessor, LayoutLMv3Tokenizer
 
-from app.extraction.enums import ITEM_FIELD_TO_ENTITY
+from app.aggregates.layoutlm.params import LayoutLMDevice
+from app.config import InferenceConfig, Settings
+from app.detection.paddleocr import DetectedPage, DetectedWord, PdfPageCache
+from app.extraction.enums import FIELD_TO_ENTITY, ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm import inference
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.schema import InvoiceLabelSchema
-from tests.extraction.layoutlm.conftest import image_processor as image_processor
-from tests.extraction.layoutlm.conftest import layout_tokenizer as layout_tokenizer
-
-
-class FakeCRF:
-    """Supply a path whose selected net label differs from the marginal maximum."""
-
-    def __init__(self, schema: InvoiceLabelSchema, o_bias: tuple[float, ...]) -> None:
-        """Store the net-label ID to adjust its marginal in the trace."""
-        self.net_id = schema.label2id["B-ITEM_AMOUNT_NET"]
-        self.o_bias = o_bias
-        self.decode_calls = 0
-        self.marginal_calls = 0
-
-    def decode(self, logits: torch.Tensor, word_ids: torch.Tensor) -> torch.Tensor:
-        """Return the deterministic path for valid word positions."""
-        self.decode_calls += 1
-        return logits.argmax(dim=-1).masked_fill(word_ids[:, None] < 0, 0)
-
-    def marginals(
-        self,
-        logits: torch.Tensor,
-        word_ids: torch.Tensor,
-        *,
-        o_bias: tuple[float, ...] | None = None,
-    ) -> torch.Tensor:
-        """Prefer O marginally where the selected path emits a net label."""
-        self.marginal_calls += 1
-        assert self.o_bias == (-0.08, 0.15, 0.0)
-        assert o_bias == (0.0, 0.15, 0.0)
-        scores = logits.softmax(dim=-1)
-        net = (scores[..., self.net_id] > 0) & (word_ids[:, None] >= 0)
-        scores[..., self.net_id][net] = 0.4
-        scores[..., 0][net] = 0.6
-        return scores
 
 
 class FakeModel(torch.nn.Module):
-    """Emit known labels from the printed column positions."""
+    """Emit deterministic field labels from word coordinates."""
 
-    def __init__(self, layout: FieldHeadLayout, use_crf: bool) -> None:
-        """Set a saved cutoff above the quantity's selected probability."""
+    def __init__(self, schema: InvoiceLabelSchema, is_items: bool) -> None:
+        """Set frozen checkpoint options and the field positions to emit."""
         super().__init__()
-        self.layout = layout
-        self.min_selection_confidence = 0.45
-        self.o_bias = (-0.08, 0.15, 0.0) if use_crf else None
-        self.crf = FakeCRF(layout.schema, self.o_bias) if self.o_bias else None
-        self.parameter = torch.nn.Parameter(torch.zeros(1))
-        self.calls = 0
+        self.layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
+        self.fields = (
+            {
+                100: "ITEM_DESCRIPTION",
+                600: "ITEM_QUANTITY",
+                700: "ITEM_UNIT_PRICE_GROSS",
+                800: "ITEM_AMOUNT_GROSS",
+            }
+            if is_items
+            else {100: "SELLER_NAME"}
+        )
+        self.crf = None
+        self.o_bias = None
+        self.min_selection_confidence = 0.35
+        self.batch_sizes: list[int] = []
 
     def forward(self, *, bbox: torch.Tensor, **inputs: torch.Tensor) -> torch.Tensor:
-        """Set the public description and unit price plus auxiliary net evidence."""
-        self.calls += 1
+        """Give each test field a high score when its first row is present."""
         batch, tokens = bbox.shape[:2]
-        scores = torch.zeros(
-            batch, self.layout.num_heads, tokens, self.layout.schema.num_labels
+        self.batch_sizes.append(batch)
+        logits = torch.full(
+            (batch, self.layout.num_heads, tokens, self.layout.schema.num_labels),
+            -10.0,
         )
-        scores[..., 0] = 1.0
-        for left, entity, confidence in (
-            (100, "ITEM_DESCRIPTION", 0.9),
-            (400, "ITEM_AMOUNT_NET", 0.9),
-            (600, "ITEM_UNIT_PRICE_GROSS", 0.9),
-            (800, "ITEM_QUANTITY", 0.42),
-        ):
+        logits[..., 0] = 0.0
+        for left, entity in self.fields.items():
+            mask = bbox[..., 0].eq(left) & bbox[..., 1].eq(100)
             head = self.layout.head_for_entity(entity)
-            mask = bbox[..., 0].eq(left)
             label = self.layout.schema.label2id[f"B-{entity}"]
-            scores[:, head, :, label][mask] = confidence
-            scores[:, head, :, 0][mask] = 1 - confidence
-            if entity == "ITEM_QUANTITY":
-                scores[:, head, :, 0][mask] = 0.35
-                scores[:, head, :, label + 1][mask] = 0.23
-        return scores.log()
+            logits[:, head, :, label][mask] = 10.0
+        return logits
 
 
-def _write_ocr(raw: Path, *, include_reference: bool) -> None:
-    """Create ordered DocILE inputs with words and boxes distinct from the PDF."""
-    payload = {
-        "pages": [
-            {
-                "page_idx": page,
-                "blocks": [
-                    {
-                        "lines": [
-                            {
-                                "words": [
-                                    {
-                                        "value": word,
-                                        "geometry": [[0.1, 0.1], [0.2, 0.2]],
-                                        "snapped_geometry": [
-                                            [x + 0.0009, 0.1009],
-                                            [x + 0.0409, 0.1259],
-                                        ],
-                                    }
-                                    for x, word in reversed(words)
-                                ]
-                            }
-                        ]
-                    }
-                ],
-            }
-            for page, words in enumerate(
-                [
-                    [(0.1, "Exact"), (0.4, "001.00"), (0.6, "001.00"), (0.8, "2")],
-                    [(0.6, "001.00")],
-                ]
-            )
-        ]
-    }
-    record = {"document_id": "May 1.final", "ocr_data": json.dumps(payload)}
-    if include_reference:
-        record["json_data"] = "unused-reference-data"
-    pd.DataFrame([record]).to_parquet(raw, index=False)
-
-
-@pytest.mark.parametrize(("source", "use_crf"), [("pdf", False), ("docile", True)])
-def test_predict_uses_same_windows_with_and_without_tracing(
+@pytest.mark.parametrize(
+    ("checkpoint_size", "processor_size", "valid"),
+    [(None, 224, True), (224, 384, False), (384, 384, True)],
+)
+def test_checkpoint_processor_size(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    layout_tokenizer: Any,
-    image_processor: Any,
-    source: str,
-    use_crf: bool,
+    layout_tokenizer: LayoutLMv3Tokenizer,
+    checkpoint_size: int | None,
+    processor_size: int,
+    valid: bool,
 ) -> None:
-    pdf = tmp_path / "pdfs" / "May 1.final.pdf"
-    pdf.parent.mkdir()
-    with pymupdf.open() as document:
-        page = document.new_page(width=500, height=500)
-        for x, word in [(50, "Corrupt"), (200, "OO1.OO"), (300, "OO1.OO"), (400, "2")]:
-            page.insert_text((x, 50), word)
-        document.new_page(width=500, height=500)
-        document.save(pdf)
-    raw = tmp_path / "raw.parquet"
-    _write_ocr(raw, include_reference=True)
-    checkpoint = tmp_path / "best.pt"
-    checkpoint.write_bytes(b"synthetic-checkpoint")
-    processor = tmp_path / "processor"
-    processor.mkdir()
-    (processor / "tokenizer.json").write_bytes(b"synthetic-processor")
-    trace_path = tmp_path / "trace.json"
-    schema = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
-    layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
-    model = FakeModel(layout, use_crf)
-    settings = {
-        "line_items_only": True,
-        "classifier": layout.classifier_id,
-        "epoch": 10,
+    bundle = tmp_path / "model"
+    (bundle / "processor").mkdir(parents=True)
+    (bundle / "best.pt").touch()
+    schema = grouped_training_schema(InvoiceLabelSchema(FIELD_TO_ENTITY))
+    model = FakeModel(schema, is_items=False)
+    weights = {
+        "classifier": model.layout.classifier_id,
         "max_length": 512,
+        "line_items_only": False,
+        "model_config": {}
+        if checkpoint_size is None
+        else {"input_size": checkpoint_size},
     }
+    reader = Mock(return_value=weights)
+    loader = Mock(return_value=(model.eval(), schema, weights))
+    monkeypatch.setattr(inference.LayoutLMCheckpointLoader, "read", reader)
+    monkeypatch.setattr(inference.LayoutLMCheckpointLoader, "load", loader)
     monkeypatch.setattr(
-        inference.LayoutLMCheckpointLoader, "read", lambda self: settings
-    )
-    monkeypatch.setattr(
-        inference.LayoutLMCheckpointLoader,
-        "load",
-        lambda self, _: (model, schema, settings),
-    )
-    monkeypatch.setattr(
-        inference.AutoTokenizer, "from_pretrained", lambda *_, **kw: layout_tokenizer
+        inference.AutoTokenizer, "from_pretrained", Mock(return_value=layout_tokenizer)
     )
     monkeypatch.setattr(
         inference.LayoutLMv3ImageProcessor,
         "from_pretrained",
-        lambda *_, **kw: image_processor,
+        Mock(
+            return_value=LayoutLMv3ImageProcessor(
+                size={"height": processor_size, "width": processor_size},
+                apply_ocr=False,
+            )
+        ),
+    )
+    if valid:
+        loaded = inference.LoadedLayoutLMModel.load(bundle, torch.device("cpu"))
+        assert loaded.input_size == processor_size
+        assert loaded.model is model
+        assert not model.training
+    else:
+        with pytest.raises(ValueError, match="224"):
+            inference.LoadedLayoutLMModel.load(bundle, torch.device("cpu"))
+
+
+@pytest.mark.parametrize("names", [("body",), ("items",), ("body", "items")])
+def test_service_shares_preparation_and_reuses_loaded_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    layout_tokenizer: LayoutLMv3Tokenizer,
+    names: tuple[str, ...],
+) -> None:
+    model_cache = tmp_path / "models"
+    models = {}
+    weights_by_file = {}
+    for name in names:
+        bundle = model_cache / "ocr" / name
+        (bundle / "processor").mkdir(parents=True)
+        checkpoint = bundle / "best.pt"
+        checkpoint.touch()
+        fields = ITEM_FIELD_TO_ENTITY if name == "items" else FIELD_TO_ENTITY
+        schema = grouped_training_schema(InvoiceLabelSchema(fields))
+        model = FakeModel(schema, is_items=name == "items")
+        models[name] = model
+        weights_by_file[checkpoint] = {
+            "classifier": model.layout.classifier_id,
+            "max_length": 512,
+            "line_items_only": name == "items",
+            "model_config": {"input_size": 16},
+        }
+
+    def read_weights(loader: inference.LayoutLMCheckpointLoader) -> dict:
+        """Select checkpoint metadata by its resolved bundle path."""
+        return weights_by_file[loader.artifacts.checkpoint_path]
+
+    def load_weights(
+        loader: inference.LayoutLMCheckpointLoader, weights: dict
+    ) -> tuple[FakeModel, InvoiceLabelSchema, dict]:
+        """Restore the fake model from the cached bundle without a network call."""
+        model = models[loader.artifacts.checkpoint_path.parent.name]
+        return model.eval(), model.layout.schema, weights
+
+    processor = LayoutLMv3ImageProcessor(
+        apply_ocr=False, size={"height": 16, "width": 16}
+    )
+    encode = Mock(wraps=processor.preprocess)
+    monkeypatch.setattr(processor, "preprocess", encode)
+    tokenizer = Mock(return_value=layout_tokenizer)
+    monkeypatch.setattr(inference.LayoutLMCheckpointLoader, "read", read_weights)
+    monkeypatch.setattr(inference.LayoutLMCheckpointLoader, "load", load_weights)
+    monkeypatch.setattr(inference.AutoTokenizer, "from_pretrained", tokenizer)
+    monkeypatch.setattr(
+        inference.LayoutLMv3ImageProcessor,
+        "from_pretrained",
+        Mock(return_value=processor),
     )
 
-    fallback: list[int] = []
-    real_get_text = pymupdf.Page.get_text
-    text_page = object()
-
-    def fake_ocr(page: pymupdf.Page, *, dpi: int, full: bool) -> object:
-        """Supply a synthetic result only for the empty embedded page."""
-        assert dpi == 150 and full and page.number is not None
-        fallback.append(page.number)
-        return text_page
-
-    def get_text(page: pymupdf.Page, option: str, **kwargs: Any) -> Any:
-        """Return OCR words for the synthetic text page."""
-        if kwargs.get("textpage") is text_page:
-            return [(300, 50, 320, 62, "OCR", 0, 0, 0)]
-        return real_get_text(page, option, **kwargs)
-
-    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", fake_ocr)
-    monkeypatch.setattr(pymupdf.Page, "get_text", get_text)
-    docile_raw = raw if source == "docile" else None
-    args = (pdf, checkpoint, processor, torch.device("cpu"), tmp_path / "cache")
-    plain = inference.predict(*args, docile_raw=docile_raw)
-    assert model.calls == 2
-    assert not trace_path.exists()
-    _write_ocr(raw, include_reference=False)
-    traced = inference.predict(
-        *args, docile_raw=docile_raw, trace_output=trace_path, model_id="model-10"
+    words = tuple(
+        DetectedWord(text, (x, y, x + 0.04, y + 0.03), 0, 0.95)
+        for text, x, y in (
+            ("A", 0.1, 0.1),
+            ("2", 0.6, 0.1),
+            ("3", 0.7, 0.1),
+            ("6", 0.8, 0.1),
+            ("B", 0.1, 0.15),
+            ("C", 0.6, 0.15),
+        )
     )
-    assert model.calls == 4
-    if model.crf is not None:
-        assert model.crf.decode_calls == model.crf.marginal_calls == 4
-    assert traced == plain
-    assert fallback == ([1, 1] if source == "pdf" else [])
-    assert [row["fields"] for row in traced["rows"]] == (
-        [{"description": "Corrupt", "unit_price": "OO1.OO"}, {"unit_price": "OCR"}]
-        if source == "pdf"
-        else [
-            {"description": "Exact", "unit_price": "001.00"},
-            {"unit_price": "001.00"},
+    detect = Mock(
+        side_effect=[
+            (DetectedPage(0, 300, 600, 300, words),),
+            (DetectedPage(0, 300, 600, 300, ()),),
         ]
     )
-    sidecar = json.loads(trace_path.read_text())
-    assert sidecar["pages"] == [
-        {"page": page, "word_count": count, "source": ocr_source}
-        for page, count, ocr_source in zip(
-            (0, 1),
-            (4, 1),
-            ("docile", "docile") if source == "docile" else ("pdf_text", "tesseract"),
-            strict=True,
-        )
-    ]
-    assert sidecar["model_id"] == "model-10"
-    assert sidecar["epoch"] == 10
-    assert sidecar["stride"] == 128
-    assert sidecar["min_selection_confidence"] == 0.45
-    assert sidecar["dtype"] == "torch.float32"
-    assert (
-        sidecar["checkpoint_sha256"]
-        == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
-    )
-    assert sidecar["processor_sha256"] == {
-        "tokenizer.json": hashlib.sha256(b"synthetic-processor").hexdigest()
-    }
-    assert sidecar["pdf_sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
-    assert sidecar["probability_source"] == (
-        "crf_marginals" if use_crf else "token_softmax"
-    )
-    assert sidecar["o_bias"] == ([-0.08, 0.15, 0.0] if use_crf else None)
-    if source == "docile":
-        canonical = json.dumps(
-            [
-                (0, 0, "Exact", [100, 100, 140, 125]),
-                (0, 1, "001.00", [400, 100, 440, 125]),
-                (0, 2, "001.00", [600, 100, 640, 125]),
-                (0, 3, "2", [800, 100, 840, 125]),
-                (1, 0, "001.00", [600, 100, 640, 125]),
-            ],
-            separators=(",", ":"),
-        ).encode()
-        assert sidecar["ordered_words_sha256"] == hashlib.sha256(canonical).hexdigest()
-    assert {span["label"] for span in sidecar["spans_before_cutoff"]} == {
-        "items.description",
-        "items.quantity",
-        "items.unit_price",
-    }
-    assert sidecar["spans_after_cutoff"] == traced["entities"]
-    assert [
-        band["candidates"][0]["disposition"] for band in sidecar["numeric_decisions"]
-    ] == [
-        "winner",
-        "winner",
-    ]
-    (net,) = [
-        word
-        for word in sidecar["words"]
-        if word["decoded_label"] == "B-ITEM_AMOUNT_NET"
-    ]
-    assert (net["page"], net["window"], net["word_index"], net["head"]) == (0, 0, 1, 1)
-    assert net["public_label"] == "O"
-    assert net["max_probability_label"] == ("O" if use_crf else "B-ITEM_AMOUNT_NET")
-    assert net["selected_probability"] == pytest.approx(0.4 if use_crf else 0.9)
-    assert set(net["probabilities"]) == {
-        schema.id2label[label] for label in layout.label_ids_for_head(1)
-    }
-    assert sum(net["probabilities"].values()) == pytest.approx(1.0)
-    assert "unused-reference-data" not in trace_path.read_text()
-
-
-@pytest.mark.parametrize(
-    "target",
-    ["pdf", "checkpoint", "docile", "processor", "existing", "missing_processor"],
-)
-def test_predict_rejects_bad_paths_before_loading_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
-) -> None:
-    pdf = tmp_path / "invoice.pdf"
-    checkpoint = tmp_path / "best.pt"
-    raw = tmp_path / "raw.parquet"
-    processor = tmp_path / "processor"
-    if target != "missing_processor":
-        processor.mkdir()
-    trace_path = {
-        "pdf": pdf,
-        "checkpoint": checkpoint,
-        "docile": raw,
-        "processor": processor / "trace.json",
-        "existing": tmp_path / "existing.json",
-        "missing_processor": tmp_path / "trace.json",
-    }[target]
-    if target == "existing":
-        trace_path.write_text("existing")
-    callback = pytest.fail
+    monkeypatch.setattr(inference.PaddleOCRDetector, "detect_rendered", detect)
+    render = Mock(wraps=inference.PdfPageCache.render)
     monkeypatch.setattr(
-        inference.LayoutLMCheckpointLoader,
-        "read",
-        lambda _: callback("Model loaded before path check"),
+        inference.PdfPageCache, "render", lambda self, *args: render(self, *args)
     )
-    error = (
-        FileNotFoundError
-        if target == "missing_processor"
-        else (FileExistsError if target == "existing" else ValueError)
+    settings = Settings(
+        _env_file=None,
+        INFERENCE=InferenceConfig(
+            _env_file=None,
+            MODEL_NAME=names[0],
+            BODY_MODEL_NAME="body" if len(names) == 2 else "",
+            ITEMS_MODEL_NAME="items" if len(names) == 2 else "",
+            MODELS_CACHE_DIR=str(model_cache),
+            CACHE_DIR=str(tmp_path / "pages"),
+            PROJECT="ocr",
+            RENDER_DPI=300,
+            DEVICE=LayoutLMDevice.CPU,
+        ),
     )
-    with pytest.raises(error):
-        inference.predict(
-            pdf,
-            checkpoint,
-            processor,
-            torch.device("cpu"),
-            tmp_path,
-            docile_raw=raw,
-            trace_output=trace_path,
-        )
-    if target == "existing":
-        assert trace_path.read_text() == "existing"
-    else:
-        assert not trace_path.exists()
+    service = inference.LayoutLMInferenceService.from_settings(settings)
+    pdf = tmp_path / "invoice.pdf"
+    blank = tmp_path / "empty.pdf"
+    for path, width in ((pdf, 72), (blank, 144)):
+        with pymupdf.open() as document:
+            document.new_page(width=width, height=144)
+            document.save(path)
+    prepared = service.prepare_attachment(pdf)
+    (image_path,) = prepared.image_paths
+    with Image.open(image_path) as image:
+        assert image.mode == "RGB"
+        assert image.size == (300, 600)
+    assert prepared.row_pages[0]["words"] == ["A", "2", "3", "6", "B", "C"]
+    assert prepared.block_pages[0]["words"] == ["A", "B", "2", "3", "6", "C"]
+    assert prepared.row_pages[0]["boxes"][0] == [100, 100, 140, 130]
+    assert set(prepared.pixel_values) == {16}
+    detect.assert_called_once()
+    render.assert_called_once()
+    assert encode.call_count == 1
+
+    report = service.predict_prepared(prepared)
+    trace_path = tmp_path / "trace.json"
+    assert service.predict_prepared(prepared, trace_output=trace_path) == report
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert trace["mode"] == report["metadata"]["mode"]
+    assert report["metadata"]["prediction_contract"] == "layoutlm-inference-v1"
+    assert trace["prediction_contract"] == "layoutlm-inference-v1"
+    assert len(trace["models"]) == len(names)
+    assert all(model_trace["words"] for model_trace in trace["models"])
+    assert encode.call_count == 1
+    empty = service.predict_pdf(blank)
+    assert tokenizer.call_count == len(names)
+    assert detect.call_count == render.call_count == 2
+    for model in models.values():
+        assert model.batch_sizes == [1, 1]
+
+    if "body" in names:
+        for path in FIELD_TO_ENTITY:
+            section, field = path.split(".")
+            assert field in report[section]
+            assert empty[section][field] is None
+        assert report["invoice"]["seller_name"] is not None
+    if "items" in names:
+        (item,) = report["items"]
+        assert set(item["fields"]) == {
+            path.split(".")[1] for path in ITEM_FIELD_TO_ENTITY
+        }
+        assert empty["items"] == []
+
+
+def test_published_model_cache_reuses_and_refreshes_complete_bundles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check ClearML adapter calls without using a live registry."""
+    from clearml import Model, Task
+
+    checkpoint = tmp_path / "weights.pt"
+    checkpoint.write_bytes(b"first")
+    processor = tmp_path / "processor"
+    processor.mkdir()
+    (processor / "tokenizer.json").write_text("{}")
+    published = Mock(id="published", task="task-id")
+    published.get_local_copy.return_value = str(checkpoint)
+    processor_artifact = Mock()
+    processor_artifact.get_local_copy.return_value = str(processor)
+    query = Mock(return_value=[published])
+    get_task = Mock(return_value=Mock(artifacts={"processor": processor_artifact}))
+    monkeypatch.setattr(Model, "query_models", query)
+    monkeypatch.setattr(Task, "get_task", get_task)
+    registry = inference.ClearMLModelCache(tmp_path / "cache", "ocr")
+    with registry.resolve("layoutlm") as bundle:
+        assert bundle == tmp_path / "cache/ocr/layoutlm"
+        assert (bundle / "best.pt").read_bytes() == b"first"
+        assert (bundle / "processor/tokenizer.json").read_text() == "{}"
+        assert (bundle / "model-id").read_text().strip() == "published"
+    with registry.resolve("layoutlm") as cached:
+        assert cached == bundle
+    query.assert_called_once_with(
+        project_name="ocr", model_name="layoutlm", only_published=True, max_results=1
+    )
+    get_task.assert_called_once_with(task_id="task-id")
+
+    checkpoint.write_bytes(b"second")
+    with registry.resolve("layoutlm", refresh=True) as refreshed:
+        assert refreshed == bundle
+        assert (refreshed / "best.pt").read_bytes() == b"second"
+
+    processor_artifact.get_local_copy.side_effect = OSError("download failed")
+    with (
+        pytest.raises(OSError, match="download failed"),
+        registry.resolve("layoutlm", refresh=True),
+    ):
+        pytest.fail("A failed download must not produce a bundle")
+    assert (bundle / "best.pt").read_bytes() == b"second"
+    with registry.resolve("ignored", checkpoint_dir=bundle, refresh=True) as local:
+        assert local == bundle
+    assert query.call_count == 3
+
+
+@pytest.mark.parametrize("blank", [False, True])
+def test_docile_ocr_override_uses_normalized_boxes_without_reference(
+    tmp_path: Path, blank: bool
+) -> None:
+    pdf = tmp_path / "pdfs/invoice.pdf"
+    pdf.parent.mkdir()
+    with pymupdf.open() as document:
+        document.new_page(width=72, height=72)
+        document.save(pdf)
+    raw = tmp_path / "raw.parquet"
+    box = [[0.251, 0.1], [0.3, 0.2]]
+    words = (
+        [] if blank else [{"value": "DocILE", "geometry": box, "snapped_geometry": box}]
+    )
+    blocks = [{"lines": [{"words": words}]}]
+    pd.DataFrame(
+        [
+            {
+                "document_id": "invoice",
+                "ocr_data": json.dumps({"pages": [{"page_idx": 0, "blocks": blocks}]}),
+                "json_data": "invalid-reference-json",
+            }
+        ]
+    ).to_parquet(raw, index=False)
+    detector = Mock()
+    preprocessor = inference.InvoiceAttachmentPreprocessor(
+        PdfPageCache(tmp_path / "cache"),
+        detector,
+        {
+            16: LayoutLMv3ImageProcessor(
+                size={"height": 16, "width": 16}, apply_ocr=False
+            )
+        },
+        docile_raw=raw,
+    )
+    prepared = preprocessor.prepare(pdf)
+    detector.detect_rendered.assert_not_called()
+    for pages in (prepared.row_pages, prepared.block_pages):
+        assert pages[0]["words"] == ([] if blank else ["DocILE"])
+        assert pages[0]["boxes"] == ([] if blank else [[251, 100, 300, 200]])
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_model_cache_serializes_worker_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refresh: bool
+) -> None:
+    cache = inference.ClearMLModelCache(tmp_path / "cache", "ocr")
+    staged = Event()
+    publish = Event()
+    loading = Event()
+    release = Event()
+    waiting = Event()
+    loads: list[bytes] = []
+
+    def download(name: str, directory: Path) -> None:
+        """Pause the first download before publishing its files."""
+        contents = b"first" if not loads else b"second"
+        loads.append(contents)
+        (directory / "best.pt").write_bytes(contents)
+        (directory / "processor").mkdir()
+        if contents == b"first":
+            staged.set()
+            assert publish.wait(5)
+
+    def start_worker(*, first: bool) -> bytes:
+        """Hold the resolved bundle while a second worker tries to load it."""
+        if not first:
+            waiting.set()
+        with cache.resolve("layoutlm", refresh=refresh and not first) as bundle:
+            if first:
+                loading.set()
+                assert release.wait(5)
+            return (bundle / "best.pt").read_bytes()
+
+    monkeypatch.setattr(cache, "_download", download)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        reader = workers.submit(start_worker, first=True)
+        try:
+            assert staged.wait(5)
+            contender = workers.submit(start_worker, first=False)
+            assert waiting.wait(5)
+            with pytest.raises(TimeoutError):
+                contender.result(timeout=0.1)
+            publish.set()
+            assert loading.wait(5)
+            with pytest.raises(TimeoutError):
+                contender.result(timeout=0.1)
+            assert loads == [b"first"]
+        finally:
+            publish.set()
+            release.set()
+        assert reader.result(timeout=5) == b"first"
+        expected = b"second" if refresh else b"first"
+        assert contender.result(timeout=5) == expected
+        assert loads == ([b"first", b"second"] if refresh else [b"first"])

@@ -1,308 +1,643 @@
-"""Extract line items from an invoice using a local LayoutLM checkpoint."""
+"""Extract invoice fields with warm LayoutLM models and shared OCR."""
 
-import hashlib
+import fcntl
 import json
-import platform
-from importlib.metadata import version
+import shutil
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import cast
 
-import pandas as pd
-import pymupdf
 import torch
+from PIL import Image
 from transformers import AutoTokenizer, LayoutLMv3ImageProcessor
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
+from app.config import Settings
+from app.datasets.docile.models import OCRWord
+from app.detection.paddleocr import PaddleOCRDetector, PdfPageCache
+from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.checkpoint import LayoutLMCheckpointLoader
 from app.extraction.layoutlm.converter import AttachmentToImageConverter
-from app.extraction.layoutlm.crf import span_marginals
 from app.extraction.layoutlm.dataset import InvoiceDataset
-from app.extraction.layoutlm.document_inspection import DocumentJSONInspector
-from app.extraction.layoutlm.field_window import FieldWindow
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
+from app.extraction.layoutlm.inference_inspection import (
+    InferenceWindowBatch,
+    LayoutLMDocumentInspector,
+)
 from app.extraction.layoutlm.invoice_pages import DocileInvoicePages
-from app.extraction.layoutlm.supervision import public_label_lookup
+from app.extraction.layoutlm.model import LayoutLMFieldExtractor
+from app.extraction.order import OCRReadingOrder
+from app.extraction.schema import InvoiceLabelSchema
+from app.extraction.xy_cut import XYCut
+from app.pipelines.device import DeviceSelector
 
+PREDICTION_CONTRACT = "layoutlm-inference-v1"
 WINDOW_STRIDE = 128
+MODEL_INPUTS = ("input_ids", "attention_mask", "bbox")
 
 
-def invoice_pages(
-    pdf: Path,
-    groups: tuple[tuple[str, ...], ...],
-    *,
-    sources: dict[int, str] | None = None,
-) -> list[dict]:
-    """Use PDF words, or Tesseract OCR when a page has no text layer."""
-    pages = []
-    with pymupdf.open(str(pdf)) as document:
-        for index, page in enumerate(document):
-            words = page.get_text("words", sort=True)
-            source = "pdf_text"
-            if not words:
-                source = "tesseract"
-                text_page = page.get_textpage_ocr(dpi=150, full=True)
-                words = page.get_text("words", textpage=text_page, sort=True)
-            if sources is not None:
-                sources[index] = source
+class ClearMLModelCache:
+    """Resolve local bundles and keep copies of published ClearML models."""
+
+    def __init__(self, models_cache_dir: Path, project: str) -> None:
+        """Set the local cache root and ClearML project."""
+        self.models_cache_dir = models_cache_dir
+        self.project = project
+
+    @contextmanager
+    def resolve(
+        self,
+        model_name: str,
+        *,
+        checkpoint_dir: Path | None = None,
+        refresh: bool = False,
+    ) -> Generator[Path]:
+        """Keep a model bundle stable while the caller loads its files.
+
+        Args:
+            model_name: Published model name within the configured project.
+            checkpoint_dir: Local bundle to use in place of a registry lookup.
+            refresh: Download the published bundle even if a cached copy exists.
+
+        Yields:
+            Directory containing best.pt and processor/. Read both inside the
+            context so another worker cannot replace the bundle between reads.
+        """
+        if checkpoint_dir is not None:
+            directory = checkpoint_dir.expanduser().resolve()
+            self.validate(directory)
+            yield directory
+            return
+
+        project = Path(self.project)
+        name = Path(model_name)
+        if (
+            project.is_absolute()
+            or ".." in project.parts
+            or len(name.parts) != 1
+            or name.is_absolute()
+            or name.name == ".."
+        ):
+            raise ValueError("Invalid ClearML project or model name for the cache")
+        directory = self.models_cache_dir / project / name
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = directory.parent / f".{directory.name}.lock"
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if refresh or not self._complete(directory):
+                self._refresh(model_name, directory)
+            yield directory
+
+    def _refresh(self, model_name: str, directory: Path) -> None:
+        """Stage a complete download before replacing an existing bundle."""
+        with TemporaryDirectory(dir=directory.parent, prefix=".layoutlm-") as work:
+            staging = Path(work) / "bundle"
+            staging.mkdir()
+            self._download(model_name, staging)
+            self.validate(staging)
+            previous = Path(work) / "previous"
+            try:
+                if directory.exists():
+                    directory.rename(previous)
+                staging.rename(directory)
+            finally:
+                if previous.exists() and not directory.exists():
+                    previous.rename(directory)
+
+    @staticmethod
+    def _complete(directory: Path) -> bool:
+        """Check that the bundle has its checkpoint and processor directory."""
+        return (directory / "best.pt").is_file() and (directory / "processor").is_dir()
+
+    @classmethod
+    def validate(cls, directory: Path) -> None:
+        """Reject a missing checkpoint or processor before constructing models."""
+        if not cls._complete(directory):
+            raise FileNotFoundError(f"Expected best.pt and processor/ in {directory}")
+
+    def _download(self, model_name: str, directory: Path) -> None:
+        """Download the published checkpoint and its associated processor."""
+        from clearml import Model, Task
+
+        models = Model.query_models(
+            project_name=self.project,
+            model_name=model_name,
+            only_published=True,
+            max_results=1,
+        )
+        if not models:
+            msg = f"No published model named {model_name!r} in {self.project!r}"
+            raise ValueError(msg)
+        model = models[0]
+        task = Task.get_task(task_id=model.task)
+        checkpoint = model.get_local_copy(raise_on_error=True)
+        processor = task.artifacts["processor"].get_local_copy(raise_on_error=True)
+        shutil.copyfile(checkpoint, directory / "best.pt")
+        shutil.copytree(processor, directory / "processor")
+        (directory / "model-id").write_text(f"{model.id}\n", encoding="utf-8")
+
+
+@dataclass(frozen=True)
+class LoadedLayoutLMModel:
+    """Hold the frozen checkpoint and processors for repeated requests."""
+
+    model: LayoutLMFieldExtractor
+    schema: InvoiceLabelSchema
+    layout: FieldHeadLayout
+    tokenizer: TokenizersBackend
+    image_processor: LayoutLMv3ImageProcessor
+    input_size: int
+    line_items_only: bool
+    model_id: str
+    inspector: LayoutLMDocumentInspector
+    max_length: int
+    device: torch.device
+
+    @classmethod
+    def load(
+        cls, directory: Path, device: torch.device, *, model_id: str | None = None
+    ) -> "LoadedLayoutLMModel":
+        """Restore the saved processors and validate the visual token dimensions."""
+        ClearMLModelCache.validate(directory)
+        processor = directory / "processor"
+        loader = LayoutLMCheckpointLoader(
+            LayoutLMArtifacts.for_checkpoint(directory / "best.pt"), device
+        )
+        weights = loader.read()
+        input_size = int(weights.get("model_config", {}).get("input_size", 224))
+        image_processor = LayoutLMv3ImageProcessor.from_pretrained(
+            processor, apply_ocr=False, local_files_only=True
+        )
+        cls.validate_image_size(image_processor, input_size)
+        tokenizer = cast(
+            TokenizersBackend,
+            AutoTokenizer.from_pretrained(
+                processor, use_fast=True, local_files_only=True
+            ),
+        )
+        model, schema, _ = loader.load(weights)
+        mode = ClassifierMode.from_classifier_id(
+            weights.get("classifier", ClassifierMode.SINGLE.classifier_id)
+        )
+        return cls(
+            model=model,
+            schema=schema,
+            layout=FieldHeadLayout.from_schema(schema, mode),
+            tokenizer=tokenizer,
+            image_processor=image_processor,
+            input_size=input_size,
+            line_items_only=bool(
+                weights.get(
+                    "line_items_only",
+                    ITEM_FIELD_TO_ENTITY.keys() & schema.field_to_entity.keys(),
+                )
+            ),
+            model_id=model_id or str(directory.resolve()),
+            inspector=LayoutLMDocumentInspector(
+                schema,
+                min_selection_confidence=model.min_selection_confidence,
+                crf=model.crf,
+            ),
+            max_length=int(weights["max_length"]),
+            device=device,
+        )
+
+    @staticmethod
+    def validate_image_size(
+        image_processor: LayoutLMv3ImageProcessor, input_size: int
+    ) -> None:
+        """Reject a processor size that cannot match the saved position embeddings."""
+        size = image_processor.size
+        if (
+            not image_processor.do_resize
+            or size.get("height") != input_size
+            or size.get("width") != input_size
+        ):
+            msg = f"Image processor size {size} must match checkpoint input_size {input_size}"
+            raise ValueError(msg)
+
+
+@dataclass(frozen=True)
+class PreparedInvoiceAttachment:
+    """Hold the inputs shared by all models for one PDF.
+
+    Attributes:
+        pdf_path: Source PDF.
+        image_paths: Rendered RGB files in PDF page order.
+        row_pages: Words and boxes in row order for line-item extraction.
+        block_pages: Words and boxes in XY-cut order for body extraction.
+        pixel_values: Page tensors indexed first by checkpoint input size,
+            then by zero-based PDF page number.
+    """
+
+    pdf_path: Path
+    image_paths: tuple[Path, ...]
+    row_pages: list[dict]
+    block_pages: list[dict]
+    pixel_values: dict[int, tuple[torch.Tensor, ...]]
+
+
+class InvoiceAttachmentPreprocessor:
+    """Prepare one PDF for all loaded LayoutLM models."""
+
+    def __init__(
+        self,
+        cache: PdfPageCache,
+        detector: PaddleOCRDetector,
+        image_processors: dict[int, LayoutLMv3ImageProcessor],
+        *,
+        render_dpi: int = 300,
+        docile_raw: Path | None = None,
+        refresh_ocr: bool = False,
+    ) -> None:
+        """Use one processor per checkpoint input size."""
+        self.cache = cache
+        self.detector = detector
+        self.image_processors = image_processors
+        self.render_dpi = render_dpi
+        self.docile_raw = docile_raw
+        self.refresh_ocr = refresh_ocr
+        self._reading_order = OCRReadingOrder(row_tolerance=0.5)
+        self._xy_cut = XYCut(min_gap_x=0.04, min_gap_y=0.03)
+
+    def prepare(self, pdf_path: Path) -> PreparedInvoiceAttachment:
+        """Render once, obtain OCR once, and encode each required image size."""
+        image_paths = self.cache.render(pdf_path, self.render_dpi)
+        if self.docile_raw is None:
+            detections = self.detector.detect_rendered(
+                image_paths, self.render_dpi, refresh=self.refresh_ocr
+            )
+            source_words = {
+                page.page: [
+                    OCRWord(
+                        word.text,
+                        word.bbox,
+                        page.page,
+                        0,
+                        0,
+                        word.confidence,
+                        0,
+                        0,
+                        index,
+                    )
+                    for index, word in enumerate(page.words)
+                ]
+                for page in detections
+            }
+        else:
+            source_words = {
+                page["page"]: [
+                    OCRWord(
+                        text,
+                        tuple(box),
+                        page["page"],
+                        0,
+                        0,
+                        None,
+                        0,
+                        0,
+                        index,
+                    )
+                    for index, (text, box) in enumerate(
+                        zip(page["words"], page["boxes"], strict=True)
+                    )
+                ]
+                for page in DocileInvoicePages.load(
+                    pdf_path, self.docile_raw, (), normalized=True
+                )
+            }
+
+        row_pages, block_pages = [], []
+        pixels: dict[int, list[torch.Tensor]] = {
+            size: [] for size in self.image_processors
+        }
+        for page, path in enumerate(image_paths):
+            _, row_words = self._reading_order.build(source_words.get(page, []))
+            words = [
+                {
+                    "text": word.text,
+                    "bbox": word.bbox,
+                    "page": word.page,
+                    "start": word.start,
+                    "box": self._quantize(word.bbox),
+                }
+                for word in row_words
+            ]
+            block_words = self._xy_cut.reorder_words({"text_with_boxes": words})
+            row_pages.append(self._page_record(pdf_path, page, words))
+            block_pages.append(self._page_record(pdf_path, page, block_words))
+            with Image.open(path) as source:
+                image = source.convert("RGB")
+                for size, processor in self.image_processors.items():
+                    pixels[size].append(
+                        processor(images=image, return_tensors="pt")["pixel_values"][0]
+                    )
+        return PreparedInvoiceAttachment(
+            pdf_path,
+            image_paths,
+            row_pages,
+            block_pages,
+            {size: tuple(values) for size, values in pixels.items()},
+        )
+
+    @staticmethod
+    def _quantize(box: tuple[float, float, float, float]) -> list[int]:
+        """Clamp normalized coordinates to a nonempty integer word box."""
+        x0, y0, x1, y1 = (int(value * 1000) for value in box)
+        x0, y0 = max(0, min(999, x0)), max(0, min(999, y0))
+        return [x0, y0, max(x0 + 1, min(1000, x1)), max(y0 + 1, min(1000, y1))]
+
+    @staticmethod
+    def _page_record(pdf_path: Path, page: int, words: list[dict]) -> dict:
+        """Store reading order with the shared quantized word boxes."""
+        return {
+            "document_id": pdf_path.stem,
+            "pdf_path": str(pdf_path),
+            "page": page,
+            "words": [word["text"] for word in words],
+            "boxes": [word["box"] for word in words],
+        }
+
+
+class LayoutLMInferenceService:
+    """Reuse warm invoice extractors across attachment requests."""
+
+    def __init__(
+        self,
+        models: tuple[LoadedLayoutLMModel, ...],
+        preprocessor: InvoiceAttachmentPreprocessor,
+        *,
+        batch_size: int = 8,
+    ) -> None:
+        """Set the warm models and window batch size."""
+        if not models or len({model.line_items_only for model in models}) != len(
+            models
+        ):
+            raise ValueError("Expected one body model, one item model, or one of each")
+        if batch_size <= 0:
+            raise ValueError("Inference batch size must be positive")
+        self.models = models
+        self.preprocessor = preprocessor
+        self.batch_size = batch_size
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        checkpoint_dir: Path | None = None,
+        docile_raw: Path | None = None,
+        refresh_model: bool = False,
+        refresh_ocr: bool = False,
+    ) -> "LayoutLMInferenceService":
+        """Load the models once for repeated invoice predictions.
+
+        Args:
+            settings: Inference and OCR settings for this service.
+            checkpoint_dir: Local bundle that takes precedence over model names.
+            docile_raw: Optional raw.parquet with OCR for the matching DocILE PDFs.
+            refresh_model: Replace cached published bundles at startup.
+            refresh_ocr: Run OCR again when preparing an attachment with cached words.
+
+        Raises:
+            ValueError: A model pair is incomplete or its processor settings
+                are incompatible.
+        """
+        cfg = settings.INFERENCE
+        device = DeviceSelector(cfg.DEVICE).resolve()
+        model_cache = ClearMLModelCache(
+            Path(cfg.MODELS_CACHE_DIR).expanduser(), cfg.PROJECT
+        )
+        if checkpoint_dir is not None:
+            names = ("",)
+        elif cfg.BODY_MODEL_NAME or cfg.ITEMS_MODEL_NAME:
+            if not (cfg.BODY_MODEL_NAME and cfg.ITEMS_MODEL_NAME):
+                raise ValueError(
+                    "Set both inference body and items model names for dual inference"
+                )
+            names = (cfg.BODY_MODEL_NAME, cfg.ITEMS_MODEL_NAME)
+        else:
+            names = (cfg.MODEL_NAME,)
+
+        models = []
+        for name in names:
+            with model_cache.resolve(
+                name, checkpoint_dir=checkpoint_dir, refresh=refresh_model
+            ) as bundle:
+                identity = bundle / "model-id"
+                model_id = (
+                    identity.read_text(encoding="utf-8").strip()
+                    if identity.is_file()
+                    else name or None
+                )
+                models.append(
+                    LoadedLayoutLMModel.load(bundle, device, model_id=model_id)
+                )
+        if len(models) == 2 and (
+            models[0].line_items_only or not models[1].line_items_only
+        ):
+            raise ValueError(
+                "Dual inference requires matching body and items checkpoints"
+            )
+
+        processors = {}
+        for model in models:
+            previous = processors.setdefault(model.input_size, model.image_processor)
+            if previous is not model.image_processor and cls._image_options(
+                previous
+            ) != cls._image_options(model.image_processor):
+                msg = f"Models with input_size {model.input_size} must use the same image preprocessing options"
+                raise ValueError(msg)
+        cache = PdfPageCache(Path(cfg.CACHE_DIR).expanduser())
+        return cls(
+            tuple(models),
+            InvoiceAttachmentPreprocessor(
+                cache,
+                PaddleOCRDetector(settings.PADDLEOCR, cache),
+                processors,
+                render_dpi=cfg.RENDER_DPI,
+                docile_raw=docile_raw,
+                refresh_ocr=refresh_ocr,
+            ),
+            batch_size=cfg.BATCH_SIZE,
+        )
+
+    @staticmethod
+    def _image_options(processor: LayoutLMv3ImageProcessor) -> tuple:
+        """Read the options that affect the shared image tensor."""
+        return tuple(
+            getattr(processor, name, None)
+            for name in (
+                "do_resize",
+                "size",
+                "resample",
+                "do_rescale",
+                "rescale_factor",
+                "do_normalize",
+                "image_mean",
+                "image_std",
+            )
+        )
+
+    def prepare_attachment(self, pdf_path: Path) -> PreparedInvoiceAttachment:
+        """Prepare the PDF once for all warm models."""
+        return self.preprocessor.prepare(pdf_path)
+
+    @torch.inference_mode()
+    def predict_prepared(
+        self, prepared: PreparedInvoiceAttachment, *, trace_output: Path | None = None
+    ) -> dict:
+        """Extract public fields from the prepared attachment.
+
+        Args:
+            prepared: Pages prepared for the input sizes of the loaded models.
+            trace_output: Path for a new JSON file with per-model diagnostics.
+
+        Returns:
+            Invoice fields, items, or both, with model and document metadata.
+            Enabling the trace leaves this payload unchanged.
+
+        Raises:
+            FileExistsError: The trace path already exists.
+        """
+        if trace_output is not None:
+            self._validate_trace_output(trace_output, prepared.pdf_path)
+        outputs = []
+        for loaded in self.models:
+            source = (
+                prepared.row_pages if loaded.line_items_only else prepared.block_pages
+            )
+            pages = self._window_pages(source, loaded.layout)
+            decoded = loaded.inspector.decode_windows(
+                self._window_batches(loaded, prepared, pages),
+                pages,
+                loaded.layout,
+                use_crf=loaded.model.crf is not None,
+                o_bias=loaded.model.o_bias,
+                collect_word_trace=trace_output is not None,
+            )
+            outputs.append(loaded.inspector.assemble(decoded))
+        mode = (
+            "full"
+            if len(self.models) == 2
+            else ("line_items" if self.models[0].line_items_only else "body")
+        )
+        result = LayoutLMDocumentInspector.merge(
+            outputs,
+            {
+                "document_id": prepared.pdf_path.stem,
+                "mode": mode,
+                "prediction_contract": PREDICTION_CONTRACT,
+                "model_ids": [model.model_id for model in self.models],
+                "render_dpi": self.preprocessor.render_dpi,
+            },
+        )
+        if trace_output is not None:
+            self._write_trace(
+                trace_output, {**result["metadata"], "models": result.pop("trace")}
+            )
+        return result
+
+    def predict_pdf(self, pdf_path: Path, *, trace_output: Path | None = None) -> dict:
+        """Prepare a PDF and run all configured models."""
+        if trace_output is not None:
+            self._validate_trace_output(trace_output, pdf_path)
+        return self.predict_prepared(
+            self.prepare_attachment(pdf_path), trace_output=trace_output
+        )
+
+    @staticmethod
+    def _window_pages(source: list[dict], layout: FieldHeadLayout) -> list[dict]:
+        """Supply the dataset with the classifier's unused target shape."""
+        pages = []
+        for page in source:
+            words = page["words"]
             if not words:
                 continue
-            bounds = page.rect
-            boxes = []
-            for word in words:
-                rect = pymupdf.Rect(word[:4]) * page.rotation_matrix
-                boxes.append(
-                    [
-                        max(0, min(1000, round(1000 * v / size)))
-                        for v, size in zip(
-                            rect, (bounds.width, bounds.height) * 2, strict=True
-                        )
-                    ]
+            labels = [0] * len(words)
+            record = {**page, "labels": labels}
+            if layout.mode == ClassifierMode.GROUPED:
+                record.update(
+                    head_groups=layout.groups, labels=[labels] * layout.num_heads
                 )
-            pages.append(
-                {
-                    "document_id": pdf.stem,
-                    "pdf_path": str(pdf),
-                    "page": index,
-                    "words": [word[4] for word in words],
-                    "boxes": boxes,
-                    "head_groups": groups,
-                    # The window builder requires a target shape for each classifier head.
-                    "labels": [[0] * len(words) for _ in groups],
-                }
-            )
-    return pages
+            elif layout.mode == ClassifierMode.INDEPENDENT:
+                record.update(
+                    field_order=tuple(layout.schema.field_to_entity),
+                    labels=[labels] * layout.num_heads,
+                )
+            pages.append(record)
+        return pages
 
-
-def _validate_trace_output(output: Path, inputs: list[Path], processor: Path) -> None:
-    """Reserve input files and the processor directory against trace output."""
-    resolved = output.resolve()
-    if resolved.is_relative_to(processor.resolve()) or any(
-        resolved == source.resolve() for source in inputs
-    ):
-        raise ValueError(f"Trace output conflicts with an input: {output}")
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(f"Trace output already exists: {output}")
-
-
-def _file_sha256(path: Path) -> str:
-    """Hash a local artifact without storing its bytes in memory."""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def _input_trace(pages: list[dict], sources: dict[int, str]) -> dict:
-    """Hash the ordered page, word index, text, and box tuples sent to LayoutLM."""
-    counts = {page["page"]: len(page["words"]) for page in pages}
-    words = [
-        (page["page"], index, word, box)
-        for page in pages
-        for index, (word, box) in enumerate(
-            zip(page["words"], page["boxes"], strict=True)
+    def _window_batches(
+        self,
+        loaded: LoadedLayoutLMModel,
+        prepared: PreparedInvoiceAttachment,
+        pages: list[dict],
+    ) -> Iterator[InferenceWindowBatch]:
+        """Encode and batch windows using pixels from attachment preparation."""
+        if not pages:
+            return
+        dataset = InvoiceDataset(
+            pages,
+            loaded.tokenizer,
+            loaded.image_processor,
+            AttachmentToImageConverter(
+                LayoutLMArtifacts(self.preprocessor.cache.cache_dir)
+            ),
+            max_length=loaded.max_length,
+            window_stride=WINDOW_STRIDE,
+            id2label=loaded.schema.id2label,
+            score_overlap=True,
         )
-    ]
-    canonical = json.dumps(words, ensure_ascii=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    return {
-        "pages": [
-            {"page": page, "source": source, "word_count": counts.get(page, 0)}
-            for page, source in sources.items()
-        ],
-        "ordered_words_sha256": hashlib.sha256(canonical).hexdigest(),
-    }
-
-
-def _trace_words(
-    window: FieldWindow,
-    window_index: int,
-    mask: torch.Tensor,
-    records: list[dict],
-    layout: FieldHeadLayout,
-) -> list[dict]:
-    """Describe the decoded path and the posterior maximum for each scored word."""
-    if window.head_index is None or window.probabilities is None:
-        raise ValueError("Expected grouped label probabilities in the inference trace")
-    labels = [
-        layout.schema.id2label[label]
-        for label in layout.label_ids_for_head(window.head_index)
-    ]
-    traced = []
-    for record, decoded, scores in zip(
-        records,
-        window.predictions[mask].tolist(),
-        window.probabilities[mask].tolist(),
-        strict=True,
-    ):
-        probabilities = dict(zip(labels, scores, strict=True))
-        traced.append(
-            {
-                "page": record["page"],
-                "window": window_index,
-                "head": window.head_index,
-                "word_index": record["word_index"],
-                "text": record["text"],
-                "bbox": record["bbox"],
-                "decoded_label": layout.schema.id2label[decoded],
-                "public_label": record["predicted_label"],
-                "selected_probability": record["confidence"],
-                "max_probability_label": max(
-                    probabilities, key=probabilities.__getitem__
-                ),
-                "probabilities": probabilities,
+        pixels = prepared.pixel_values[loaded.input_size]
+        for offset in range(0, len(dataset), self.batch_size):
+            samples = dataset.samples[offset : offset + self.batch_size]
+            page_indices = tuple(int(sample["page_index"]) for sample in samples)
+            inputs = {
+                name: torch.stack([sample[name] for sample in samples]).to(
+                    loaded.device
+                )
+                for name in MODEL_INPUTS
             }
-        )
-    return traced
+            inputs["pixel_values"] = torch.stack(
+                [pixels[pages[index]["page"]] for index in page_indices]
+            ).to(loaded.device)
+            yield InferenceWindowBatch(
+                loaded.model(**inputs),
+                torch.stack([sample["labels"] for sample in samples]),
+                torch.stack([sample["word_ids"] for sample in samples]),
+                page_indices,
+            )
 
+    def _validate_trace_output(self, target: Path, pdf_path: Path) -> None:
+        """Protect source files and shared cache paths from trace writes."""
+        path = target.resolve()
+        raw = self.preprocessor.docile_raw
+        if (
+            path == pdf_path.resolve()
+            or (raw is not None and path == raw.resolve())
+            or path.is_relative_to(self.preprocessor.cache.cache_dir.resolve())
+        ):
+            raise ValueError(f"Trace output conflicts with an input or cache: {target}")
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"Trace output already exists: {target}")
 
-@torch.inference_mode()
-def predict(
-    pdf: Path,
-    checkpoint: Path,
-    processor: Path,
-    device: torch.device,
-    cache: Path,
-    *,
-    docile_raw: Path | None = None,
-    trace_output: Path | None = None,
-    model_id: str | None = None,
-) -> dict:
-    """Decode OCR windows and assemble rows using the saved confidence cutoff."""
-    if not processor.is_dir():
-        raise FileNotFoundError(f"Processor directory does not exist: {processor}")
-    if trace_output is not None:
-        sources = (
-            [pdf, checkpoint] if docile_raw is None else [pdf, checkpoint, docile_raw]
-        )
-        _validate_trace_output(trace_output, sources, processor)
-    artifacts = LayoutLMArtifacts(cache, checkpoint_path=checkpoint.resolve())
-    loader = LayoutLMCheckpointLoader(artifacts, device)
-    weights = loader.read()
-    if (
-        not weights.get("line_items_only")
-        or weights["classifier"] != ClassifierMode.GROUPED.classifier_id
-    ):
-        raise ValueError("Expected a grouped LayoutLM line-item checkpoint")
-    model, schema, _ = loader.load(weights)
-    layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
-    visible, lookup = public_label_lookup(schema, grouped=True)
-    page_sources: dict[int, str] | None = {} if trace_output is not None else None
-    if docile_raw is None:
-        pages = invoice_pages(pdf, layout.groups, sources=page_sources)
-    else:
-        pages = DocileInvoicePages.load(pdf, docile_raw, layout.groups)
-        if page_sources is not None:
-            with pymupdf.open(pdf) as document:
-                page_sources.update(dict.fromkeys(range(len(document)), "docile"))
-    trace: dict = {}
-    if page_sources is not None:
-        trace = {
-            **_input_trace(pages, page_sources),
-            "pdf_sha256": _file_sha256(pdf),
-            "checkpoint_sha256": _file_sha256(checkpoint),
-            "processor_sha256": {
-                path.relative_to(processor).as_posix(): _file_sha256(path)
-                for path in sorted(processor.rglob("*"))
-                if path.is_file()
-            },
-            "model_id": model_id or str(checkpoint),
-            "epoch": weights.get("epoch"),
-            "min_selection_confidence": model.min_selection_confidence,
-            "o_bias": model.o_bias,
-            "max_length": weights["max_length"],
-            "stride": WINDOW_STRIDE,
-            "device": str(device),
-            "dtype": str(next(model.parameters()).dtype),
-            "probability_source": "crf_marginals" if model.crf else "token_softmax",
-            "versions": {
-                "python": platform.python_version(),
-                **{
-                    name: version(name)
-                    for name in (
-                        "torch",
-                        "transformers",
-                        "tokenizers",
-                        "pymupdf",
-                        "pandas",
-                        "pyarrow",
-                        "pillow",
-                    )
-                },
-            },
-        }
-    dataset = InvoiceDataset(
-        pages,
-        cast(
-            TokenizersBackend, AutoTokenizer.from_pretrained(processor, use_fast=True)
-        ),
-        LayoutLMv3ImageProcessor.from_pretrained(processor, apply_ocr=False),
-        AttachmentToImageConverter(artifacts),
-        max_length=weights["max_length"],
-        window_stride=WINDOW_STRIDE,
-        id2label=schema.id2label,
-    )
-    records: list[dict] = []
-    word_trace: list[dict] | None = [] if trace_output is not None else None
-    for window_index in range(len(dataset)):
-        sample = dataset[window_index]
-        inputs = {
-            key: sample[key].unsqueeze(0).to(device)
-            for key in ("input_ids", "attention_mask", "bbox", "pixel_values")
-        }
-        logits = model(**inputs)
-        ids = sample["word_ids"].unsqueeze(0).to(device)
-        crf = model.crf
-        windows = FieldWindow.from_batch(
-            logits,
-            sample["labels"].unsqueeze(0),
-            predictions=crf.decode(logits, ids) if crf else None,
-            probabilities=span_marginals(crf, logits, ids, line_items=True),
-            layout=layout,
-            include_probabilities=word_trace is not None,
-        )
-        page = dataset.pages[int(sample["page_index"])]
-        mask = sample["word_ids"] >= 0
-        for window in windows:
-            window_start = len(records)
-            for index, label, score, aux in zip(
-                sample["word_ids"][mask].tolist(),
-                lookup[window.predictions[mask]].tolist(),
-                window.confidence[mask].tolist(),
-                window.word_scores(mask),
-                strict=True,
-            ):
-                records.append(
-                    {
-                        "document_id": pdf.stem,
-                        "page": page["page"],
-                        "word_index": index,
-                        "text": page["words"][index],
-                        "bbox": page["boxes"][index],
-                        "predicted_label": visible.id2label[label],
-                        "confidence": score,
-                        **layout.report_columns(window.head_index),
-                        **aux,
-                    }
-                )
-            if word_trace is not None:
-                word_trace.extend(
-                    _trace_words(
-                        window, window_index, mask, records[window_start:], layout
-                    )
-                )
-    inspector = DocumentJSONInspector(
-        schema, min_selection_confidence=model.min_selection_confidence
-    )
-    document_trace: list[dict] | None = [] if trace_output is not None else None
-    (result,) = inspector.predict_item_rows(
-        pd.DataFrame(records), [pdf.stem], trace=document_trace
-    )
-    if trace_output is not None and document_trace is not None:
-        (document,) = document_trace
-        payload = json.dumps(
-            {**trace, **document, "words": word_trace}, indent=2, ensure_ascii=False
-        )
-        trace_output.parent.mkdir(parents=True, exist_ok=True)
-        with trace_output.open("x", encoding="utf-8") as stream:
-            stream.write(payload + "\n")
-    return result
+    @staticmethod
+    def _write_trace(target: Path, payload: dict) -> None:
+        """Make a complete trace visible without replacing an existing file."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(payload, stream, indent=2, ensure_ascii=False)
+                stream.write("\n")
+                stream.close()
+                target.hardlink_to(temporary)
+            finally:
+                temporary.unlink(missing_ok=True)

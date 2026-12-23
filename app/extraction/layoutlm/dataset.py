@@ -28,6 +28,8 @@ class InvoiceDataset(Dataset):
         max_length: int = 512,
         window_stride: int = 0,
         id2label: dict[int, str] | None = None,
+        *,
+        score_overlap: bool = False,
     ) -> None:
         """
         Accept the inputs and calcul;ate how much text fits
@@ -42,6 +44,7 @@ class InvoiceDataset(Dataset):
             max_length: Total number of text positions in each sample.
             window_stride: Maximum number of word pieces shared by adjacent windows.
             id2label: Global label IDs for grouped pages without a stored mapping.
+            score_overlap: Include overlapping words in the scored word IDs for inference.
         Raises:
             ValueError: max_length is out of borders
         """
@@ -240,7 +243,9 @@ class InvoiceDataset(Dataset):
                 while rewind > start + 1 and len(pieces[rewind - 1]) <= overlap:
                     rewind -= 1
                     overlap -= len(pieces[rewind])
-                scored_start = end
+                # Training scores each word once. Inference compares scores
+                # from both windows before selecting a label for the word.
+                scored_start = rewind if score_overlap else end
                 start = rewind
 
     @staticmethod
