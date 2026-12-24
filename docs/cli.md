@@ -480,10 +480,34 @@ uv run python -m commands.cli predict layoutlm --pdf invoice.pdf \
 
 The Python command prints JSON to stdout by default. Use `--output` to
 write a file atomically. Result metadata includes the model IDs, render DPI,
-and the `layoutlm-inference-v1` prediction contract. Use `--trace-output` to
-save a new diagnostics file with word predictions, spans before and after the
-confidence filter,
-auxiliary spans, and table regions. A local checkpoint directory must
+and the `layoutlm-inference-v2` prediction contract. Monetary amounts in
+`subtotal.tax`, `subtotal.total`, `items[*].fields.unit_price`, and
+`items[*].fields.total_price` use canonical two-decimal strings without
+currency markers. `subtotal.currency` contains an uppercase ISO-4217 code
+when an explicit code is present, the detected symbol (for example `$` or
+`€`) when only a symbol is present, or `null` when no currency marker exists.
+Use `--trace-output` to save a new diagnostics file with word predictions,
+spans before and after the confidence filter, auxiliary spans, table regions,
+and an `ocr` block with the OCR source, cache path, cache-hit status, and raw
+per-page words with confidence scores.
+
+For warm multi-PDF runs, pass repeated `--pdf` options or `--pdf-dir DIR` and
+write one result per invoice with `--output-dir DIR`. Use `--trace-dir DIR`
+for matching trace files. The service loads its models once for the whole
+batch. Add `--benchmark-output timings.jsonl` to create a new JSONL file with
+`record_type="startup"`, one `record_type="invoice"` record per PDF, and a
+final `record_type="summary"` record when the batch closes. Invoice records
+include `steps_ms` and per-step `steps` with component names, roles, and
+elapsed milliseconds. The summary includes `p50_invoice_ms`,
+`p95_invoice_ms`, and `mean_steps_ms`.
+
+To send the same timing hooks to Prometheus in a consumer service, pass an
+`InferenceObserver` to `LayoutLMInferenceService.from_settings`.
+`on_step` receives each `StepTiming`; `on_invoice` receives each
+`InvoiceBenchmarkRecord`. Keep metric labels on `component`, `step`, `mode`,
+and cache-hit status instead of on `document_id` to limit cardinality.
+
+A local checkpoint directory must
 contain `best.pt` and `processor/`. It takes precedence over published model
 names. Use `--refresh-model` to fetch a current published model and
 `--refresh-ocr` to run OCR again on cached pages.
@@ -501,7 +525,10 @@ or `INFERENCE_ITEMS_MODEL_NAME` to use different models.
 name as its second argument. Set `MODEL_DIR` to use a local checkpoint
 directory. The scripts save JSON as `<document_id>.json` or
 `<document_id>_items.json`, then print the saved file. Set `OUTPUT_PATH`
-to change the output path and `TRACE_OUTPUT` to save diagnostics.
+to change the output path and `TRACE_OUTPUT` to save diagnostics. Set
+`BENCHMARK_OUTPUT` to write a new JSONL benchmark file. When the first
+argument is a directory, `predict.sh` runs a warm batch with `--pdf-dir`
+and writes under `OUTPUT_DIR` (default `./predictions`).
 
 The default dataset is `ocr/docile-test-raw`, with ID
 `171adfc338fc42b5bc89d03c5f2b1b1a`. `DOCILE_TEST_DATASET_ID` selects a

@@ -14,6 +14,21 @@ from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.schema import InvoiceLabelSchema
 
 
+def test_auxiliary_boundary_labels_do_not_create_public_fields() -> None:
+    schema = grouped_training_schema(InvoiceLabelSchema(ITEM_FIELD_TO_ENTITY))
+    inspector = LayoutLMDocumentInspector(schema)
+    assert inspector.body_fields == {}
+    assert inspector.item_fields == set(ITEM_FIELD_TO_ENTITY)
+
+
+def test_merge_rejects_duplicate_public_sections() -> None:
+    with pytest.raises(ValueError, match="subtotal"):
+        LayoutLMDocumentInspector.merge(
+            [{"subtotal": {"total": "1.00"}}, {"subtotal": {"total": "1.00"}}],
+            {},
+        )
+
+
 def _window_logits(layout: FieldHeadLayout, word_ids: torch.Tensor) -> torch.Tensor:
     """Start each word distribution with an O label and mask invalid labels."""
     logits = torch.full(

@@ -771,8 +771,18 @@ Use `predict layoutlm` for body fields, line items, or both.
 `INFERENCE_RENDER_DPI=300` controls the shared PDF render used by PaddleOCR
 and the image processor. The frozen checkpoints use a `224 x 224` model
 input. The service validates the image processor size when it loads the
-checkpoint. See the [inference settings and CLI examples](../cli.md#predict-with-layoutlm)
-and the [operator runbook](../plans/layoutlm-paddleocr-inference-v1.md#5-operator-runbook).
+checkpoint. Predictions use the `layoutlm-inference-v2` contract. Monetary
+fields use canonical two-decimal strings, and `subtotal.currency` reports an
+ISO-4217 code, a detected currency symbol, or `null`. Traces include an
+`ocr` block with raw OCR word confidence scores and cache provenance. See the
+[inference settings and CLI examples](../cli.md#predict-with-layoutlm)
+and the [operator runbook](../plans/layoutlm-paddleocr-inference-v2.md#5-operator-runbook).
+
+Warm batches accept repeated `--pdf` options or `--pdf-dir`, write per-invoice
+results under `--output-dir`, and can record startup, invoice, and summary
+JSONL timings with `--benchmark-output`. A consumer can attach the same hooks
+with an `InferenceObserver` passed to `from_settings`; use component and step
+labels, not `document_id`, for Prometheus metrics.
 
 Create the service once per Kafka or API worker. Reuse it for each invoice.
 

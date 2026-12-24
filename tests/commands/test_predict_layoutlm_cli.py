@@ -175,3 +175,92 @@ def test_full_invoice_loads_both_default_bundles(
     config = service.call_args.args[0].INFERENCE
     assert config.BODY_MODEL_NAME == "layoutlmv3-body-best"
     assert config.ITEMS_MODEL_NAME == "layoutlmv3-items-best"
+
+
+def test_warm_batch_uses_one_service_and_writes_benchmark(
+    service: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for option in (
+        "INFERENCE_MODEL_NAME",
+        "INFERENCE_BODY_MODEL_NAME",
+        "INFERENCE_ITEMS_MODEL_NAME",
+    ):
+        monkeypatch.delenv(option, raising=False)
+    pdfs = tmp_path / "pdfs"
+    pdfs.mkdir()
+    for name in ("first", "second"):
+        (pdfs / f"{name}.pdf").write_bytes(b"PDF")
+    output_dir = tmp_path / "out"
+    trace_dir = tmp_path / "traces"
+    benchmark = tmp_path / "timings.jsonl"
+    cli.main(
+        [
+            "predict",
+            "layoutlm",
+            "--pdf-dir",
+            str(pdfs),
+            "--output-dir",
+            str(output_dir),
+            "--trace-dir",
+            str(trace_dir),
+            "--benchmark-output",
+            str(benchmark),
+        ]
+    )
+    assert service.call_count == 1
+    assert service.return_value.predict_pdf.call_count == 2
+    assert sorted(path.name for path in output_dir.glob("*.json")) == [
+        "first.json",
+        "second.json",
+    ]
+    lines = [json.loads(line) for line in benchmark.read_text().splitlines()]
+    assert lines[-1]["record_type"] == "summary"
+
+
+@pytest.mark.parametrize(
+    ("extra", "error"),
+    [
+        (["--output", "out.json"], "multiple PDFs"),
+        (["--trace-output", "trace.json"], "multiple PDFs"),
+    ],
+)
+def test_batch_rejects_single_output_options(
+    service: Mock, tmp_path: Path, extra: list[str], error: str
+) -> None:
+    first = tmp_path / "first.pdf"
+    second = tmp_path / "second.pdf"
+    with pytest.raises(ValueError, match=error):
+        cli.main(
+            [
+                "predict",
+                "layoutlm",
+                "--pdf",
+                str(first),
+                "--pdf",
+                str(second),
+                "--output-dir",
+                str(tmp_path / "out"),
+                *extra,
+            ]
+        )
+    service.assert_not_called()
+
+
+def test_benchmark_output_conflicts_with_existing_file(
+    service: Mock, tmp_path: Path
+) -> None:
+    pdf = tmp_path / "invoice.pdf"
+    benchmark = tmp_path / "timings.jsonl"
+    benchmark.write_text("existing")
+    with pytest.raises(FileExistsError, match="already exists"):
+        cli.main(
+            [
+                "predict",
+                "layoutlm",
+                "--pdf",
+                str(pdf),
+                "--benchmark-output",
+                str(benchmark),
+            ]
+        )
+    service.assert_not_called()

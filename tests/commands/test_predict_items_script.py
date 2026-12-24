@@ -38,7 +38,12 @@ elif args[:2] == ["predict", "layoutlm"]:
     print("inference log")
     if os.getenv("FAIL_PREDICTION"):
         sys.exit(7)
-    path("--output").write_text(json.dumps(args) + "\\n")
+    if "--output" in args:
+        path("--output").write_text(json.dumps(args) + "\\n")
+    else:
+        output_dir = path("--output-dir")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "args.json").write_text(json.dumps(args) + "\\n")
 else:
     sys.exit(9)
 """
@@ -67,6 +72,8 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "INFERENCE_CACHE_DIR",
         "INFERENCE_MODELS_CACHE_DIR",
         "OUTPUT_PATH",
+        "OUTPUT_DIR",
+        "BENCHMARK_OUTPUT",
         "OCR_SOURCE",
         "TRACE_OUTPUT",
         "DEVICE",
@@ -125,6 +132,24 @@ def test_prediction_scripts_forward_options(
         assert args[args.index("--model-name") + 1] == model
     else:
         assert "--model-name" not in args
+
+
+def test_predict_script_directory_batch_forwards_benchmark(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdfs = tmp_path / "pdfs dir"
+    pdfs.mkdir()
+    (pdfs / "first.pdf").write_bytes(b"PDF")
+    monkeypatch.setenv("OUTPUT_DIR", "batch output")
+    monkeypatch.setenv("BENCHMARK_OUTPUT", "batch timings.jsonl")
+    result = _run(scripts / "predict.sh", "pdfs dir")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    args = json.loads((tmp_path / "batch output" / "args.json").read_text())
+    assert args[args.index("--pdf-dir") + 1] == "pdfs dir"
+    assert args[args.index("--output-dir") + 1] == "batch output"
+    assert args[args.index("--benchmark-output") + 1] == "batch timings.jsonl"
+    assert "--full-invoice" in args
 
 
 @pytest.mark.parametrize("document", ["first", "first.pdf"])

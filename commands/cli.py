@@ -629,41 +629,74 @@ def download_clearml_model(args: argparse.Namespace, settings: Settings) -> None
 
 
 def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
-    """Extract invoice fields and write JSON to the selected destination."""
+    """Extract invoice fields, with optional warm multi-PDF benchmarking."""
     import json
     import sys
     from contextlib import redirect_stdout
-    from tempfile import NamedTemporaryFile
 
     from app.config import InferenceConfig, PaddleOCRConfig
+    from app.extraction.layoutlm.benchmark import JsonlBenchmarkObserver
     from app.extraction.layoutlm.inference import LayoutLMInferenceService
 
-    pdf = args.pdf.expanduser()
+    pdf_dir = args.pdf_dir.expanduser() if args.pdf_dir else None
+    pdfs = [path.expanduser() for path in (args.pdf or [])]
+    if pdf_dir is not None:
+        if not pdf_dir.is_dir():
+            raise ValueError(f"PDF directory not found: {pdf_dir}")
+        discovered = sorted(pdf_dir.glob("*.pdf"))
+        if not discovered:
+            raise ValueError(f"No PDF files found in directory: {pdf_dir}")
+        pdfs.extend(discovered)
+    if not pdfs:
+        raise ValueError("Provide at least one PDF with --pdf or --pdf-dir")
+    batch = pdf_dir is not None or len(pdfs) > 1
     checkpoint_dir = args.checkpoint_dir.expanduser() if args.checkpoint_dir else None
     raw = args.docile_raw.expanduser() if args.docile_raw else None
     trace = args.trace_output.expanduser() if args.trace_output else None
     output = args.output.expanduser() if args.output else None
+    output_dir = args.output_dir.expanduser() if args.output_dir else None
+    trace_dir = args.trace_dir.expanduser() if args.trace_dir else None
+    benchmark = args.benchmark_output.expanduser() if args.benchmark_output else None
     cache = args.cache_dir.expanduser()
     models_cache = args.models_cache_dir.expanduser()
-    inputs = [pdf, cache, models_cache]
+    if batch:
+        if output_dir is None:
+            raise ValueError("--output-dir is required when predicting multiple PDFs")
+        if output is not None or trace is not None:
+            raise ValueError(
+                "--output and --trace-output cannot be used with multiple PDFs"
+            )
+    elif output_dir is not None or trace_dir is not None:
+        raise ValueError("--output-dir and --trace-dir require multiple PDFs")
+    inputs = [*pdfs, cache, models_cache]
+    if pdf_dir is not None:
+        inputs.append(pdf_dir)
     inputs.extend(path for path in (checkpoint_dir, raw) if path is not None)
-    if (
-        output is not None
-        and trace is not None
-        and _prediction_paths_conflict(output, trace)
-    ):
-        raise ValueError("Prediction output and trace output must be different files")
-    for path in (output, trace):
+    outputs = [
+        path
+        for path in (output, trace, output_dir, trace_dir, benchmark)
+        if path is not None
+    ]
+    for index, first in enumerate(outputs):
+        for second in outputs[index + 1 :]:
+            if _prediction_paths_conflict(first, second):
+                raise ValueError(
+                    "Prediction output, trace, and benchmark paths must be different files"
+                )
+    for path in (output, trace, output_dir, trace_dir, benchmark):
         if path is None:
             continue
         if any(_prediction_paths_conflict(path, source) for source in inputs):
             raise ValueError(
                 f"Prediction output conflicts with an input or cache: {path}"
             )
-        if path.is_dir():
+    for path in (output, trace, benchmark):
+        if path is not None and path.is_dir():
             raise IsADirectoryError(path)
     if trace is not None and (trace.exists() or trace.is_symlink()):
         raise FileExistsError(f"Trace output already exists: {trace}")
+    if benchmark is not None and (benchmark.exists() or benchmark.is_symlink()):
+        raise FileExistsError(f"Benchmark output already exists: {benchmark}")
 
     inference = InferenceConfig.model_validate(
         {
@@ -688,28 +721,61 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
             "MIN_CONFIDENCE": args.ocr_min_confidence,
         }
     )
-    with redirect_stdout(sys.stderr):
-        service = LayoutLMInferenceService.from_settings(
-            settings.model_copy(update={"INFERENCE": inference, "PADDLEOCR": ocr}),
-            checkpoint_dir=checkpoint_dir,
-            docile_raw=raw,
-            refresh_model=args.refresh_model,
-            refresh_ocr=args.refresh_ocr,
-        )
-        result = service.predict_pdf(pdf, trace_output=trace)
+    observer = JsonlBenchmarkObserver(benchmark) if benchmark is not None else None
+    try:
+        service_options = {
+            "checkpoint_dir": checkpoint_dir,
+            "docile_raw": raw,
+            "refresh_model": args.refresh_model,
+            "refresh_ocr": args.refresh_ocr,
+        }
+        if observer is not None:
+            service_options["observer"] = observer
+        with redirect_stdout(sys.stderr):
+            service = LayoutLMInferenceService.from_settings(
+                settings.model_copy(update={"INFERENCE": inference, "PADDLEOCR": ocr}),
+                **service_options,
+            )
+            if batch:
+                assert output_dir is not None
+                for pdf in pdfs:
+                    document_id = pdf.stem
+                    trace_path = (
+                        trace_dir / f"{document_id}.trace.json"
+                        if trace_dir is not None
+                        else None
+                    )
+                    result = service.predict_pdf(pdf, trace_output=trace_path)
+                    _write_prediction(
+                        output_dir / f"{document_id}.json",
+                        json.dumps(result, indent=2, ensure_ascii=False) + "\n",
+                    )
+            else:
+                result = service.predict_pdf(pdfs[0], trace_output=trace)
+    finally:
+        if observer is not None:
+            observer.close()
     report = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     if output is None:
-        print(report, end="")
+        if not batch:
+            print(report, end="")
         return
-    output.parent.mkdir(parents=True, exist_ok=True)
+    _write_prediction(output, report)
+
+
+def _write_prediction(path: Path, report: str) -> None:
+    """Write complete JSON text atomically to one destination."""
+    from tempfile import NamedTemporaryFile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=output.parent, delete=False
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
     ) as stream:
         temporary = Path(stream.name)
         try:
             stream.write(report)
             stream.close()
-            temporary.replace(output)
+            temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -748,7 +814,8 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "layoutlm", help="Extract invoice fields and line items from a PDF"
     )
     inference = settings.INFERENCE
-    layoutlm.add_argument("--pdf", type=Path, required=True)
+    layoutlm.add_argument("--pdf", type=Path, action="append")
+    layoutlm.add_argument("--pdf-dir", type=Path)
     layoutlm.add_argument("--model-name", default=inference.MODEL_NAME)
     layoutlm.add_argument(
         "--full-invoice",
@@ -784,7 +851,18 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--output", type=Path, help="Save JSON instead of printing it"
     )
     layoutlm.add_argument(
+        "--output-dir", type=Path, help="Write one JSON file per batch invoice"
+    )
+    layoutlm.add_argument(
         "--trace-output", type=Path, help="Save diagnostics to a new JSON file"
+    )
+    layoutlm.add_argument(
+        "--trace-dir", type=Path, help="Write one trace file per batch invoice"
+    )
+    layoutlm.add_argument(
+        "--benchmark-output",
+        type=Path,
+        help="Write startup, invoice, and summary JSONL benchmark records",
     )
     layoutlm.set_defaults(handler=predict_layoutlm)
     registry = commands.add_parser("models", help="Retrieve published models")

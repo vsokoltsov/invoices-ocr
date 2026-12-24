@@ -1,6 +1,7 @@
 """Decode LayoutLM windows and assemble invoice predictions."""
 
 from collections.abc import Iterable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from statistics import mean
 
@@ -14,6 +15,7 @@ from app.extraction.enums import (
     FIELD_TO_ENTITY,
     ITEM_FIELD_TO_ENTITY,
 )
+from app.extraction.layoutlm.benchmark import DocumentTimingTracker
 from app.extraction.layoutlm.crf import GroupedBIOCRF, span_marginals
 from app.extraction.layoutlm.field_window import FieldWindow
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
@@ -40,6 +42,20 @@ _AUXILIARY_CUTOFFS = {
     ),
     **dict.fromkeys(AUXILIARY_AMOUNT_FIELDS.values(), 0.25),
 }
+
+
+def _measure(
+    timing: DocumentTimingTracker | None,
+    component: str,
+    step: str,
+    role: str | None = None,
+):
+    """Create a timing context when an observer tracker is active."""
+    if timing is None:
+        return nullcontext()
+    if role:
+        return timing.measure(component, step, role=role)
+    return timing.measure(component, step)
 
 
 @dataclass(frozen=True)
@@ -78,12 +94,14 @@ class LayoutLMDocumentInspector:
         self.min_selection_confidence = min_selection_confidence
         self.crf = crf
         self.body_fields = {
-            field: schema.field_to_entity[field]
-            for field in FIELD_TO_ENTITY
-            if field in schema.field_to_entity
+            field: entity
+            for field, entity in FIELD_TO_ENTITY.items()
+            if schema.field_to_entity.get(field) == entity
         }
         self.item_fields = {
-            field for field in ITEM_FIELD_TO_ENTITY if field in schema.field_to_entity
+            field
+            for field, entity in ITEM_FIELD_TO_ENTITY.items()
+            if schema.field_to_entity.get(field) == entity
         }
 
     def decode_windows(
@@ -95,6 +113,8 @@ class LayoutLMDocumentInspector:
         use_crf: bool,
         o_bias: Sequence[float] | None,
         collect_word_trace: bool = False,
+        timing: DocumentTimingTracker | None = None,
+        timing_role: str | None = None,
     ) -> DecodedModelOutput:
         """Decode overlapping windows into public spans and auxiliary evidence.
 
@@ -123,19 +143,24 @@ class LayoutLMDocumentInspector:
         window_offset = 0
         for batch in windows_data:
             device_ids = batch.word_ids.to(batch.logits.device)
-            decoded = (
-                crf.decode(batch.logits, device_ids, o_bias=o_bias) if crf else None
-            )
-            windows = FieldWindow.from_batch(
-                batch.logits,
-                batch.labels,
-                predictions=decoded,
-                probabilities=span_marginals(
+            if crf is not None:
+                with _measure(timing, "GroupedBIOCRF", "decode", timing_role):
+                    decoded = crf.decode(batch.logits, device_ids, o_bias=o_bias)
+            else:
+                decoded = None
+            with _measure(timing, "GroupedBIOCRF", "span_marginals", timing_role):
+                marginals = span_marginals(
                     crf, batch.logits, device_ids, line_items=bool(self.item_fields)
-                ),
-                layout=layout,
-                include_probabilities=collect_word_trace,
-            )
+                )
+            with _measure(timing, "FieldWindow", "from_batch", timing_role):
+                windows = FieldWindow.from_batch(
+                    batch.logits,
+                    batch.labels,
+                    predictions=decoded,
+                    probabilities=marginals,
+                    layout=layout,
+                    include_probabilities=collect_word_trace,
+                )
             for window in windows:
                 page = pages[batch.page_indices[window.batch_index]]
                 indices = batch.word_ids[window.batch_index].cpu()
@@ -208,13 +233,14 @@ class LayoutLMDocumentInspector:
             window_offset += len(batch.page_indices)
 
         public_fields = self.body_fields.keys() | self.item_fields
-        before = [
-            span
-            for span in LayoutLMSpanDecoder(self.schema).decode(
-                pd.DataFrame(list(words.values()))
-            )
-            if span["label"] in public_fields
-        ]
+        with _measure(timing, "LayoutLMSpanDecoder", "decode", timing_role):
+            before = [
+                span
+                for span in LayoutLMSpanDecoder(self.schema).decode(
+                    pd.DataFrame(list(words.values()))
+                )
+                if span["label"] in public_fields
+            ]
         after = [
             span
             for span in before
@@ -240,7 +266,13 @@ class LayoutLMDocumentInspector:
             ):
                 anchors[anchor_key] = {**record, "entity": entity, "confidence": score}
 
-    def assemble(self, decoded: DecodedModelOutput) -> dict:
+    def assemble(
+        self,
+        decoded: DecodedModelOutput,
+        *,
+        timing: DocumentTimingTracker | None = None,
+        role: str | None = None,
+    ) -> dict:
         """Assemble body values and rows from the same decoded evidence."""
         result = {}
         regions = []
@@ -266,7 +298,8 @@ class LayoutLMDocumentInspector:
                         ],
                     }
                 body.append(span)
-            result.update(builder.build(body, decoded.context_words))
+            with _measure(timing, "InvoiceJSONBuilder", "build", role):
+                result.update(builder.build(body, decoded.context_words))
         if self.item_fields:
             cells = [
                 span
@@ -278,18 +311,20 @@ class LayoutLMDocumentInspector:
                 for anchor in decoded.auxiliary_spans
                 if anchor["entity"] not in AUXILIARY_AMOUNT_FIELDS.values()
             ]
-            regions = TableRegionDetector().detect(cells, anchors)
-            rows = LineItemRowClusterer().cluster(
-                cells,
-                regions,
-                anchors,
-                document_footers=[
-                    anchor
-                    for anchor in anchors
-                    if anchor["entity"].startswith("TABLE_FOOTER_")
-                    and anchor["confidence"] >= 0.55
-                ],
-            )
+            with _measure(timing, "TableRegionDetector", "detect", role):
+                regions = TableRegionDetector().detect(cells, anchors)
+            with _measure(timing, "LineItemRowClusterer", "cluster", role):
+                rows = LineItemRowClusterer().cluster(
+                    cells,
+                    regions,
+                    anchors,
+                    document_footers=[
+                        anchor
+                        for anchor in anchors
+                        if anchor["entity"].startswith("TABLE_FOOTER_")
+                        and anchor["confidence"] >= 0.55
+                    ],
+                )
             result["items"] = [
                 {**row, "confidence": self._row_confidence(row, cells)} for row in rows
             ]
@@ -318,15 +353,17 @@ class LayoutLMDocumentInspector:
 
     @staticmethod
     def merge(outputs: Sequence[dict], metadata: dict) -> dict:
-        """Combine body and item predictions, with traces only when requested."""
+        """Combine body and item predictions and reject duplicate public sections."""
         result = {"metadata": metadata}
         traces = []
         for output in outputs:
-            result.update(
-                {name: value for name, value in output.items() if name != "trace"}
-            )
-            if "trace" in output:
-                traces.append(output["trace"])
+            for name, value in output.items():
+                if name == "trace":
+                    traces.append(value)
+                elif name in result:
+                    raise ValueError(f"Duplicate public output section: {name}")
+                else:
+                    result[name] = value
         if traces:
             result["trace"] = traces
         return result

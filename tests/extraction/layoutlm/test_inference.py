@@ -18,6 +18,11 @@ from app.config import InferenceConfig, Settings
 from app.detection.paddleocr import DetectedPage, DetectedWord, PdfPageCache
 from app.extraction.enums import FIELD_TO_ENTITY, ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm import inference
+from app.extraction.layoutlm.benchmark import (
+    InvoiceBenchmarkRecord,
+    StartupBenchmarkRecord,
+    StepTiming,
+)
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.supervision import grouped_training_schema
 from app.extraction.schema import InvoiceLabelSchema
@@ -114,6 +119,28 @@ def test_checkpoint_processor_size(
             inference.LoadedLayoutLMModel.load(bundle, torch.device("cpu"))
 
 
+class RecordingObserver:
+    """Collect startup, step, and invoice records without file output."""
+
+    def __init__(self) -> None:
+        """Create empty collections."""
+        self.startups: list[StartupBenchmarkRecord] = []
+        self.steps: list[StepTiming] = []
+        self.invoices: list[InvoiceBenchmarkRecord] = []
+
+    def on_startup(self, record: StartupBenchmarkRecord) -> None:
+        """Store the startup record."""
+        self.startups.append(record)
+
+    def on_step(self, document_id: str, timing: StepTiming) -> None:
+        """Store one measured step."""
+        self.steps.append(timing)
+
+    def on_invoice(self, record: InvoiceBenchmarkRecord) -> None:
+        """Store one invoice record."""
+        self.invoices.append(record)
+
+
 @pytest.mark.parametrize("names", [("body",), ("items",), ("body", "items")])
 def test_service_shares_preparation_and_reuses_loaded_models(
     tmp_path: Path,
@@ -202,7 +229,10 @@ def test_service_shares_preparation_and_reuses_loaded_models(
             DEVICE=LayoutLMDevice.CPU,
         ),
     )
-    service = inference.LayoutLMInferenceService.from_settings(settings)
+    observer = RecordingObserver()
+    service = inference.LayoutLMInferenceService.from_settings(
+        settings, observer=observer
+    )
     pdf = tmp_path / "invoice.pdf"
     blank = tmp_path / "empty.pdf"
     for path, width in ((pdf, 72), (blank, 144)):
@@ -227,8 +257,12 @@ def test_service_shares_preparation_and_reuses_loaded_models(
     assert service.predict_prepared(prepared, trace_output=trace_path) == report
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     assert trace["mode"] == report["metadata"]["mode"]
-    assert report["metadata"]["prediction_contract"] == "layoutlm-inference-v1"
-    assert trace["prediction_contract"] == "layoutlm-inference-v1"
+    assert report["metadata"]["prediction_contract"] == "layoutlm-inference-v2"
+    assert trace["prediction_contract"] == "layoutlm-inference-v2"
+    assert trace["ocr"]["source"] == "paddleocr"
+    assert trace["ocr"]["cache_hit"] is False
+    assert trace["ocr"]["pages"][0]["words"][0]["text"] == "A"
+    assert trace["ocr"]["pages"][0]["words"][0]["confidence"] == 0.95
     assert len(trace["models"]) == len(names)
     assert all(model_trace["words"] for model_trace in trace["models"])
     assert encode.call_count == 1
@@ -237,6 +271,23 @@ def test_service_shares_preparation_and_reuses_loaded_models(
     assert detect.call_count == render.call_count == 2
     for model in models.values():
         assert model.batch_sizes == [1, 1]
+    assert len(observer.startups) == 1
+    assert observer.startups[0].record_type == "startup"
+    assert len(observer.invoices) >= 2
+    first_invoice = observer.invoices[0]
+    assert first_invoice.record_type == "invoice"
+    assert first_invoice.ocr_source == "paddleocr"
+    assert first_invoice.ocr_cache_hit is False
+    assert first_invoice.window_counts == {
+        ("items" if name == "items" else "body"): 1 for name in names
+    }
+    assert any(
+        key.endswith("InvoiceDataset.tokenize_windows")
+        for key in first_invoice.steps_ms
+    )
+    assert any(
+        key.endswith("LayoutLMFieldExtractor.forward") for key in first_invoice.steps_ms
+    )
 
     if "body" in names:
         for path in FIELD_TO_ENTITY:

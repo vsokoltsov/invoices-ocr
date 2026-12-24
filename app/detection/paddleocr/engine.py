@@ -2,9 +2,10 @@
 
 import importlib
 import inspect
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PIL import Image
 
@@ -12,6 +13,9 @@ from app.config import PaddleOCRConfig
 from app.detection.paddleocr.cache import PdfPageCache
 from app.detection.paddleocr.models import DetectedPage
 from app.detection.paddleocr.postprocess import PaddleWordSplitter
+
+if TYPE_CHECKING:
+    from app.extraction.layoutlm.benchmark import DocumentTimingTracker
 
 
 class PaddleOCRDetector:
@@ -24,6 +28,7 @@ class PaddleOCRDetector:
         self._backend: Any = None
         self._lock = Lock()
         self._splitter = PaddleWordSplitter(self.config.MIN_CONFIDENCE)
+        self.timing_tracker: DocumentTimingTracker | None = None
 
     def detect_pdf(
         self, pdf_path: Path, render_dpi: int = 300, *, refresh: bool = False
@@ -63,7 +68,33 @@ class PaddleOCRDetector:
             self.cache.save_ocr(cache_path, pages)
         return pages
 
+    def detect_rendered_with_status(
+        self, paths: tuple[Path, ...], render_dpi: int, *, refresh: bool = False
+    ) -> tuple[tuple[DetectedPage, ...], Path | None, bool]:
+        """Detect words and report the OCR cache path and hit status."""
+        if not paths:
+            return (), None, False
+        cache_path = self.cache.ocr_path(
+            paths[0], render_dpi, self.config.model_dump_json()
+        )
+        cache_hit = not refresh and cache_path.is_file()
+        return (
+            self.detect_rendered(paths, render_dpi, refresh=refresh),
+            cache_path,
+            cache_hit,
+        )
+
     def _load_backend(self) -> Any:
+        """Load the installed PaddleOCR API and report its initialization."""
+        context = (
+            self.timing_tracker.measure("PaddleOCRDetector", "load_backend")
+            if self.timing_tracker is not None
+            else nullcontext()
+        )
+        with context:
+            return self._build_backend()
+
+    def _build_backend(self) -> Any:
         """Match constructor options to the installed PaddleOCR API."""
         try:
             paddleocr = importlib.import_module("paddleocr")

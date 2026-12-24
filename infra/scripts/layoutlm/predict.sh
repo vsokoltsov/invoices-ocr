@@ -4,11 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 if (( $# != 1 )); then
-    printf 'Usage: %s <pdf_path_or_docile_id[.pdf]>\n' "$0" >&2
+    printf 'Usage: %s <pdf_path_or_docile_id[.pdf]|pdf_dir>\n' "$0" >&2
     exit 2
 fi
 
-pdf="$1"
+input="$1"
+is_directory=0
+if [[ -d "${input}" ]]; then
+    is_directory=1
+fi
+pdf="${input}"
 dataset_id="${DOCILE_TEST_DATASET_ID:-171adfc338fc42b5bc89d03c5f2b1b1a}"
 default_dir="data/interim/docile-clearml/${dataset_id}"
 dataset_dir="${DOCILE_TEST_DATA_DIR:-${default_dir}}"
@@ -24,7 +29,8 @@ if [[ "${ocr_source}" != pdf && "${ocr_source}" != docile ]]; then
 fi
 
 docile_id=
-if [[ "${ocr_source}" == docile || ! -f "${pdf}" ]]; then
+if [[ "${is_directory}" == 0 ]] &&
+   [[ "${ocr_source}" == docile || ! -f "${pdf}" ]]; then
     if [[ "${pdf}" =~ ^([[:alnum:]_-]+)(\.pdf)?$ ]]; then
         docile_id="${BASH_REMATCH[1]}"
         pdf="${dataset_dir}/pdfs/${docile_id}.pdf"
@@ -52,11 +58,15 @@ if [[ -n "${docile_id}" ]] &&
         "${dataset_dir}" >&2
     exit 1
 fi
-if [[ ! -f "${pdf}" ]]; then
+if [[ "${is_directory}" == 1 ]]; then
+    if ! compgen -G "${pdf}/*.pdf" >/dev/null; then
+        printf 'No PDF files found in directory: %s\n' "${pdf}" >&2
+        exit 1
+    fi
+elif [[ ! -f "${pdf}" ]]; then
     printf 'Invoice PDF not found: %s\n' "${pdf}" >&2
     exit 1
-fi
-if [[ ! -r "${pdf}" || ! -s "${pdf}" ]]; then
+elif [[ ! -r "${pdf}" || ! -s "${pdf}" ]]; then
     printf 'Invoice PDF is empty or not readable: %s\n' "${pdf}" >&2
     exit 1
 fi
@@ -93,8 +103,11 @@ fi
 if [[ -n "${DEVICE:-}" ]]; then
     options+=(--device "${DEVICE}")
 fi
-if [[ -n "${TRACE_OUTPUT:-}" ]]; then
+if [[ -n "${TRACE_OUTPUT:-}" && "${is_directory}" == 0 ]]; then
     options+=(--trace-output "${TRACE_OUTPUT}")
+fi
+if [[ -n "${BENCHMARK_OUTPUT:-}" ]]; then
+    options+=(--benchmark-output "${BENCHMARK_OUTPUT}")
 fi
 
 if [[ "${ocr_source}" == docile ]]; then
@@ -108,6 +121,14 @@ raise SystemExit(missing)'
             'Install PaddleOCR and the CPU or CUDA PaddlePaddle package.' >&2
         exit 1
     fi
+fi
+
+if [[ "${is_directory}" == 1 ]]; then
+    predictions="${OUTPUT_DIR:-./predictions}"
+    "${cli[@]}" python -m commands.cli predict layoutlm \
+        --pdf-dir "${pdf}" --output-dir "${predictions}" \
+        ${options[@]+"${options[@]}"} >&2
+    exit $?
 fi
 
 filename="${pdf##*/}"
