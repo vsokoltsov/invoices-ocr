@@ -13,17 +13,46 @@ case "$1" in
 esac
 
 cd "$(dirname "$0")/../../../.."
-settings=$(rtk proxy python3 -c '
+host=${QUICK_TASK_HOST:-codex}
+case "$host" in
+    codex)
+        settings=$(rtk proxy python3 -c '
 import json
 from pathlib import Path
 config = json.loads(Path(".agents/skills/orchestrator/config.json").read_text())["quick_task"]
 print(config["model"], config["effort"])
 ')
-model=${QUICK_TASK_MODEL:-${settings% *}}
-effort=${QUICK_TASK_EFFORT:-${settings##* }}
-exec rtk proxy codex exec --ephemeral -m "$model" \
-    -c "model_reasoning_effort=\"$effort\""  -s "$sandbox" -- \
-    "You are the quick-task worker. Handle the request directly without delegation. Follow the project instructions. Answer concisely.
+        model=${QUICK_TASK_MODEL:-${settings% *}}
+        effort=${QUICK_TASK_EFFORT:-${settings##* }}
+        exec rtk proxy codex exec --ephemeral -m "$model" \
+            -c "model_reasoning_effort=\"$effort\""  -s "$sandbox" -- \
+            "You are the quick-task worker. Handle the request directly without delegation. Follow the project instructions. Answer concisely.
 
 Request:
 $2" </dev/null
+        ;;
+    pi)
+        settings=$(rtk proxy python3 -c '
+import json
+from pathlib import Path
+config = json.loads(Path(".agents/skills/orchestrator/config.json").read_text())["quick_task"]["pi"]
+print(config["model"], config["thinking"])
+')
+        model=${QUICK_TASK_MODEL:-${settings% *}}
+        thinking=${QUICK_TASK_THINKING:-${settings##* }}
+        tools=""
+        if [ "$1" = "ask" ]; then
+            tools="--tools read,grep,find,ls"
+        fi
+        # shellcheck disable=SC2086
+        exec rtk proxy pi -p --no-session --model "$model" --thinking "$thinking" $tools -- \
+            "You are the quick-task worker. Handle the request directly without delegation. Follow the project instructions. Answer concisely.
+
+Request:
+$2" </dev/null
+        ;;
+    *)
+        echo "Choose QUICK_TASK_HOST=codex or pi." >&2
+        exit 2
+        ;;
+esac

@@ -5,7 +5,7 @@ description: Coordinate explicitly requested OCR delegation, independent review 
 
 # Orchestrate OCR work
 
-For an approved plan, follow [implement-plan](../implement-plan/SKILL.md). Start with `--mode delegated --host HOST --no-allow-routing`. Use `codex`, `agy` or `claude` for the current host. Supply the parent thread ID when available. Only replace `--no-allow-routing` with `--allow-routing` when the user explicitly requests isolated Codex CLI execution. Reuse an active attempt. For a single requested stage, dispatch only that role with its own scope and output contract. The parent owns delivery, state and validation. It may inspect files and implement directly at any time.
+For an approved plan, follow [implement-plan](../implement-plan/SKILL.md). Start with `--mode delegated --host HOST --no-allow-routing`. Use `codex`, `agy`, `claude` or `pi` for the current host. Supply the parent thread ID when available. Only replace `--no-allow-routing` with `--allow-routing` when the user explicitly requests isolated Codex CLI or Pi CLI execution. Reuse an active attempt. For a single requested stage, dispatch only that role with its own scope and output contract. The parent owns delivery, state and validation. It may inspect files and implement directly at any time.
 
 Use [config.json](config.json) for model preferences and fix limits. Read [host details](references/hosts.md) before dispatch. Give every new agent an isolated context when supported. Send paths, phase IDs, baseline, relevant constraints, protected user edits and output location. Keep prior chats and tool logs out of the assignment.
 

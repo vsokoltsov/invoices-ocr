@@ -15,6 +15,10 @@
           },
           "claude": {
             "model": "sonnet"
+          },
+          "pi": {
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "thinking": "low"
           }
         }
       },
@@ -29,6 +33,10 @@
           },
           "claude": {
             "model": "sonnet"
+          },
+          "pi": {
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "thinking": "low"
           }
         }
       },
@@ -42,6 +50,10 @@
           },
           "claude": {
             "model": "haiku"
+          },
+          "pi": {
+            "model": "opencode-go/glm-5.3-flash",
+            "thinking": "low"
           }
         }
       },
@@ -60,6 +72,10 @@
           },
           "claude": {
             "model": "sonnet"
+          },
+          "pi": {
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "thinking": "low"
           }
         }
       }
@@ -75,6 +91,10 @@
           },
           "claude": {
             "model": "sonnet"
+          },
+          "pi": {
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "thinking": "medium"
           }
         }
       },
@@ -89,6 +109,11 @@
           },
           "claude": {
             "model": "opus"
+          },
+          "pi": {
+            "model": "opencode-go/glm-5.4",
+            "thinking": "medium",
+            "delta_thinking": "low"
           }
         }
       },
@@ -102,6 +127,10 @@
           },
           "claude": {
             "model": "haiku"
+          },
+          "pi": {
+            "model": "opencode-go/glm-5.3-flash",
+            "thinking": "low"
           }
         }
       },
@@ -120,6 +149,10 @@
           },
           "claude": {
             "model": "sonnet"
+          },
+          "pi": {
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "thinking": "medium"
           }
         }
       }
@@ -135,6 +168,10 @@
           },
           "claude": {
             "model": "opus"
+          },
+          "pi": {
+            "model": "opencode-go/glm-5.4",
+            "thinking": "medium"
           }
         }
       },
@@ -149,6 +186,11 @@
           },
           "claude": {
             "model": "opus"
+          },
+          "pi": {
+            "model": "opencode-go/kimi-k3.1-pro",
+            "thinking": "high",
+            "delta_thinking": "medium"
           }
         }
       },
@@ -162,6 +204,10 @@
           },
           "claude": {
             "model": "sonnet"
+          },
+          "pi": {
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "thinking": "low"
           }
         }
       },
@@ -180,6 +226,10 @@
           },
           "claude": {
             "model": "opus"
+          },
+          "pi": {
+            "model": "opencode-go/kimi-k3.1-pro",
+            "thinking": "high"
           }
         }
       }
@@ -188,7 +238,11 @@
   "risk_pattern": "\\b(training|inference|loss|metrics?|benchmark|decoder|scoring|supervision|checkpoint|data leakage|migration|security)\\b",
   "quick_task": {
     "model": "gpt-6-luna",
-    "effort": "low"
+    "effort": "low",
+    "pi": {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "thinking": "low"
+    }
   },
   "continuation": {
     "max_stalls": 4,
@@ -203,15 +257,27 @@
     "routes": {
       "item": {
         "model": "gpt-6-luna",
-        "effort": "medium"
+        "effort": "medium",
+        "pi": {
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "thinking": "medium"
+        }
       },
       "escalated": {
         "model": "gpt-6.1-terra",
-        "effort": "medium"
+        "effort": "medium",
+        "pi": {
+          "model": "opencode-go/glm-5.4",
+          "thinking": "medium"
+        }
       },
       "review": {
         "model": "gpt-6.2-sol",
-        "effort": "medium"
+        "effort": "medium",
+        "pi": {
+          "model": "opencode-go/kimi-k3.1-pro",
+          "thinking": "medium"
+        }
       }
     }
   }

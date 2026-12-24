@@ -336,9 +336,11 @@ class Workflow:
                 s["allow_routing"] = False
             if a.continuation == "hook" and not session:
                 raise ValueError("Hook continuation requires a parent thread ID")
-            if host != "codex" and (a.allow_routing or a.continuation == "hook"):
-                raise ValueError("CLI routing and Stop hooks require the Codex host")
-            if host != "codex":
+            if host not in {"codex", "pi"} and a.allow_routing:
+                raise ValueError("CLI routing requires the Codex or Pi host")
+            if host != "codex" and a.continuation == "hook":
+                raise ValueError("Stop hooks require the Codex host")
+            if host not in {"codex", "pi"}:
                 s["allow_routing"] = False
             if a.continuation:
                 s["continuation"] = a.continuation
@@ -406,7 +408,7 @@ class Workflow:
                     "This route already ran. Inspect partial changes and continue directly."
                 )
             if (
-                s["host"] != "codex"
+                s["host"] not in {"codex", "pi"}
                 or not s.get("allow_routing")
                 or os.getenv("OCR_ITEM_WORKER")
             ):
@@ -561,7 +563,7 @@ def main() -> int:
     parser.add_argument("--id")
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--mode", choices=["direct", "reviewed", "delegated"])
-    parser.add_argument("--host", choices=["codex", "claude", "agy"])
+    parser.add_argument("--host", choices=["codex", "claude", "agy", "pi"])
     parser.add_argument("--profile", choices=list(CONFIG["profiles"]))
     parser.add_argument("--phase")
     parser.add_argument("--thread")

@@ -37,6 +37,19 @@ DEFAULT_MODEL_RATES: tuple[tuple[str, ModelRate], ...] = (
     ("gemini-4-hydrogen", ModelRate(0.30, 0.03, 2.50, "agy-hydrogen")),
     ("gemini-4-carbon", ModelRate(1.25, 0.125, 10.00, "agy-carbon")),
     ("gemini-4-neon", ModelRate(2.50, 0.25, 15.00, "agy-neon")),
+    (
+        "deepseek-v4.1-flash-fast",
+        ModelRate(0.30, 0.006, 1.20, "opencode-deepseek-v4.1-flash-fast"),
+    ),
+    (
+        "deepseek-v4.1-flash",
+        ModelRate(0.15, 0.003, 0.60, "opencode-deepseek-v4.1-flash"),
+    ),
+    ("deepseek-v4-pro", ModelRate(0.66, 0.022, 1.98, "opencode-deepseek-v4-pro")),
+    ("glm-5.3-flash", ModelRate(0.15, 0.03, 0.50, "opencode-glm-5.3-flash")),
+    ("glm-5.4", ModelRate(1.40, 0.26, 4.40, "opencode-glm-5.4")),
+    ("kimi-k3.1-pro", ModelRate(2.00, 0.20, 10.00, "opencode-kimi-k3.1-pro")),
+    ("qwen4-max", ModelRate(1.50, 0.075, 4.50, "opencode-qwen4-max")),
     ("flash", ModelRate(0.30, 0.03, 2.50, "gemini-flash")),
     ("pro", ModelRate(1.25, 0.125, 10.00, "gemini-pro")),
     ("haiku", ModelRate(1.00, 0.10, 5.00, "claude-haiku")),
@@ -640,6 +653,114 @@ class ClaudeLogParser:
         return thread
 
 
+class PiLogParser:
+    """Parse Pi coding agent ~/.pi/agent/sessions/**/*.jsonl transcripts."""
+
+    def __init__(
+        self, pi_root: Path, repo_root: Path, known_workflows: set[str]
+    ) -> None:
+        """Configure the parser with ~/.pi/agent/sessions and the repository path."""
+        self.pi_root = pi_root
+        self.repo_str = str(repo_root)
+        self.known_workflows = known_workflows
+
+    def parse_all(self) -> tuple[list[AgentThread], list[str]]:
+        """Parse all accessible Pi session JSONL files and return threads plus warnings."""
+        threads: list[AgentThread] = []
+        warnings: list[str] = []
+        try:
+            if not self.pi_root.exists():
+                return threads, warnings
+            jsonl_files = sorted(self.pi_root.rglob("*.jsonl"))
+        except OSError as error:
+            warnings.append(f"Cannot scan Pi sessions at {self.pi_root}: {error}")
+            return threads, warnings
+
+        for path in jsonl_files:
+            thread = self._parse_file(path, warnings)
+            if thread is not None and thread.turns:
+                threads.append(thread)
+        return threads, warnings
+
+    def _parse_file(self, path: Path, warnings: list[str]) -> AgentThread | None:
+        """Parse one Pi session JSONL file."""
+        thread = AgentThread(host="pi", thread_id=path.stem, log_path=str(path))
+        current_model = "pi-unknown"
+        current_provider: str | None = None
+        current_effort: str | None = None
+
+        try:
+            with path.open(encoding="utf-8") as handle:
+                for raw_line in handle:
+                    if not raw_line.strip():
+                        continue
+                    if self.repo_str in raw_line:
+                        thread.touches_repo = True
+                    for match in WORKFLOW_MENTION_RE.findall(raw_line):
+                        if match in self.known_workflows:
+                            thread.mentioned_workflows.add(match)
+                    try:
+                        record = json.loads(raw_line)
+                    except json.JSONDecodeError:
+                        continue
+                    rec_type = record.get("type")
+                    if rec_type == "session":
+                        if record.get("id"):
+                            thread.thread_id = str(record["id"])
+                        cwd = record.get("cwd")
+                        if isinstance(cwd, str):
+                            thread.cwd = cwd
+                            if cwd.startswith(self.repo_str):
+                                thread.touches_repo = True
+                    elif rec_type == "model_change":
+                        if record.get("provider"):
+                            current_provider = str(record["provider"])
+                        if record.get("modelId"):
+                            current_model = str(record["modelId"])
+                    elif rec_type == "thinking_level_change":
+                        if record.get("thinkingLevel"):
+                            current_effort = str(record["thinkingLevel"])
+                    elif rec_type == "message":
+                        msg = record.get("message")
+                        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                            continue
+                        usage = msg.get("usage")
+                        if not isinstance(usage, dict):
+                            continue
+                        ts = TimestampParser.parse(
+                            record.get("timestamp") or msg.get("timestamp")
+                        )
+                        provider = str(msg.get("provider") or current_provider or "")
+                        model_id = str(msg.get("model") or current_model)
+                        model = f"{provider}/{model_id}" if provider else model_id
+                        effort = (
+                            str(msg["thinkingLevel"])
+                            if msg.get("thinkingLevel")
+                            else current_effort
+                        )
+                        uncached = int(usage.get("input", 0)) + int(
+                            usage.get("cacheWrite", 0)
+                        )
+                        cached = int(usage.get("cacheRead", 0))
+                        out = int(usage.get("output", 0))
+                        reasoning = int(usage.get("reasoning", 0))
+                        thread.turns.append(
+                            TurnUsage(
+                                timestamp=ts,
+                                model=model,
+                                effort=effort,
+                                uncached_in=max(0, uncached),
+                                cached_in=max(0, cached),
+                                output=max(0, out),
+                                reasoning_out=max(0, reasoning),
+                            )
+                        )
+        except OSError as error:
+            warnings.append(f"Cannot read Pi log {path}: {error}")
+            return None
+        return thread
+
+
 @dataclass
 class WorkflowCostRow:
     """Summarize total token usage and USD cost for one .workflow/<id> run."""
@@ -1094,7 +1215,13 @@ class CostReportCLI:
             default=home / ".claude/projects",
             help="Path to Claude Code project transcripts root.",
         )
-        parser.add_argument("--host", choices=["codex", "agy", "claude", "all"])
+        parser.add_argument(
+            "--pi-dir",
+            type=Path,
+            default=home / ".pi/agent/sessions",
+            help="Path to Pi coding agent sessions root.",
+        )
+        parser.add_argument("--host", choices=["codex", "agy", "claude", "pi", "all"])
         parser.add_argument(
             "--attempt", help="Select an archived attempt of --workflow-id."
         )
@@ -1159,6 +1286,7 @@ class CostReportCLI:
             ("codex", CodexLogParser(args.codex_dir, repo_root, known_ids)),
             ("agy", AntigravityLogParser(args.agy_brain_dir, repo_root, known_ids)),
             ("claude", ClaudeLogParser(args.claude_dir, repo_root, known_ids)),
+            ("pi", PiLogParser(args.pi_dir, repo_root, known_ids)),
         ]:
             if host in {"all", name}:
                 found, issues = reader.parse_all()

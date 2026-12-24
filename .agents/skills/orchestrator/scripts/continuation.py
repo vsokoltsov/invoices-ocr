@@ -159,7 +159,7 @@ def handle(event: dict[str, Any]) -> dict:
 
 
 def run_item(state: dict, index: dict, item: str, route: str) -> dict:
-    """Run a bounded implementation assignment in a fresh Codex thread."""
+    """Run a bounded implementation assignment in a fresh Codex or Pi thread."""
     if (
         not state.get("allow_routing")
         or os.getenv("OCR_ITEM_WORKER")
@@ -178,35 +178,62 @@ def run_item(state: dict, index: dict, item: str, route: str) -> dict:
         / state["workflow_id"]
         / f"item-{state['attempt']}-{item}-{route}.txt"
     )
-    command = [
-        "codex",
-        "exec",
-        "--no-subagents",
-        "--sandbox",
-        "workspace-write",
-        "--model",
-        target["model"],
-        "-c",
-        f'model_reasoning_effort="{target["effort"]}"',
-        "-o",
-        str(output),
-        "--",
-        prompt,
-    ]
-    with output.with_suffix(".log").open("w") as log:
-        proc = subprocess.run(
-            command,
-            env={**os.environ, "OCR_ITEM_WORKER": "1"},
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            timeout=LIMITS["worker_timeout_seconds"],
-        )
+    host = state.get("host", "codex")
+    env = {**os.environ, "OCR_ITEM_WORKER": "1"}
+    if host == "pi":
+        pi_target = target["pi"]
+        command = [
+            "pi",
+            "-p",
+            "--no-session",
+            "--model",
+            pi_target["model"],
+            "--thinking",
+            pi_target["thinking"],
+            "--",
+            prompt,
+        ]
+        with output.open("w") as report, output.with_suffix(".log").open("w") as log:
+            proc = subprocess.run(
+                command,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=report,
+                stderr=log,
+                timeout=LIMITS["worker_timeout_seconds"],
+            )
+        selected_route: dict[str, Any] = pi_target
+    else:
+        command = [
+            "codex",
+            "exec",
+            "--no-subagents",
+            "--sandbox",
+            "workspace-write",
+            "--model",
+            target["model"],
+            "-c",
+            f'model_reasoning_effort="{target["effort"]}"',
+            "-o",
+            str(output),
+            "--",
+            prompt,
+        ]
+        with output.with_suffix(".log").open("w") as log:
+            proc = subprocess.run(
+                command,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=LIMITS["worker_timeout_seconds"],
+            )
+        selected_route = target
     if proc.returncode:
         raise ValueError(
             f"Item worker exited with {proc.returncode}. Inspect {output.with_suffix('.log')}"
         )
-    return {"item": item, "route": target, "report": str(output)}
+    return {"item": item, "route": selected_route, "report": str(output)}
 
 
 if __name__ == "__main__":

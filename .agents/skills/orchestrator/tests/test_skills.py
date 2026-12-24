@@ -499,7 +499,7 @@ def test_isolated_route_is_explicit_and_runs_once(repo: Path) -> None:
     assert not invoke(repo, *start, "--thread", "other")["allow_routing"]
 
 
-@pytest.mark.parametrize("host", ["codex", "agy", "claude"])
+@pytest.mark.parametrize("host", ["codex", "agy", "claude", "pi"])
 def test_native_worker_resume_and_takeover(repo: Path, host: str) -> None:
     plan = repo / "plan.md"
     plan.write_text("- [ ] **1.1 Edit**")
@@ -523,7 +523,7 @@ def test_native_worker_resume_and_takeover(repo: Path, host: str) -> None:
     resumed = invoke(repo, *start, "--thread", "parent-1")
     assert resumed["host"] == host
     assert resumed["native_agent"]["thread"] == "worker-1"
-    if host != "codex":
+    if host not in {"codex", "pi"}:
         invoke(repo, *start, "--thread", "parent-1", "--allow-routing", code=2)
     switched = invoke(repo, *start, "--thread", "parent-2")
     assert switched["threads"] == {"parent": "parent-2"}
@@ -570,3 +570,92 @@ def test_stop_hook_reuses_native_worker(
     reason = continuation.handle(dict(event, turn_id="2"))["reason"]
     assert "reuse thread worker-1" in reason
     assert "run-item" not in reason
+
+
+def test_pi_isolated_route_uses_opencode_go_model(repo: Path) -> None:
+    plan = repo / "plan.md"
+    plan.write_text("- [ ] **1.1 Edit**")
+    start = ["workflow.py", "start", "--plan", str(plan), "--host", "pi"]
+    fake = repo / "pi"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > .workflow/pi-args\necho "done"\n')
+    fake.chmod(0o755)
+    wid = invoke(repo, *start, "--allow-routing")["id"]
+    route = ["workflow.py", "run-item", "--id", wid]
+    dispatched = invoke(repo, *route)
+    assert dispatched["next"] == "verify_item"
+    assert dispatched["route"]["model"] == "opencode-go/deepseek-v4.1-flash"
+    args = (repo / ".workflow/pi-args").read_text()
+    assert "--no-session" in args
+    assert "opencode-go/deepseek-v4.1-flash" in args
+    assert "--thinking" in args
+    escalated = invoke(repo, *route, "--route", "escalated")
+    assert escalated["route"]["model"] == "opencode-go/glm-5.4"
+    assert "opencode-go/glm-5.4" in (repo / ".workflow/pi-args").read_text()
+
+
+def test_cost_parses_pi_session_logs(repo: Path) -> None:
+    folder = repo / ".workflow/pi-run"
+    folder.mkdir(parents=True)
+    state = {
+        "attempt": "1",
+        "threads": {"parent": "pi-session-1"},
+        "started_at": "2026-12-24T10:00:00Z",
+        "finished_at": "2026-12-24T10:10:00Z",
+        "host": "pi",
+        "mode": "direct",
+    }
+    (folder / "native-state.json").write_text(json.dumps(state))
+    pi_dir = repo / "pi-sessions"
+    pi_dir.mkdir()
+    records = [
+        {"type": "session", "id": "pi-session-1", "cwd": str(repo)},
+        {
+            "type": "model_change",
+            "provider": "opencode-go",
+            "modelId": "deepseek-v4.1-flash",
+        },
+        {"type": "thinking_level_change", "thinkingLevel": "medium"},
+        {
+            "type": "message",
+            "timestamp": "2026-12-24T10:05:00Z",
+            "message": {
+                "role": "assistant",
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinkingLevel": "medium",
+                "usage": {
+                    "input": 1000,
+                    "cacheRead": 200,
+                    "cacheWrite": 0,
+                    "output": 500,
+                    "reasoning": 100,
+                },
+            },
+        },
+    ]
+    (pi_dir / "session.jsonl").write_text("\n".join(map(json.dumps, records)))
+    cost = folder / "cost.json"
+    subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "cost_report.py"),
+            "--pi-dir",
+            str(pi_dir),
+            "--workflow-id",
+            "pi-run",
+            "--host",
+            "pi",
+            "--json-out",
+            str(cost),
+            "--compact",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    data = json.loads(cost.read_text())
+    assert data["attribution"] == "exact"
+    assert data["selected_workflow"]["total_tokens"] == 1700
+    assert (
+        data["models"]["opencode-go/deepseek-v4.1-flash"]["rate"]["tier_label"]
+        == "opencode-deepseek-v4.1-flash"
+    )
