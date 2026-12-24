@@ -301,6 +301,46 @@ def test_published_model_cache_reuses_and_refreshes_complete_bundles(
     assert query.call_count == 3
 
 
+def test_default_body_download_uses_published_model_in_hidden_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clearml import Task
+    from clearml.backend_api.session import client
+
+    checkpoint = tmp_path / "weights.pt"
+    checkpoint.write_bytes(b"body weights")
+    processor = tmp_path / "processor"
+    processor.mkdir()
+    model = Mock(id="body-model-id", task="body-task-id")
+    model.get_local_copy.return_value = str(checkpoint)
+    task = Mock(artifacts={"processor": Mock()})
+    task.artifacts["processor"].get_local_copy.return_value = str(processor)
+    api = Mock()
+    api.projects.get_all.return_value = [Mock(id="body-project-id")]
+    api.models.get_all.return_value = [Mock(id=model.id)]
+    lookup = Mock(return_value=model)
+    lookup.query_models.return_value = []
+    monkeypatch.setattr("clearml.Model", lookup)
+    monkeypatch.setattr(Task, "get_task", Mock(return_value=task))
+    monkeypatch.setattr(client, "APIClient", Mock(return_value=api))
+
+    registry = inference.ClearMLModelCache(tmp_path / "cache", "ocr")
+    with registry.resolve("layoutlmv3-body-best") as bundle:
+        assert (bundle / "best.pt").read_bytes() == b"body weights"
+        assert (bundle / "processor").is_dir()
+        assert (bundle / "model-id").read_text().strip() == "body-model-id"
+    api.projects.get_all.assert_called_once_with(
+        name=r"^ocr/\.pipelines/layoutlm\-body\-training$",
+        search_hidden=True,
+        only_fields=["id"],
+    )
+    filters = api.models.get_all.call_args.kwargs
+    assert filters["project"] == ["body-project-id"]
+    assert filters["name"] == r"^layoutlmv3\-body\-best$"
+    assert filters["ready"] is True
+    lookup.assert_called_once_with(model_id="body-model-id")
+
+
 @pytest.mark.parametrize("blank", [False, True])
 def test_docile_ocr_override_uses_normalized_boxes_without_reference(
     tmp_path: Path, blank: bool

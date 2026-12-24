@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import re
 import shutil
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
@@ -129,9 +130,16 @@ class ClearMLModelCache:
             only_published=True,
             max_results=1,
         )
+        projects = [self.project]
+        if not models and (self.project, model_name) == ("ocr", "layoutlmv3-body-best"):
+            pipeline = "ocr/.pipelines/layoutlm-body-training"
+            projects.append(pipeline)
+            model_id = self._hidden_model_id(pipeline, model_name)
+            if model_id is not None:
+                models = [Model(model_id=model_id)]
         if not models:
-            msg = f"No published model named {model_name!r} in {self.project!r}"
-            raise ValueError(msg)
+            locations = " or ".join(map(repr, projects))
+            raise ValueError(f"No published model named {model_name!r} in {locations}")
         model = models[0]
         task = Task.get_task(task_id=model.task)
         checkpoint = model.get_local_copy(raise_on_error=True)
@@ -139,6 +147,30 @@ class ClearMLModelCache:
         shutil.copyfile(checkpoint, directory / "best.pt")
         shutil.copytree(processor, directory / "processor")
         (directory / "model-id").write_text(f"{model.id}\n", encoding="utf-8")
+
+    @staticmethod
+    def _hidden_model_id(project_name: str, model_name: str) -> str | None:
+        """Find the newest published model in the exact hidden project."""
+        from clearml.backend_api.session.client import APIClient
+
+        api = APIClient()
+        projects = api.projects.get_all(
+            name=f"^{re.escape(project_name)}$", search_hidden=True, only_fields=["id"]
+        )
+        project_ids = [project.id for project in projects]
+        if not project_ids:
+            return None
+        models = api.models.get_all(
+            project=project_ids,
+            name=f"^{re.escape(model_name)}$",
+            ready=True,
+            system_tags=["-archived"],
+            order_by=["-created"],
+            only_fields=["id"],
+            page=0,
+            page_size=1,
+        )
+        return next((model.id for model in models), None)
 
 
 @dataclass(frozen=True)

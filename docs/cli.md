@@ -459,7 +459,7 @@ uv run python -m commands.cli models download \
 The command saves `best.pt`, `processor/`, `model-id`, and the split
 manifest when available. Pass `--checkpoint-dir ./models/invoice` to
 `predict layoutlm` to use the bundle. To look up a published model by
-name, use `--name layoutlmv3-body-best --project ocr` in place of
+name, use `--name layoutlmv3-items-best --project ocr` in place of
 `--model-id`.
 
 ### Predict with LayoutLM
@@ -473,6 +473,7 @@ uv run python -m commands.cli predict layoutlm --pdf invoice.pdf \
   --trace-output ./predictions/invoice-trace.json
 
 ./infra/scripts/layoutlm/predict.sh invoice.pdf
+./infra/scripts/layoutlm/predict.sh 00e58b2b6e264f0e9c6e72d9.pdf
 
 ./infra/scripts/layoutlm/predict_items.sh invoice.pdf
 ```
@@ -487,22 +488,26 @@ contain `best.pt` and `processor/`. It takes precedence over published model
 names. Use `--refresh-model` to fetch a current published model and
 `--refresh-ocr` to run OCR again on cached pages.
 
-The scripts take one PDF path or DocILE test document ID. On startup,
-`predict.sh` downloads missing body and line-item bundles from ClearML
-and loads both before PDF processing. Later runs reuse the model cache.
+The scripts accept a local PDF path, a DocILE test document ID, or that ID
+with `.pdf` appended. An existing PDF path takes precedence unless you set
+`OCR_SOURCE=docile`. For a DocILE input, the scripts download the test bundle
+if necessary. `predict.sh` downloads missing body and line-item bundles
+from ClearML before it checks the input files. Later runs reuse the caches.
 The defaults are `layoutlmv3-body-best` and `layoutlmv3-items-best`.
-Set `INFERENCE_BODY_MODEL_NAME` or `INFERENCE_ITEMS_MODEL_NAME` to override them.
+If the default body model is not published in `ocr`, inference also checks
+`ocr/.pipelines/layoutlm-body-training`. Set `INFERENCE_BODY_MODEL_NAME`
+or `INFERENCE_ITEMS_MODEL_NAME` to use different models.
 `predict_items.sh` defaults to `layoutlmv3-items-best` and accepts a model
 name as its second argument. Set `MODEL_DIR` to use a local checkpoint
 directory. The scripts save JSON as `<document_id>.json` or
 `<document_id>_items.json`, then print the saved file. Set `OUTPUT_PATH`
 to change the output path and `TRACE_OUTPUT` to save diagnostics.
 
-For a DocILE ID, the scripts fetch the test bundle if necessary.
-`DOCILE_TEST_DATASET_ID` selects the dataset version and
-`DOCILE_TEST_DATA_DIR` selects the local bundle directory. Set
-`OCR_SOURCE=docile` with a document ID, or pass `--docile-raw` to the Python
-command, to use dataset OCR for a parity check.
+The default dataset is `ocr/docile-test-raw`, with ID
+`171adfc338fc42b5bc89d03c5f2b1b1a`. `DOCILE_TEST_DATASET_ID` selects a
+different version. `DOCILE_TEST_DATA_DIR` selects the local bundle directory.
+Set `OCR_SOURCE=docile` with a DocILE ID or its PDF name, or pass
+`--docile-raw` to the Python command, to use dataset OCR for a parity check.
 
 PaddleOCR uses the shared `300` DPI RGB pages by default. Install
 PaddleOCR and the CPU or CUDA PaddlePaddle package for your runtime.

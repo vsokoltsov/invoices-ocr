@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 if "-c" in sys.argv:
+    print("check PaddleOCR")
     sys.exit(0)
 args = sys.argv[sys.argv.index("commands.cli") + 1:]
 def path(flag):
@@ -25,9 +26,10 @@ def path(flag):
 if args[:3] == ["datasets", "download", "clearml"]:
     bundle = path("--destination-path")
     (bundle / "pdfs").mkdir(parents=True)
-    (bundle / "pdfs" / "first.pdf").touch()
-    (bundle / "raw.parquet").touch()
-    print("dataset download")
+    (bundle / "pdfs" / "first.pdf").write_bytes(b"PDF")
+    if not os.getenv("INCOMPLETE_BUNDLE"):
+        (bundle / "raw.parquet").write_bytes(b"Parquet")
+    print("dataset download " + args[args.index("--dataset-id") + 1])
 elif args[:2] == ["models", "download-layoutlm"]:
     print("download " + args[2])
     if os.getenv("FAIL_DOWNLOAD") == args[2]:
@@ -54,6 +56,9 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     for option in (
+        "DOCILE_TEST_DATASET_ID",
+        "LAYOUTLM_ITEMS_ONLY",
+        "LAYOUTLM_OUTPUT_SUFFIX",
         "MODEL_DIR",
         "INFERENCE_MODEL_NAME",
         "INFERENCE_BODY_MODEL_NAME",
@@ -68,7 +73,7 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(option, raising=False)
     monkeypatch.setenv("DOCILE_TEST_DATA_DIR", str(tmp_path / "docile bundle"))
-    (tmp_path / "May 1.final.pdf").touch()
+    (tmp_path / "May 1.final.pdf").write_bytes(b"PDF")
     return location
 
 
@@ -122,27 +127,85 @@ def test_prediction_scripts_forward_options(
         assert "--model-name" not in args
 
 
+@pytest.mark.parametrize("document", ["first", "first.pdf"])
+@pytest.mark.parametrize("ocr_source", ["pdf", "docile"])
 def test_docile_download_and_dual_model_forwarding(
-    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    scripts: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    document: str,
+    ocr_source: str,
 ) -> None:
-    monkeypatch.setenv("OCR_SOURCE", "docile")
+    monkeypatch.setenv("OCR_SOURCE", ocr_source)
     monkeypatch.setenv("INFERENCE_BODY_MODEL_NAME", "body")
     monkeypatch.setenv("INFERENCE_ITEMS_MODEL_NAME", "items")
-    result = _run(scripts / "predict.sh", "first")
+    result = _run(scripts / "predict.sh", document)
     assert result.returncode == 0, result.stderr
+    ocr_check = ["check PaddleOCR"] if ocr_source == "pdf" else []
     assert result.stderr.splitlines() == [
-        "dataset download",
+        "dataset download 171adfc338fc42b5bc89d03c5f2b1b1a",
         "download body",
         "download items",
+        *ocr_check,
         "inference log",
     ]
-    assert "--full-invoice" in json.loads(result.stdout)
     args = json.loads(result.stdout)
+    assert "--full-invoice" in args
     bundle = tmp_path / "docile bundle"
-    assert args[args.index("--docile-raw") + 1] == str(bundle / "raw.parquet")
+    if ocr_source == "docile":
+        assert args[args.index("--docile-raw") + 1] == str(bundle / "raw.parquet")
+    else:
+        assert "--docile-raw" not in args
     assert args[args.index("--pdf") + 1] == str(bundle / "pdfs/first.pdf")
     assert args[args.index("--body-model-name") + 1] == "body"
     assert args[args.index("--items-model-name") + 1] == "items"
+
+
+def test_docile_bundle_is_reused_and_existing_pdf_takes_precedence(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DOCILE_TEST_DATASET_ID", "override")
+    script = scripts / "predict.sh"
+    first = _run(script, "first.pdf")
+    assert first.returncode == 0, first.stderr
+    assert "dataset download override" in first.stderr
+
+    cached = _run(script, "first.pdf")
+    assert cached.returncode == 0, cached.stderr
+    assert "dataset download" not in cached.stderr
+    assert cached.stdout == first.stdout
+
+    (tmp_path / "first.pdf").write_bytes(b"local PDF")
+    local = _run(script, "first.pdf")
+    assert local.returncode == 0, local.stderr
+    assert "dataset download" not in local.stderr
+    assert json.loads(local.stdout)[:4] == ["predict", "layoutlm", "--pdf", "first.pdf"]
+
+
+@pytest.mark.parametrize(
+    ("document", "incomplete", "error"),
+    [
+        ("first.pdf", True, "Invalid DocILE bundle"),
+        ("unknown.pdf", False, "Invoice PDF not found"),
+        ("empty.pdf", False, "Invoice PDF is empty or not readable"),
+    ],
+)
+def test_invalid_inputs_stop_prediction_after_downloads(
+    scripts: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    document: str,
+    incomplete: bool,
+    error: str,
+) -> None:
+    (tmp_path / "empty.pdf").touch()
+    if incomplete:
+        monkeypatch.setenv("INCOMPLETE_BUNDLE", "1")
+    result = _run(scripts / "predict.sh", document)
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[-3:-1] == ["download body", "download items"]
+    assert error in result.stderr.splitlines()[-1]
+    assert not result.stdout
 
 
 @pytest.mark.parametrize("role", ["body", "items"])

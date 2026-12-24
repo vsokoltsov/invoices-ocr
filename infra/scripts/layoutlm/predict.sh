@@ -4,12 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 if (( $# != 1 )); then
-    printf 'Usage: %s <pdf_path_or_docile_test_id>\n' "$0" >&2
+    printf 'Usage: %s <pdf_path_or_docile_id[.pdf]>\n' "$0" >&2
     exit 2
 fi
 
 pdf="$1"
-dataset_id="${DOCILE_TEST_DATASET_ID:-1b154ac732494dd580f0b3544b7ea5aa}"
+dataset_id="${DOCILE_TEST_DATASET_ID:-171adfc338fc42b5bc89d03c5f2b1b1a}"
 default_dir="data/interim/docile-clearml/${dataset_id}"
 dataset_dir="${DOCILE_TEST_DATA_DIR:-${default_dir}}"
 ocr_source="${OCR_SOURCE:-pdf}"
@@ -21,6 +21,44 @@ fi
 if [[ "${ocr_source}" != pdf && "${ocr_source}" != docile ]]; then
     printf 'OCR_SOURCE must be pdf or docile.\n' >&2
     exit 2
+fi
+
+docile_id=
+if [[ "${ocr_source}" == docile || ! -f "${pdf}" ]]; then
+    if [[ "${pdf}" =~ ^([[:alnum:]_-]+)(\.pdf)?$ ]]; then
+        docile_id="${BASH_REMATCH[1]}"
+        pdf="${dataset_dir}/pdfs/${docile_id}.pdf"
+    elif [[ "${ocr_source}" == docile ]]; then
+        printf 'DocILE OCR requires a DocILE document ID or PDF name.\n' >&2
+        exit 2
+    fi
+fi
+
+raw="${dataset_dir}/raw.parquet"
+if [[ -n "${docile_id}" ]] &&
+   [[ ! -d "${dataset_dir}/pdfs" || ! -f "${raw}" ]]; then
+    "${cli[@]}" python -m commands.cli datasets download clearml \
+        --dataset-id "${dataset_id}" --destination-path "${dataset_dir}" >&2
+fi
+if [[ -z "${MODEL_DIR:-}" && "${LAYOUTLM_ITEMS_ONLY:-0}" != 1 ]]; then
+    "${cli[@]}" python -m commands.cli models download-layoutlm body >&2
+    "${cli[@]}" python -m commands.cli models download-layoutlm items >&2
+fi
+
+if [[ -n "${docile_id}" ]] &&
+   [[ ! -d "${dataset_dir}/pdfs" || ! -f "${raw}" ||
+      ! -r "${raw}" || ! -s "${raw}" ]]; then
+    printf 'Invalid DocILE bundle; need pdfs/ and readable raw.parquet: %s\n' \
+        "${dataset_dir}" >&2
+    exit 1
+fi
+if [[ ! -f "${pdf}" ]]; then
+    printf 'Invoice PDF not found: %s\n' "${pdf}" >&2
+    exit 1
+fi
+if [[ ! -r "${pdf}" || ! -s "${pdf}" ]]; then
+    printf 'Invoice PDF is empty or not readable: %s\n' "${pdf}" >&2
+    exit 1
 fi
 
 options=()
@@ -59,39 +97,17 @@ if [[ -n "${TRACE_OUTPUT:-}" ]]; then
     options+=(--trace-output "${TRACE_OUTPUT}")
 fi
 
-if [[ ! -f "${pdf}" && "${pdf}" =~ ^[[:alnum:]_-]+$ ]]; then
-    pdf="${dataset_dir}/pdfs/${pdf}.pdf"
-    if [[ ! -d "${dataset_dir}/pdfs" ||
-          ! -f "${dataset_dir}/raw.parquet" ]]; then
-        "${cli[@]}" python -m commands.cli datasets download clearml \
-            --dataset-id "${dataset_id}" \
-            --destination-path "${dataset_dir}" >&2
-    fi
-elif [[ "${ocr_source}" == docile ]]; then
-    printf 'DocILE OCR requires a DocILE document ID.\n' >&2
-    exit 2
-fi
-if [[ ! -f "${pdf}" ]]; then
-    printf 'Invoice PDF not found: %s\n' "${pdf}" >&2
-    exit 1
-fi
-
 if [[ "${ocr_source}" == docile ]]; then
-    options+=(--docile-raw "${dataset_dir}/raw.parquet")
+    options+=(--docile-raw "${raw}")
 else
     check='import importlib.util as u
 missing = any(u.find_spec(n) is None for n in ("paddle", "paddleocr"))
 raise SystemExit(missing)'
-    if ! "${cli[@]}" python -c "${check}"; then
+    if ! "${cli[@]}" python -c "${check}" >&2; then
         printf '%s\n' \
             'Install PaddleOCR and the CPU or CUDA PaddlePaddle package.' >&2
         exit 1
     fi
-fi
-
-if [[ -z "${MODEL_DIR:-}" && "${LAYOUTLM_ITEMS_ONLY:-0}" != 1 ]]; then
-    "${cli[@]}" python -m commands.cli models download-layoutlm body >&2
-    "${cli[@]}" python -m commands.cli models download-layoutlm items >&2
 fi
 
 filename="${pdf##*/}"
