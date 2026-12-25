@@ -797,6 +797,34 @@ prepared = service.prepare_attachment(Path("/tmp/invoice.pdf"))
 invoice = service.predict_prepared(prepared)
 ```
 
+The grouped BIO CRF uses parallel associative prefix scans in the max-plus
+and log-sum-exp semirings. This reduces the CRF decode and marginal path from
+`O(L)` sequential token loops to `O(log L)` strides while preserving exact
+Viterbi paths and `float32` marginal posteriors. The CUDA forward pass uses
+`INFERENCE_USE_FP16=true` autocast and casts logits to `float32` before CRF
+decoding. The span decoder groups and deduplicates records without building a
+`pandas.DataFrame`.
+
+Live page preparation renders RGB `numpy` arrays in memory and passes them to
+`PaddleOCRDetector` and `LayoutLMv3ImageProcessor` without PNG round-trips.
+Set `INFERENCE_CACHE_IMAGES=false`, `INFERENCE_WARMUP_OCR=true`, and
+`INFERENCE_USE_FP16=true` for Kubernetes pods. OCR warmup loads PaddleOCR and
+runs one `64 x 64` RGB pass during `LayoutLMInferenceService.from_settings`,
+so `StartupBenchmarkRecord.steps_ms` contains
+`PaddleOCRDetector.warmup` and the first invoice does not load the backend.
+Bake PaddleOCR weights into the container image and set
+`PADDLE_PDX_CACHE_HOME=/opt/models/paddlex` and
+`PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True` to avoid runtime downloads.
+Set `PADDLEOCR_DEVICE=auto` or `cuda` so `--device` propagation selects CUDA
+when available.
+
+Use `PADDLEOCR_DET_MODEL_NAME`, `PADDLEOCR_REC_MODEL_NAME`, and
+`PADDLEOCR_ENABLE_HPI=true` to select lightweight mobile OCR models and
+high-performance inference. Set `PADDLEOCR_USE_TEXTLINE_ORIENTATION=false`
+for upright digital PDFs. The CLI exposes the same options as
+`--ocr-det-model-name`, `--ocr-rec-model-name`, `--ocr-enable-hpi`, and
+`--no-ocr-textline-orientation`.
+
 ### Frozen line-item results
 
 The frozen `v5` run `layoutlm_items_v5_20261222_190411_2` was published

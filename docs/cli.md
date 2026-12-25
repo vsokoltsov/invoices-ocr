@@ -491,6 +491,16 @@ spans before and after the confidence filter, auxiliary spans, table regions,
 and an `ocr` block with the OCR source, cache path, cache-hit status, and raw
 per-page words with confidence scores.
 
+Runtime options control latency and OCR execution. `--device` sets the
+LayoutLM device and also sets `PaddleOCRConfig.DEVICE` when the OCR device is
+`auto` and `--ocr-device` is not passed. Use `--ocr-device` to pin OCR to
+`cpu` or `cuda` independently. `--cache-images` / `--no-cache-images` select
+persistent page PNG caching or in-memory RGB pages. `--warmup-ocr` /
+`--no-warmup-ocr` select startup OCR warmup. `--fp16` / `--no-fp16` select
+CUDA FP16 autocast. OCR options include `--ocr-textline-orientation` /
+`--no-ocr-textline-orientation`, `--ocr-det-model-name`,
+`--ocr-rec-model-name`, and `--ocr-enable-hpi` / `--no-ocr-enable-hpi`.
+
 For warm multi-PDF runs, pass repeated `--pdf` options or `--pdf-dir DIR` and
 write one result per invoice with `--output-dir DIR`. Use `--trace-dir DIR`
 for matching trace files. The service loads its models once for the whole
@@ -523,7 +533,9 @@ If the default body model is not published in `ocr`, inference also checks
 or `INFERENCE_ITEMS_MODEL_NAME` to use different models.
 `predict_items.sh` defaults to `layoutlmv3-items-best` and accepts a model
 name as its second argument. Set `MODEL_DIR` to use a local checkpoint
-directory. The scripts save JSON as `<document_id>.json` or
+directory. `predict.sh` also forwards `INFERENCE_CACHE_IMAGES`,
+`INFERENCE_WARMUP_OCR`, and `INFERENCE_USE_FP16` as the matching CLI flags
+when they are set. The scripts save JSON as `<document_id>.json` or
 `<document_id>_items.json`, then print the saved file. Set `OUTPUT_PATH`
 to change the output path and `TRACE_OUTPUT` to save diagnostics. Set
 `BENCHMARK_OUTPUT` to write a new JSONL benchmark file. When the first
@@ -552,12 +564,18 @@ frozen checkpoints.
 | `INFERENCE_CACHE_DIR` | `./data/interim/inference_cache` | Store rendered pages and OCR results. |
 | `INFERENCE_BATCH_SIZE` | `8` | Set the number of windows per model batch. |
 | `INFERENCE_DEVICE` | `auto` | Select the LayoutLM device. |
+| `INFERENCE_CACHE_IMAGES` | `true` | Write cached page PNGs. `false` keeps rendered RGB pages in memory. |
+| `INFERENCE_WARMUP_OCR` | `false` | Load PaddleOCR and run one dummy pass during startup. |
+| `INFERENCE_USE_FP16` | `true` | Use CUDA FP16 autocast for model forward passes. |
 | `PADDLEOCR_LANG` | `en` | Select the PaddleOCR language. |
 | `PADDLEOCR_MIN_CONFIDENCE` | `0.30` | Set the minimum OCR score. |
 | `PADDLEOCR_USE_TEXTLINE_ORIENTATION` | `true` | Classify text-line orientation. |
 | `PADDLEOCR_DEVICE` | `auto` | Select the PaddleOCR device. |
 | `PADDLEOCR_DET_MODEL_DIR` | Empty | Use a local detection model. |
 | `PADDLEOCR_REC_MODEL_DIR` | Empty | Use a local recognition model. |
+| `PADDLEOCR_DET_MODEL_NAME` | Empty | Select a PaddleOCR detection model name. |
+| `PADDLEOCR_REC_MODEL_NAME` | Empty | Select a PaddleOCR recognition model name. |
+| `PADDLEOCR_ENABLE_HPI` | `false` | Enable PaddleOCR high-performance inference. |
 
 Set both model names for dual inference. The service uses one attachment
 preparation for both models. See the [Python service example](models/layoutlm.md#invoice-inference).

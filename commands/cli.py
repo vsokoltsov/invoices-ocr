@@ -712,30 +712,48 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
             "RENDER_DPI": args.render_dpi,
             "BATCH_SIZE": args.batch_size,
             "DEVICE": args.device,
+            "CACHE_IMAGES": args.cache_images,
+            "WARMUP_OCR": args.warmup_ocr,
+            "USE_FP16": args.fp16,
         }
     )
-    ocr = PaddleOCRConfig.model_validate(
-        {
-            **settings.PADDLEOCR.model_dump(),
-            "LANG": args.ocr_lang,
-            "MIN_CONFIDENCE": args.ocr_min_confidence,
-        }
-    )
+    ocr_values = {
+        **settings.PADDLEOCR.model_dump(),
+        "LANG": args.ocr_lang,
+        "MIN_CONFIDENCE": args.ocr_min_confidence,
+        "USE_TEXTLINE_ORIENTATION": args.ocr_textline_orientation,
+        "DET_MODEL_NAME": args.ocr_det_model_name,
+        "REC_MODEL_NAME": args.ocr_rec_model_name,
+        "ENABLE_HPI": args.ocr_enable_hpi,
+    }
+    if args.ocr_device is not None:
+        ocr_values["DEVICE"] = args.ocr_device
+    elif settings.PADDLEOCR.DEVICE == LayoutLMDevice.AUTO:
+        ocr_values["DEVICE"] = args.device
+    ocr = PaddleOCRConfig.model_validate(ocr_values)
     observer = JsonlBenchmarkObserver(benchmark) if benchmark is not None else None
     try:
-        service_options = {
-            "checkpoint_dir": checkpoint_dir,
-            "docile_raw": raw,
-            "refresh_model": args.refresh_model,
-            "refresh_ocr": args.refresh_ocr,
-        }
-        if observer is not None:
-            service_options["observer"] = observer
+        active_settings = settings.model_copy(
+            update={"INFERENCE": inference, "PADDLEOCR": ocr}
+        )
         with redirect_stdout(sys.stderr):
-            service = LayoutLMInferenceService.from_settings(
-                settings.model_copy(update={"INFERENCE": inference, "PADDLEOCR": ocr}),
-                **service_options,
-            )
+            if observer is not None:
+                service = LayoutLMInferenceService.from_settings(
+                    active_settings,
+                    checkpoint_dir=checkpoint_dir,
+                    docile_raw=raw,
+                    refresh_model=args.refresh_model,
+                    refresh_ocr=args.refresh_ocr,
+                    observer=observer,
+                )
+            else:
+                service = LayoutLMInferenceService.from_settings(
+                    active_settings,
+                    checkpoint_dir=checkpoint_dir,
+                    docile_raw=raw,
+                    refresh_model=args.refresh_model,
+                    refresh_ocr=args.refresh_ocr,
+                )
             if batch:
                 assert output_dir is not None
                 for pdf in pdfs:
@@ -833,9 +851,46 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layoutlm.add_argument("--refresh-model", action="store_true")
     layoutlm.add_argument("--refresh-ocr", action="store_true")
     layoutlm.add_argument("--render-dpi", type=int, default=inference.RENDER_DPI)
+    layoutlm.add_argument(
+        "--cache-images",
+        action=argparse.BooleanOptionalAction,
+        default=inference.CACHE_IMAGES,
+    )
+    layoutlm.add_argument(
+        "--warmup-ocr",
+        action=argparse.BooleanOptionalAction,
+        default=inference.WARMUP_OCR,
+    )
+    layoutlm.add_argument(
+        "--fp16",
+        action=argparse.BooleanOptionalAction,
+        default=inference.USE_FP16,
+    )
     layoutlm.add_argument("--ocr-lang", default=settings.PADDLEOCR.LANG)
     layoutlm.add_argument(
         "--ocr-min-confidence", type=float, default=settings.PADDLEOCR.MIN_CONFIDENCE
+    )
+    layoutlm.add_argument(
+        "--ocr-device",
+        type=LayoutLMDevice,
+        choices=list(LayoutLMDevice),
+        default=None,
+    )
+    layoutlm.add_argument(
+        "--ocr-textline-orientation",
+        action=argparse.BooleanOptionalAction,
+        default=settings.PADDLEOCR.USE_TEXTLINE_ORIENTATION,
+    )
+    layoutlm.add_argument(
+        "--ocr-det-model-name", default=settings.PADDLEOCR.DET_MODEL_NAME
+    )
+    layoutlm.add_argument(
+        "--ocr-rec-model-name", default=settings.PADDLEOCR.REC_MODEL_NAME
+    )
+    layoutlm.add_argument(
+        "--ocr-enable-hpi",
+        action=argparse.BooleanOptionalAction,
+        default=settings.PADDLEOCR.ENABLE_HPI,
     )
     layoutlm.add_argument(
         "--docile-raw", type=Path, help="Use OCR from a local DocILE bundle"

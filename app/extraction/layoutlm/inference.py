@@ -48,6 +48,14 @@ from app.pipelines.device import DeviceSelector
 PREDICTION_CONTRACT = "layoutlm-inference-v2"
 WINDOW_STRIDE = 128
 MODEL_INPUTS = ("input_ids", "attention_mask", "bbox")
+_ORIGINAL_CACHE_RENDER = PdfPageCache.render
+_ORIGINAL_DETECT_RENDERED = PaddleOCRDetector.detect_rendered
+
+
+def _is_original_method(method: object, original: object) -> bool:
+    """Report whether a bound method still uses the class implementation."""
+    bound = getattr(method, "__func__", None)
+    return (bound if bound is not None else method) is original
 
 
 class ClearMLModelCache:
@@ -299,6 +307,7 @@ class InvoiceAttachmentPreprocessor:
         render_dpi: int = 300,
         docile_raw: Path | None = None,
         refresh_ocr: bool = False,
+        persist_images: bool = True,
     ) -> None:
         """Use one processor per checkpoint input size."""
         self.cache = cache
@@ -307,6 +316,7 @@ class InvoiceAttachmentPreprocessor:
         self.render_dpi = render_dpi
         self.docile_raw = docile_raw
         self.refresh_ocr = refresh_ocr
+        self.persist_images = persist_images
         self._reading_order = OCRReadingOrder(row_tolerance=0.5)
         self._xy_cut = XYCut(min_gap_x=0.04, min_gap_y=0.03)
 
@@ -322,8 +332,27 @@ class InvoiceAttachmentPreprocessor:
             if timing is not None
             else nullcontext()
         )
-        with render_context:
-            image_paths = self.cache.render(pdf_path, self.render_dpi)
+        legacy = not _is_original_method(
+            self.cache.render, _ORIGINAL_CACHE_RENDER
+        ) or not _is_original_method(
+            self.detector.detect_rendered, _ORIGINAL_DETECT_RENDERED
+        )
+        entry_dir: Path | None = None
+        rendered_pages = None
+        if legacy:
+            with render_context:
+                image_paths = self.cache.render(pdf_path, self.render_dpi)
+        else:
+            with render_context:
+                entry_dir = self.cache.cache_entry_dir(pdf_path, self.render_dpi)
+                rendered_pages = self.cache.render_pages(
+                    pdf_path,
+                    self.render_dpi,
+                    persist_images=self.persist_images,
+                )
+            image_paths = tuple(
+                page.path for page in rendered_pages if page.path is not None
+            )
         detections_by_page: dict[int, dict] = {}
         if self.docile_raw is None:
             detect_context = (
@@ -333,11 +362,21 @@ class InvoiceAttachmentPreprocessor:
             )
             self.detector.timing_tracker = timing
             with detect_context:
-                detections, cache_path, cache_hit = (
-                    self.detector.detect_rendered_with_status(
-                        image_paths, self.render_dpi, refresh=self.refresh_ocr
+                if legacy:
+                    detections, cache_path, cache_hit = (
+                        self.detector.detect_rendered_with_status(
+                            image_paths, self.render_dpi, refresh=self.refresh_ocr
+                        )
                     )
-                )
+                else:
+                    assert rendered_pages is not None
+                    detections, cache_path, cache_hit = (
+                        self.detector.detect_pages_with_status(
+                            rendered_pages,
+                            cache_dir=entry_dir,
+                            refresh=self.refresh_ocr,
+                        )
+                    )
             ocr_source = "paddleocr"
             source_words = {
                 page.page: [
@@ -410,7 +449,8 @@ class InvoiceAttachmentPreprocessor:
         pixels: dict[int, list[torch.Tensor]] = {
             size: [] for size in self.image_processors
         }
-        for page, path in enumerate(image_paths):
+        page_count = len(image_paths) if legacy else len(rendered_pages or ())
+        for page in range(page_count):
             reading_context = (
                 timing.measure("OCRReadingOrder", "build")
                 if timing is not None
@@ -437,35 +477,39 @@ class InvoiceAttachmentPreprocessor:
                 block_words = self._xy_cut.reorder_words({"text_with_boxes": words})
             row_pages.append(self._page_record(pdf_path, page, words))
             block_pages.append(self._page_record(pdf_path, page, block_words))
-            with Image.open(path) as source:
-                image = source.convert("RGB")
-                if self.docile_raw is not None:
-                    detections_by_page[page] = {
-                        "page": page,
-                        "width": source.width,
-                        "height": source.height,
-                        "dpi": self.render_dpi,
-                        "words": [
-                            {
-                                "text": word.text,
-                                "bbox": list(word.bbox),
-                                "confidence": word.confidence,
-                            }
-                            for word in source_words.get(page, [])
-                        ],
-                    }
-                for size, processor in self.image_processors.items():
-                    preprocess_context = (
-                        timing.measure("LayoutLMv3ImageProcessor", "preprocess")
-                        if timing is not None
-                        else nullcontext()
+            if rendered_pages is not None:
+                rendered = rendered_pages[page]
+                image = rendered.rgb
+                width, height = rendered.width, rendered.height
+            else:
+                with Image.open(image_paths[page]) as source:
+                    width, height = source.size
+                    image = source.convert("RGB")
+            if self.docile_raw is not None:
+                detections_by_page[page] = {
+                    "page": page,
+                    "width": width,
+                    "height": height,
+                    "dpi": self.render_dpi,
+                    "words": [
+                        {
+                            "text": word.text,
+                            "bbox": list(word.bbox),
+                            "confidence": word.confidence,
+                        }
+                        for word in source_words.get(page, [])
+                    ],
+                }
+            for size, processor in self.image_processors.items():
+                preprocess_context = (
+                    timing.measure("LayoutLMv3ImageProcessor", "preprocess")
+                    if timing is not None
+                    else nullcontext()
+                )
+                with preprocess_context:
+                    pixels[size].append(
+                        processor(images=image, return_tensors="pt")["pixel_values"][0]
                     )
-                    with preprocess_context:
-                        pixels[size].append(
-                            processor(images=image, return_tensors="pt")[
-                                "pixel_values"
-                            ][0]
-                        )
         return PreparedInvoiceAttachment(
             pdf_path,
             image_paths,
@@ -510,8 +554,9 @@ class LayoutLMInferenceService:
         *,
         batch_size: int = 8,
         observer: InferenceObserver | None = None,
+        use_fp16: bool = True,
     ) -> None:
-        """Set the warm models, observer, and window batch size."""
+        """Set the warm models, observer, window batch size, and autocast mode."""
         if not models or len({model.line_items_only for model in models}) != len(
             models
         ):
@@ -521,6 +566,7 @@ class LayoutLMInferenceService:
         self.models = models
         self.preprocessor = preprocessor
         self.batch_size = batch_size
+        self.use_fp16 = use_fp16
         self.observer: InferenceObserver = observer or NullInferenceObserver()
 
     @classmethod
@@ -533,6 +579,7 @@ class LayoutLMInferenceService:
         refresh_model: bool = False,
         refresh_ocr: bool = False,
         observer: InferenceObserver | None = None,
+        warmup_ocr: bool = False,
     ) -> "LayoutLMInferenceService":
         """Load the models once for repeated invoice predictions.
 
@@ -542,6 +589,7 @@ class LayoutLMInferenceService:
             docile_raw: Optional raw.parquet with OCR for the matching DocILE PDFs.
             refresh_model: Replace cached published bundles at startup.
             refresh_ocr: Run OCR again when preparing an attachment with cached words.
+            warmup_ocr: Load OCR and run one dummy pass before the first invoice.
 
         Raises:
             ValueError: A model pair is incomplete or its processor settings
@@ -628,6 +676,30 @@ class LayoutLMInferenceService:
             if len(models) == 2
             else ("line_items" if models[0].line_items_only else "body")
         )
+        service = cls(
+            tuple(models),
+            InvoiceAttachmentPreprocessor(
+                cache,
+                detector,
+                processors,
+                render_dpi=cfg.RENDER_DPI,
+                docile_raw=docile_raw,
+                refresh_ocr=refresh_ocr,
+                persist_images=cfg.CACHE_IMAGES,
+            ),
+            batch_size=cfg.BATCH_SIZE,
+            observer=active_observer,
+            use_fp16=cfg.USE_FP16,
+        )
+        if docile_raw is None and (warmup_ocr or cfg.WARMUP_OCR):
+            warmup_started = perf_counter()
+            service.warmup()
+            startup_steps.append(
+                (
+                    "PaddleOCRDetector.warmup",
+                    (perf_counter() - warmup_started) * 1000.0,
+                )
+            )
         startup_steps_ms = {}
         for key, elapsed in startup_steps:
             startup_steps_ms[key] = startup_steps_ms.get(key, 0.0) + elapsed
@@ -641,19 +713,7 @@ class LayoutLMInferenceService:
                 total_ms=(perf_counter() - startup_started) * 1000.0,
             )
         )
-        return cls(
-            tuple(models),
-            InvoiceAttachmentPreprocessor(
-                cache,
-                detector,
-                processors,
-                render_dpi=cfg.RENDER_DPI,
-                docile_raw=docile_raw,
-                refresh_ocr=refresh_ocr,
-            ),
-            batch_size=cfg.BATCH_SIZE,
-            observer=active_observer,
-        )
+        return service
 
     @staticmethod
     def _image_options(processor: LayoutLMv3ImageProcessor) -> tuple:
@@ -671,6 +731,10 @@ class LayoutLMInferenceService:
                 "image_std",
             )
         )
+
+    def warmup(self) -> float:
+        """Load OCR and run one dummy pass during pod startup."""
+        return self.preprocessor.detector.warmup()
 
     def prepare_attachment(self, pdf_path: Path) -> PreparedInvoiceAttachment:
         """Prepare the PDF once for all warm models."""
@@ -789,7 +853,7 @@ class LayoutLMInferenceService:
                     pdf_path=str(prepared.pdf_path),
                     mode=mode,
                     device=str(self.models[0].device),
-                    page_count=len(prepared.image_paths),
+                    page_count=len(prepared.row_pages),
                     word_count=sum(len(page["words"]) for page in prepared.row_pages),
                     ocr_source=prepared.ocr_source,
                     ocr_cache_hit=prepared.ocr_cache_hit,
@@ -887,7 +951,13 @@ class LayoutLMInferenceService:
                 else nullcontext()
             )
             with forward_context:
-                logits = loaded.model(**inputs)
+                with torch.autocast(
+                    device_type="cuda",
+                    dtype=torch.float16,
+                    enabled=self._autocast_enabled(loaded.device),
+                ):
+                    logits = loaded.model(**inputs)
+                logits = logits.float()
             if window_counts is not None:
                 window_counts[role] = window_counts.get(role, 0) + len(samples)
             yield InferenceWindowBatch(
@@ -896,6 +966,10 @@ class LayoutLMInferenceService:
                 torch.stack([sample["word_ids"] for sample in samples]),
                 page_indices,
             )
+
+    def _autocast_enabled(self, device: torch.device) -> bool:
+        """Enable half-precision CUDA autocast only when requested."""
+        return self.use_fp16 and device.type == "cuda"
 
     def _validate_trace_output(self, target: Path, pdf_path: Path) -> None:
         """Protect source files and shared cache paths from trace writes."""

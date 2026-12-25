@@ -103,6 +103,24 @@ fi
 if [[ -n "${DEVICE:-}" ]]; then
     options+=(--device "${DEVICE}")
 fi
+if [[ -n "${INFERENCE_CACHE_IMAGES:-}" ]]; then
+    case "${INFERENCE_CACHE_IMAGES}" in
+        true|TRUE|True|1|yes|YES) options+=(--cache-images) ;;
+        false|FALSE|False|0|no|NO) options+=(--no-cache-images) ;;
+    esac
+fi
+if [[ -n "${INFERENCE_WARMUP_OCR:-}" ]]; then
+    case "${INFERENCE_WARMUP_OCR}" in
+        true|TRUE|True|1|yes|YES) options+=(--warmup-ocr) ;;
+        false|FALSE|False|0|no|NO) options+=(--no-warmup-ocr) ;;
+    esac
+fi
+if [[ -n "${INFERENCE_USE_FP16:-}" ]]; then
+    case "${INFERENCE_USE_FP16}" in
+        true|TRUE|True|1|yes|YES) options+=(--fp16) ;;
+        false|FALSE|False|0|no|NO) options+=(--no-fp16) ;;
+    esac
+fi
 if [[ -n "${TRACE_OUTPUT:-}" && "${is_directory}" == 0 ]]; then
     options+=(--trace-output "${TRACE_OUTPUT}")
 fi

@@ -2,7 +2,7 @@
 
 from app.detection.paddleocr.cache import PdfPageCache
 from app.detection.paddleocr.engine import PaddleOCRDetector
-from app.detection.paddleocr.models import DetectedPage, DetectedWord
+from app.detection.paddleocr.models import DetectedPage, DetectedWord, RenderedPage
 from app.detection.paddleocr.postprocess import PaddleWordSplitter
 
 __all__ = [
@@ -11,4 +11,5 @@ __all__ = [
     "PaddleOCRDetector",
     "PaddleWordSplitter",
     "PdfPageCache",
+    "RenderedPage",
 ]

@@ -1,7 +1,8 @@
 """Linear-chain BIO CRF for grouped LayoutLM heads."""
 
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager
 from typing import NamedTuple
 
 import torch
@@ -367,6 +368,78 @@ class GroupedBIOCRF(nn.Module):
         return predictions
 
     @staticmethod
+    def _scan_max_plus(potentials: torch.Tensor) -> torch.Tensor:
+        """Compute inclusive max-plus prefix products of square matrices."""
+        _, steps, _, _ = potentials.shape
+        prefixes = potentials
+        offset = 1
+        while offset < steps:
+            combined = (
+                (
+                    prefixes[:, :-offset].unsqueeze(-1)
+                    + prefixes[:, offset:].unsqueeze(-3)
+                )
+                .max(dim=-2)
+                .values
+            )
+            prefixes = torch.cat((prefixes[:, :offset], combined), dim=1)
+            offset *= 2
+        return prefixes
+
+    @staticmethod
+    def _scan_log_semiring(potentials: torch.Tensor) -> torch.Tensor:
+        """Compute inclusive log-semiring prefix products of square matrices."""
+        _, steps, _, _ = potentials.shape
+        prefixes = potentials
+        offset = 1
+        while offset < steps:
+            combined = torch.logsumexp(
+                prefixes[:, :-offset].unsqueeze(-1)
+                + prefixes[:, offset:].unsqueeze(-3),
+                dim=-2,
+            )
+            prefixes = torch.cat((prefixes[:, :offset], combined), dim=1)
+            offset *= 2
+        return prefixes
+
+    @staticmethod
+    def _scan_potentials(
+        emissions: torch.Tensor,
+        mask: torch.Tensor,
+        transitions: torch.Tensor,
+        identity: torch.Tensor,
+    ) -> torch.Tensor:
+        """Build transition-plus-emission matrices with identity padding."""
+        potentials = transitions.unsqueeze(0).unsqueeze(0) + emissions[:, 1:].unsqueeze(
+            2
+        )
+        return torch.where(mask[:, 1:, None, None], potentials, identity)
+
+    @staticmethod
+    def _max_plus_identity(num_labels: int, reference: torch.Tensor) -> torch.Tensor:
+        """Return the max-plus identity matrix on the reference device."""
+        identity = torch.zeros(
+            (num_labels, num_labels), dtype=reference.dtype, device=reference.device
+        )
+        return identity.masked_fill(
+            ~torch.eye(num_labels, dtype=torch.bool, device=reference.device),
+            -torch.inf,
+        )
+
+    @staticmethod
+    def _log_semiring_identity(
+        num_labels: int, reference: torch.Tensor
+    ) -> torch.Tensor:
+        """Return the log-semiring identity matrix on the reference device."""
+        identity = torch.zeros(
+            (num_labels, num_labels), dtype=reference.dtype, device=reference.device
+        )
+        return identity.masked_fill(
+            ~torch.eye(num_labels, dtype=torch.bool, device=reference.device),
+            -torch.inf,
+        )
+
+    @staticmethod
     def _batched_viterbi(
         emissions: torch.Tensor,
         mask: torch.Tensor,
@@ -376,28 +449,40 @@ class GroupedBIOCRF(nn.Module):
     ) -> list[list[int]]:
         """Return the best local label sequence for each packed batch item."""
         n_seq, max_len, num_labels = emissions.shape
-        scores = emissions[:, 0].masked_fill(~allowed_start.unsqueeze(0), -torch.inf)
-        backpointers = torch.empty(
-            (n_seq, max_len, num_labels), dtype=torch.long, device=emissions.device
-        )
-        for position in range(1, max_len):
-            candidates = scores.unsqueeze(2) + transitions.unsqueeze(0)
-            best_scores, best_previous = candidates.max(dim=1)
-            next_scores = best_scores + emissions[:, position]
-            step_mask = mask[:, position].unsqueeze(1)
-            scores = torch.where(step_mask, next_scores, scores)
-            backpointers[:, position] = best_previous
+        start = emissions[:, 0].masked_fill(~allowed_start.unsqueeze(0), -torch.inf)
+        if max_len == 1:
+            all_scores = start.unsqueeze(1)
+            backpointers = torch.empty(
+                (n_seq, 0, num_labels), dtype=torch.long, device=emissions.device
+            )
+        else:
+            identity = GroupedBIOCRF._max_plus_identity(num_labels, emissions)
+            potentials = GroupedBIOCRF._scan_potentials(
+                emissions, mask, transitions, identity
+            )
+            prefixes = GroupedBIOCRF._scan_max_plus(potentials)
+            prefix_scores = (start[:, None, :, None] + prefixes).max(dim=2).values
+            all_scores = torch.cat((start.unsqueeze(1), prefix_scores), dim=1)
+            backpointers = (
+                all_scores[:, :-1].unsqueeze(3)
+                + transitions.view(1, 1, num_labels, num_labels)
+            ).argmax(dim=2)
 
-        last_tags = scores.argmax(dim=1).tolist()
+        lengths_tensor = torch.tensor(
+            lengths, dtype=torch.long, device=emissions.device
+        )
+        rows = torch.arange(n_seq, device=emissions.device)
+        last_tags = all_scores[rows, lengths_tensor - 1].argmax(dim=1).tolist()
         bp_cpu = backpointers.cpu().tolist()
         paths: list[list[int]] = []
         for batch_index, seq_len in enumerate(lengths):
             tag = last_tags[batch_index]
             path = [tag]
-            seq_bp = bp_cpu[batch_index]
-            for position in range(seq_len - 1, 0, -1):
-                tag = seq_bp[position][tag]
-                path.append(tag)
+            if seq_len > 1:
+                seq_bp = bp_cpu[batch_index]
+                for position in range(seq_len - 1, 0, -1):
+                    tag = seq_bp[position - 1][tag]
+                    path.append(tag)
             path.reverse()
             paths.append(path)
         return paths
@@ -459,6 +544,106 @@ class GroupedBIOCRF(nn.Module):
             ] = local_probs[row_idx, dst_col]
         return probabilities
 
+    @torch.no_grad()
+    def decode_and_marginals(
+        self,
+        emissions: torch.Tensor,
+        word_ids: torch.Tensor,
+        *,
+        decode_o_bias: Sequence[float] | None = None,
+        marginal_o_bias: Sequence[float] | None = None,
+        phase_context: Callable[[str], AbstractContextManager[None]] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Decode paths and marginals while packing each head's words once.
+
+        Args:
+            emissions: Global label scores with shape [batch, heads, tokens, labels].
+            word_ids: OCR word IDs with shape [batch, tokens].
+            decode_o_bias: Optional per-head O emission bias for decoding.
+            marginal_o_bias: Optional per-head O emission bias for marginals.
+            phase_context: Optional factory for timing decode and marginal phases.
+
+        Returns:
+            Decoded global label IDs and global marginal probabilities.
+
+        Raises:
+            ValueError: Emission and word ID shapes do not align, or o_bias is invalid.
+        """
+        if emissions.ndim != 4 or word_ids.ndim != 2:
+            raise ValueError("Grouped CRF decoding expects [B,H,T,C] and [B,T]")
+        if (
+            emissions.shape[0] != word_ids.shape[0]
+            or emissions.shape[2] != word_ids.shape[1]
+        ):
+            raise ValueError("CRF emissions and word IDs do not align")
+
+        decode_bias = (
+            self._validate_o_bias(decode_o_bias, len(self.head_label_ids))
+            if decode_o_bias is not None
+            else self.o_bias
+        )
+        marginal_bias = (
+            self._validate_o_bias(marginal_o_bias, len(self.head_label_ids))
+            if marginal_o_bias is not None
+            else self.o_bias
+        )
+        emissions_fp32 = emissions.float()
+        device = emissions.device
+        predictions = torch.zeros(emissions.shape[:3], dtype=torch.long, device=device)
+        probabilities = torch.zeros_like(emissions_fp32)
+        packed_heads: list[tuple[int, _PackedHead]] = []
+
+        def run_decode() -> None:
+            packed_heads.extend(self._pack_word_emissions(emissions_fp32, word_ids))
+            for head_index, packed in packed_heads:
+                packed_emissions, packed_mask, rows, columns, _, _ = packed
+                if decode_bias is not None and decode_bias[head_index] != 0.0:
+                    packed_emissions = packed_emissions.clone()
+                    packed_emissions[..., 0] -= decode_bias[head_index]
+                lengths_cpu = packed_mask.sum(dim=1).tolist()
+                global_ids_tuple = self.head_label_ids[head_index]
+                paths = self._batched_viterbi(
+                    packed_emissions,
+                    packed_mask,
+                    lengths_cpu,
+                    self._scores(head_index),
+                    self._allowed_starts(head_index),
+                )
+                flat_global = [global_ids_tuple[tag] for path in paths for tag in path]
+                predictions[rows, head_index, columns] = torch.tensor(
+                    flat_global, dtype=torch.long, device=device
+                )
+
+        def run_marginals() -> None:
+            for head_index, packed in packed_heads:
+                packed_emissions, packed_mask, rows, columns, row_idx, dst_col = packed
+                if marginal_bias is not None and marginal_bias[head_index] != 0.0:
+                    packed_emissions = packed_emissions.clone()
+                    packed_emissions[..., 0] -= marginal_bias[head_index]
+                global_ids = self.get_buffer(f"global_ids_{head_index}")
+                local_probs = self._batched_marginals(
+                    packed_emissions,
+                    packed_mask,
+                    self._scores(head_index).float(),
+                    self._allowed_starts(head_index),
+                )
+                probabilities[
+                    rows.unsqueeze(1),
+                    head_index,
+                    columns.unsqueeze(1),
+                    global_ids.unsqueeze(0),
+                ] = local_probs[row_idx, dst_col]
+
+        if phase_context is None:
+            run_decode()
+            run_marginals()
+        else:
+            with phase_context("decode"):
+                run_decode()
+            with phase_context("span_marginals"):
+                run_marginals()
+        return predictions, probabilities
+
     def _pack_word_emissions(
         self,
         emissions: torch.Tensor,
@@ -507,38 +692,31 @@ class GroupedBIOCRF(nn.Module):
         """Compute forward-backward marginal posteriors for packed sequences."""
         n_seq, max_len, num_labels = emissions.shape
         zeros = emissions.new_zeros((n_seq, num_labels))
+        start = emissions[:, 0].masked_fill(~allowed_start.unsqueeze(0), -torch.inf)
+        if max_len == 1:
+            posteriors = start.softmax(dim=-1).unsqueeze(1)
+            return torch.where(
+                mask.unsqueeze(-1), posteriors, torch.zeros_like(posteriors)
+            )
 
-        alpha_list: list[torch.Tensor] = [zeros] * max_len
-        alpha_list[0] = emissions[:, 0].masked_fill(
-            ~allowed_start.unsqueeze(0), -torch.inf
+        identity = GroupedBIOCRF._log_semiring_identity(num_labels, emissions)
+        potentials = GroupedBIOCRF._scan_potentials(
+            emissions, mask, transitions, identity
         )
-        for position in range(1, max_len):
-            step = (
-                torch.logsumexp(
-                    alpha_list[position - 1].unsqueeze(2) + transitions.unsqueeze(0),
-                    dim=1,
-                )
-                + emissions[:, position]
-            )
-            step_mask = mask[:, position].unsqueeze(1)
-            alpha_list[position] = torch.where(
-                step_mask, step, alpha_list[position - 1]
-            )
-
-        beta_list: list[torch.Tensor] = [zeros] * max_len
-        for position in range(max_len - 2, -1, -1):
-            step = torch.logsumexp(
-                transitions.unsqueeze(0)
-                + emissions[:, position + 1].unsqueeze(1)
-                + beta_list[position + 1].unsqueeze(1),
-                dim=2,
-            )
-            step_mask = mask[:, position + 1].unsqueeze(1)
-            beta_list[position] = torch.where(step_mask, step, zeros)
-
-        log_unnormalized = torch.stack(alpha_list, dim=1) + torch.stack(
-            beta_list, dim=1
+        reverse_potentials = potentials.flip(1).transpose(-1, -2)
+        scanned = GroupedBIOCRF._scan_log_semiring(
+            torch.cat((potentials, reverse_potentials), dim=0)
         )
+        forward_prefixes = scanned[:n_seq]
+        reverse_prefixes = scanned[n_seq:]
+
+        alpha_rest = (start[:, None, :, None] + forward_prefixes).logsumexp(dim=2)
+        alpha = torch.cat((start.unsqueeze(1), alpha_rest), dim=1)
+
+        suffixes = reverse_prefixes.transpose(-1, -2).flip(1)
+        beta = torch.cat((suffixes.logsumexp(dim=-1), zeros.unsqueeze(1)), dim=1)
+
+        log_unnormalized = alpha + beta
         posteriors = log_unnormalized.softmax(dim=-1)
         return torch.where(mask.unsqueeze(-1), posteriors, torch.zeros_like(posteriors))
 
@@ -548,6 +726,17 @@ def line_item_span_bias(bias: tuple[float, ...] | None) -> tuple[float, ...] | N
     if bias is None or all(value >= 0.0 for value in bias):
         return None
     return tuple(max(0.0, value) for value in bias)
+
+
+def span_marginal_bias(
+    crf: GroupedBIOCRF | None, *, line_items: bool
+) -> tuple[float, ...] | None:
+    """Return a marginal override only when a line-item bias is negative."""
+    if crf is None:
+        return None
+    if line_items:
+        return line_item_span_bias(crf.o_bias)
+    return None
 
 
 def span_marginals(
@@ -560,6 +749,7 @@ def span_marginals(
     """Keep the negative line-item bias in decoding only."""
     if crf is None:
         return None
-    if line_items and (bias := line_item_span_bias(crf.o_bias)) is not None:
-        return crf.marginals(logits, word_ids, o_bias=bias)
-    return crf.marginals(logits, word_ids)
+    bias = span_marginal_bias(crf, line_items=line_items)
+    if bias is None:
+        return crf.marginals(logits, word_ids)
+    return crf.marginals(logits, word_ids, o_bias=bias)

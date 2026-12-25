@@ -77,6 +77,9 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "OCR_SOURCE",
         "TRACE_OUTPUT",
         "DEVICE",
+        "INFERENCE_CACHE_IMAGES",
+        "INFERENCE_WARMUP_OCR",
+        "INFERENCE_USE_FP16",
     ):
         monkeypatch.delenv(option, raising=False)
     monkeypatch.setenv("DOCILE_TEST_DATA_DIR", str(tmp_path / "docile bundle"))
@@ -492,3 +495,17 @@ def test_evaluate_scripts_download_missing_clearml_inputs(
         ]
         assert expected_model in calls[0]
         assert expected_xy_cut in calls[2]
+
+
+def test_predict_script_forwards_inference_runtime_flags(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INFERENCE_CACHE_IMAGES", "false")
+    monkeypatch.setenv("INFERENCE_WARMUP_OCR", "true")
+    monkeypatch.setenv("INFERENCE_USE_FP16", "false")
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+    assert result.returncode == 0, result.stderr
+    args = json.loads(result.stdout)
+    assert "--no-cache-images" in args
+    assert "--warmup-ocr" in args
+    assert "--no-fp16" in args

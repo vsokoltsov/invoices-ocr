@@ -163,3 +163,62 @@ def test_crf_applies_task_bias_to_confidence(
     assert span["confidence"] == pytest.approx(
         crf.marginals(logits, word_ids, o_bias=expected_bias)[0, 0, 0, label].item()
     )
+
+
+class _StepObserver:
+    """Collect timing steps during window decoding."""
+
+    def __init__(self) -> None:
+        self.steps = []
+
+    def on_startup(self, record) -> None:
+        return None
+
+    def on_step(self, document_id, timing) -> None:
+        self.steps.append(timing)
+
+    def on_invoice(self, record) -> None:
+        return None
+
+
+def test_inference_timers_materialize_field_windows_and_collect_words() -> None:
+    from app.extraction.layoutlm.benchmark import DocumentTimingTracker
+
+    schema = grouped_training_schema(InvoiceLabelSchema(FIELD_TO_ENTITY))
+    layout = FieldHeadLayout.from_schema(schema, ClassifierMode.GROUPED)
+    crf = GroupedBIOCRF(
+        [list(layout.label_ids_for_head(head)) for head in range(layout.num_heads)],
+        schema.id2label,
+    )
+    inspector = LayoutLMDocumentInspector(schema, crf=crf)
+    word_ids = torch.tensor([[0, 1]])
+    logits = _window_logits(layout, word_ids)
+    pages = [
+        {
+            "document_id": "invoice",
+            "page": 0,
+            "words": ["100.00", "200.00"],
+            "boxes": [[100, 100, 200, 120], [100, 150, 200, 170]],
+        }
+    ]
+    batch = InferenceWindowBatch(logits, torch.zeros(logits.shape[:-1]), word_ids, (0,))
+    observer = _StepObserver()
+    tracker = DocumentTimingTracker(observer, document_id="invoice")
+    inspector.decode_windows(
+        [batch],
+        pages,
+        layout,
+        use_crf=True,
+        o_bias=None,
+        timing=tracker,
+        timing_role="body",
+    )
+    for key in (
+        "body.GroupedBIOCRF.decode",
+        "body.GroupedBIOCRF.span_marginals",
+        "body.FieldWindow.from_batch",
+        "body.LayoutLMDocumentInspector.collect_words",
+        "body.LayoutLMSpanDecoder.decode",
+    ):
+        assert key in tracker.steps_ms
+        assert tracker.steps_ms[key] > 0.0

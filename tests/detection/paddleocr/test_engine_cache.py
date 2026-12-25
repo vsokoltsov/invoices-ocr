@@ -3,12 +3,18 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pymupdf
 import pytest
+import torch
 from PIL import Image
 
 from app.config import PaddleOCRConfig
-from app.detection.paddleocr import PaddleOCRDetector, PdfPageCache
+from app.detection.paddleocr import (
+    PaddleOCRDetector,
+    PdfPageCache,
+    RenderedPage,
+)
 
 
 class FakePaddleOCR:
@@ -176,3 +182,179 @@ def test_legacy_backend_uses_legacy_model_and_orientation_options(
     detector = PaddleOCRDetector(config, PdfPageCache(tmp_path / "cache"))
 
     assert detector.detect_pdf(pdf)[0].words[0].text == "Widget"
+
+
+def test_render_pages_matches_persisted_pixels_without_png_writes(
+    tmp_path: Path,
+) -> None:
+    pdf = _make_pdf(tmp_path / "invoice.pdf", "Invoice")
+    persisted = PdfPageCache(tmp_path / "persisted")
+    memory = PdfPageCache(tmp_path / "memory")
+
+    with_paths = persisted.render_pages(pdf, persist_images=True)
+    without_paths = memory.render_pages(pdf, persist_images=False)
+    cached = persisted.render_pages(pdf, persist_images=True)
+
+    assert len(with_paths) == len(without_paths) == len(cached) == 1
+    persisted_page, memory_page, cached_page = (
+        with_paths[0],
+        without_paths[0],
+        cached[0],
+    )
+    assert persisted_page.path is not None and persisted_page.path.is_file()
+    assert cached_page.path == persisted_page.path
+    assert memory_page.path is None
+    assert memory_page.rgb.dtype == np.uint8
+    assert memory_page.rgb.flags["C_CONTIGUOUS"]
+    assert (memory_page.height, memory_page.width) == (
+        memory_page.rgb.shape[0],
+        memory_page.rgb.shape[1],
+    )
+    np.testing.assert_array_equal(memory_page.rgb, persisted_page.rgb)
+    np.testing.assert_array_equal(cached_page.rgb, persisted_page.rgb)
+    assert list(persisted.cache_dir.rglob("*.png"))
+    assert not list(memory.cache_dir.rglob("*.png"))
+
+
+def _install_modern_backend(monkeypatch: pytest.MonkeyPatch):
+    setups: list[dict] = []
+    predictions: list[tuple[object, bool]] = []
+
+    class Backend:
+        def __init__(
+            self,
+            *,
+            lang: str,
+            use_doc_unwarping: bool,
+            use_doc_orientation_classify: bool,
+            use_textline_orientation: bool,
+            device: str,
+            text_detection_model_name: str,
+            text_recognition_model_name: str,
+            enable_hpi: bool,
+        ) -> None:
+            setups.append(
+                {
+                    "lang": lang,
+                    "device": device,
+                    "text_detection_model_name": text_detection_model_name,
+                    "text_recognition_model_name": text_recognition_model_name,
+                    "enable_hpi": enable_hpi,
+                }
+            )
+
+        def predict(self, images, *, return_word_box: bool) -> list:
+            predictions.append((images, return_word_box))
+            if isinstance(images, list):
+                return [
+                    [
+                        {
+                            "rec_texts": [f"Page{index}"],
+                            "rec_scores": [0.9],
+                            "rec_polys": [[[1, 1], [41, 1], [41, 10], [1, 10]]],
+                        }
+                    ]
+                    for index in range(len(images))
+                ]
+            return [
+                {
+                    "rec_texts": ["Widget"],
+                    "rec_scores": [0.9],
+                    "rec_polys": [[[1, 1], [41, 1], [41, 10], [1, 10]]],
+                }
+            ]
+
+    monkeypatch.setattr(
+        "app.detection.paddleocr.engine.importlib.import_module",
+        lambda name: SimpleNamespace(PaddleOCR=Backend),
+    )
+    return setups, predictions
+
+
+@pytest.mark.parametrize(
+    ("cuda_available", "expected_device"),
+    [(True, "gpu:0"), (False, "cpu")],
+)
+def test_detector_resolves_auto_device_and_batches_in_memory_pages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cuda_available: bool,
+    expected_device: str,
+) -> None:
+    setups, predictions = _install_modern_backend(monkeypatch)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    config = PaddleOCRConfig(
+        DEVICE="auto",
+        DET_MODEL_NAME="det-mobile",
+        REC_MODEL_NAME="rec-mobile",
+        ENABLE_HPI=True,
+    )
+    detector = PaddleOCRDetector(config, PdfPageCache(tmp_path / "cache"))
+    pages = (
+        RenderedPage(0, 144, 72, 300, np.zeros((72, 144, 3), dtype=np.uint8)),
+        RenderedPage(1, 144, 72, 300, np.ones((72, 144, 3), dtype=np.uint8)),
+    )
+
+    detections, cache_path, cache_hit = detector.detect_pages_with_status(
+        pages, cache_dir=tmp_path / "ocr"
+    )
+
+    assert setups[0]["device"] == expected_device
+    assert setups[0]["text_detection_model_name"] == "det-mobile"
+    assert setups[0]["text_recognition_model_name"] == "rec-mobile"
+    assert setups[0]["enable_hpi"] is True
+    assert len(predictions) == 1
+    images, return_word_box = predictions[0]
+    assert return_word_box is True
+    assert isinstance(images, list) and len(images) == 2
+    np.testing.assert_array_equal(images[0], pages[0].rgb)
+    np.testing.assert_array_equal(images[1], pages[1].rgb)
+    assert [page.words[0].text for page in detections] == ["Page0", "Page1"]
+    assert [page.page for page in detections] == [0, 1]
+    assert cache_path is not None and cache_path.is_file()
+    assert cache_hit is False
+
+    cached, cached_path, cached_hit = detector.detect_pages_with_status(
+        pages, cache_dir=tmp_path / "ocr"
+    )
+    assert cached == detections
+    assert cached_path == cache_path
+    assert cached_hit is True
+    assert len(predictions) == 1
+    assert len(setups) == 1
+
+
+def test_legacy_backend_auto_cuda_enables_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setups: list[bool] = []
+
+    class Backend:
+        def __init__(
+            self,
+            *,
+            lang: str,
+            det_model_dir: str = "",
+            rec_model_dir: str = "",
+            use_angle_cls: bool,
+            use_gpu: bool,
+        ) -> None:
+            setups.append(use_gpu)
+
+        def ocr(self, path, *, cls: bool) -> list:
+            return [[[[[0, 0], [20, 0], [20, 10], [0, 10]], ("Widget", 0.9)]]]
+
+    monkeypatch.setattr(
+        "app.detection.paddleocr.engine.importlib.import_module",
+        lambda name: SimpleNamespace(PaddleOCR=Backend),
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    pdf = _make_pdf(tmp_path / "invoice.pdf", "Invoice")
+    detector = PaddleOCRDetector(
+        PaddleOCRConfig(DEVICE="auto"), PdfPageCache(tmp_path / "cache")
+    )
+
+    assert detector.detect_pdf(pdf)[0].words[0].text == "Widget"
+    assert setups == [True]

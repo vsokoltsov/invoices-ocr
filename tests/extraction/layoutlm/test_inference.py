@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from typing import cast
 from unittest.mock import Mock
 
 import pandas as pd
@@ -14,7 +15,7 @@ from PIL import Image
 from transformers import LayoutLMv3ImageProcessor, LayoutLMv3Tokenizer
 
 from app.aggregates.layoutlm.params import LayoutLMDevice
-from app.config import InferenceConfig, Settings
+from app.config import InferenceConfig, PaddleOCRConfig, Settings
 from app.detection.paddleocr import DetectedPage, DetectedWord, PdfPageCache
 from app.extraction.enums import FIELD_TO_ENTITY, ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm import inference
@@ -487,3 +488,198 @@ def test_model_cache_serializes_worker_startup(
         expected = b"second" if refresh else b"first"
         assert contender.result(timeout=5) == expected
         assert loads == ([b"first", b"second"] if refresh else [b"first"])
+
+
+def test_service_autocast_requires_fp16_and_cuda_device() -> None:
+    model = Mock(line_items_only=False)
+    service = inference.LayoutLMInferenceService(
+        (model,), Mock(), batch_size=1, use_fp16=True
+    )
+    assert service._autocast_enabled(torch.device("cuda"))
+    assert not service._autocast_enabled(torch.device("cpu"))
+    service_without_fp16 = inference.LayoutLMInferenceService(
+        (model,), Mock(), batch_size=1, use_fp16=False
+    )
+    assert not service_without_fp16._autocast_enabled(torch.device("cuda"))
+
+
+def test_window_batches_cast_logits_to_float32_and_disable_cpu_autocast(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    layout_tokenizer: LayoutLMv3Tokenizer,
+    image_processor: LayoutLMv3ImageProcessor,
+) -> None:
+    from types import SimpleNamespace
+
+    class HalfModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen_devices: list[str] = []
+
+        def forward(self, **inputs: torch.Tensor) -> torch.Tensor:
+            self.seen_devices.extend(str(tensor.device) for tensor in inputs.values())
+            return torch.zeros(1, 1, 2, 5, dtype=torch.float16)
+
+    class FakeDataset:
+        def __init__(self, *args, **kwargs) -> None:
+            self.samples = [
+                {
+                    "page_index": 0,
+                    "input_ids": torch.tensor([0, 1]),
+                    "attention_mask": torch.tensor([1, 1]),
+                    "bbox": torch.zeros((2, 4), dtype=torch.long),
+                    "labels": torch.zeros((1, 2), dtype=torch.long),
+                    "word_ids": torch.tensor([0, 1]),
+                }
+            ]
+
+        def __len__(self) -> int:
+            return len(self.samples)
+
+    monkeypatch.setattr(inference, "InvoiceDataset", FakeDataset)
+    autocast_calls: list[tuple[str, torch.dtype, bool]] = []
+    real_autocast = torch.autocast
+
+    def recording_autocast(device_type, dtype, enabled):
+        autocast_calls.append((device_type, dtype, enabled))
+        return real_autocast(device_type=device_type, dtype=dtype, enabled=enabled)
+
+    monkeypatch.setattr(torch, "autocast", recording_autocast)
+    model = HalfModel()
+    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    loaded = cast(
+        inference.LoadedLayoutLMModel,
+        SimpleNamespace(
+            tokenizer=layout_tokenizer,
+            image_processor=image_processor,
+            max_length=512,
+            schema=schema,
+            input_size=16,
+            model=model,
+            device=torch.device("cpu"),
+        ),
+    )
+    cache = SimpleNamespace(cache_dir=tmp_path)
+    service = inference.LayoutLMInferenceService(
+        cast(
+            tuple[inference.LoadedLayoutLMModel, ...],
+            (SimpleNamespace(line_items_only=False),),
+        ),
+        cast(
+            inference.InvoiceAttachmentPreprocessor,
+            SimpleNamespace(cache=cache),
+        ),
+        batch_size=8,
+        use_fp16=True,
+    )
+    prepared = cast(
+        inference.PreparedInvoiceAttachment,
+        SimpleNamespace(pixel_values={16: (torch.zeros(1, 3, 16, 16),)}),
+    )
+    batches = list(
+        service._window_batches(
+            loaded, prepared, [{"page": 0}], timing=None, role="body"
+        )
+    )
+    assert len(batches) == 1
+    assert batches[0].logits.dtype == torch.float32
+    assert autocast_calls == [("cuda", torch.float16, False)]
+    assert model.seen_devices == ["cpu", "cpu", "cpu", "cpu"]
+
+
+def test_from_settings_warmup_records_startup_and_skips_first_invoice_load(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    setups: list[str] = []
+    predictions: list[object] = []
+
+    class FakeBackend:
+        def __init__(
+            self,
+            *,
+            lang: str,
+            use_doc_unwarping: bool,
+            use_doc_orientation_classify: bool,
+            use_textline_orientation: bool,
+            device: str,
+        ) -> None:
+            setups.append(device)
+
+        def predict(self, images, *, return_word_box: bool) -> list:
+            predictions.append(images)
+            results = [
+                {
+                    "rec_texts": ["A"],
+                    "rec_scores": [0.9],
+                    "rec_polys": [[[1, 1], [40, 1], [40, 10], [1, 10]]],
+                }
+            ]
+            if isinstance(images, list):
+                return [results for _ in images]
+            return results
+
+    monkeypatch.setattr(
+        "app.detection.paddleocr.engine.importlib.import_module",
+        lambda name: SimpleNamespace(PaddleOCR=FakeBackend),
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    bundle = tmp_path / "model"
+    (bundle / "processor").mkdir(parents=True)
+    (bundle / "best.pt").write_text("weights", encoding="utf-8")
+    processor = LayoutLMv3ImageProcessor(
+        apply_ocr=False, size={"height": 16, "width": 16}
+    )
+    schema = InvoiceLabelSchema({"subtotal.total": "TOTAL"})
+    loaded = SimpleNamespace(
+        model=Mock(),
+        schema=schema,
+        layout=Mock(),
+        tokenizer=Mock(),
+        image_processor=processor,
+        input_size=16,
+        line_items_only=False,
+        model_id="test-model",
+        inspector=Mock(),
+        max_length=512,
+        device=torch.device("cpu"),
+    )
+    monkeypatch.setattr(
+        inference.LoadedLayoutLMModel, "load", lambda *args, **kwargs: loaded
+    )
+    settings = Settings(
+        _env_file=None,
+        INFERENCE=InferenceConfig(
+            _env_file=None,
+            MODELS_CACHE_DIR=str(tmp_path / "models"),
+            CACHE_DIR=str(tmp_path / "cache"),
+            DEVICE=LayoutLMDevice.CPU,
+            CACHE_IMAGES=False,
+        ),
+        PADDLEOCR=PaddleOCRConfig(_env_file=None, DEVICE="auto"),
+    )
+    observer = RecordingObserver()
+    service = inference.LayoutLMInferenceService.from_settings(
+        settings,
+        checkpoint_dir=bundle,
+        observer=observer,
+        warmup_ocr=True,
+    )
+
+    assert len(setups) == 1
+    assert observer.startups[0].steps_ms["PaddleOCRDetector.warmup"] > 0.0
+    pdf = tmp_path / "invoice.pdf"
+    with pymupdf.open() as document:
+        document.new_page(width=72, height=72)
+        document.save(pdf)
+    prepared = service.prepare_attachment(pdf)
+    tracker = prepared.timing_tracker
+    assert tracker is not None
+    assert "PaddleOCRDetector.load_backend" not in tracker.steps_ms
+    assert "PaddleOCRDetector.detect_rendered" in tracker.steps_ms
+    assert len(setups) == 1
+    assert len(predictions) == 2
+    assert not list((tmp_path / "cache").rglob("*.png"))

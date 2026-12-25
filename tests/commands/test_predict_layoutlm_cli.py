@@ -264,3 +264,84 @@ def test_benchmark_output_conflicts_with_existing_file(
             ]
         )
     service.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("ocr_env", "ocr_cli", "expected_ocr"),
+    [
+        (None, None, "cuda"),
+        ("cpu", None, "cpu"),
+        (None, "cpu", "cpu"),
+    ],
+)
+def test_device_propagates_to_auto_ocr_and_explicit_overrides_win(
+    service: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ocr_env: str | None,
+    ocr_cli: str | None,
+    expected_ocr: str,
+) -> None:
+    monkeypatch.delenv("PADDLEOCR_DEVICE", raising=False)
+    monkeypatch.delenv("INFERENCE_DEVICE", raising=False)
+    if ocr_env is not None:
+        monkeypatch.setenv("PADDLEOCR_DEVICE", ocr_env)
+    options = [
+        "predict",
+        "layoutlm",
+        "--pdf",
+        str(tmp_path / "invoice.pdf"),
+        "--device",
+        "cuda",
+    ]
+    if ocr_cli is not None:
+        options.extend(["--ocr-device", ocr_cli])
+
+    cli.main(options)
+
+    config = service.call_args.args[0]
+    assert config.INFERENCE.DEVICE == "cuda"
+    assert config.PADDLEOCR.DEVICE == expected_ocr
+
+
+def test_runtime_and_ocr_flags_wire_into_config(
+    service: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    for option in (
+        "INFERENCE_CACHE_IMAGES",
+        "INFERENCE_WARMUP_OCR",
+        "INFERENCE_USE_FP16",
+        "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
+        "PADDLEOCR_DET_MODEL_NAME",
+        "PADDLEOCR_REC_MODEL_NAME",
+        "PADDLEOCR_ENABLE_HPI",
+    ):
+        monkeypatch.delenv(option, raising=False)
+    cli.main(
+        [
+            "predict",
+            "layoutlm",
+            "--pdf",
+            str(tmp_path / "invoice.pdf"),
+            "--no-cache-images",
+            "--warmup-ocr",
+            "--no-fp16",
+            "--no-ocr-textline-orientation",
+            "--ocr-det-model-name",
+            "PP-OCRv5_mobile_det",
+            "--ocr-rec-model-name",
+            "PP-OCRv5_mobile_rec",
+            "--ocr-enable-hpi",
+        ]
+    )
+
+    config = service.call_args.args[0]
+    assert config.INFERENCE.CACHE_IMAGES is False
+    assert config.INFERENCE.WARMUP_OCR is True
+    assert config.INFERENCE.USE_FP16 is False
+    assert config.PADDLEOCR.USE_TEXTLINE_ORIENTATION is False
+    assert config.PADDLEOCR.DET_MODEL_NAME == "PP-OCRv5_mobile_det"
+    assert config.PADDLEOCR.REC_MODEL_NAME == "PP-OCRv5_mobile_rec"
+    assert config.PADDLEOCR.ENABLE_HPI is True

@@ -347,3 +347,159 @@ def test_grouped_crf_rejects_invalid_o_bias(bad_o_bias):
             {0: "O", 1: "B-NAME", 2: "I-NAME", 3: "B-ADDRESS", 4: "I-ADDRESS"},
             o_bias=bad_o_bias,
         )
+
+
+def _sequential_decode(crf, emissions, word_ids, o_bias):
+    """Reference Viterbi implementation with sequential token loops."""
+    active_bias = (
+        crf._validate_o_bias(o_bias, len(crf.head_label_ids))
+        if o_bias is not None
+        else crf.o_bias
+    )
+    predictions = torch.zeros(emissions.shape[:3], dtype=torch.long)
+    for head_index, packed in crf._pack_word_emissions(emissions, word_ids):
+        packed_emissions, mask, rows, columns, _, _ = packed
+        if active_bias is not None and active_bias[head_index] != 0.0:
+            packed_emissions = packed_emissions.clone()
+            packed_emissions[..., 0] -= active_bias[head_index]
+        transitions = crf._scores(head_index)
+        allowed_start = crf._allowed_starts(head_index)
+        n_seq, max_len, num_labels = packed_emissions.shape
+        scores = packed_emissions[:, 0].masked_fill(
+            ~allowed_start.unsqueeze(0), -torch.inf
+        )
+        backpointers = torch.empty((n_seq, max_len, num_labels), dtype=torch.long)
+        for position in range(1, max_len):
+            best_scores, best_previous = (
+                scores.unsqueeze(2) + transitions.unsqueeze(0)
+            ).max(dim=1)
+            next_scores = best_scores + packed_emissions[:, position]
+            scores = torch.where(mask[:, position].unsqueeze(1), next_scores, scores)
+            backpointers[:, position] = best_previous
+        last_tags = scores.argmax(dim=1).tolist()
+        bp_cpu = backpointers.cpu().tolist()
+        paths = []
+        for batch_index in range(n_seq):
+            seq_len = int(mask[batch_index].sum())
+            tag = last_tags[batch_index]
+            path = [tag]
+            for position in range(seq_len - 1, 0, -1):
+                tag = bp_cpu[batch_index][position][tag]
+                path.append(tag)
+            path.reverse()
+            paths.append(path)
+        flat_global = [
+            crf.head_label_ids[head_index][tag] for path in paths for tag in path
+        ]
+        predictions[rows, head_index, columns] = torch.tensor(
+            flat_global, dtype=torch.long
+        )
+    return predictions
+
+
+def _sequential_marginals(crf, emissions, word_ids, o_bias):
+    """Reference forward-backward implementation with sequential loops."""
+    active_bias = (
+        crf._validate_o_bias(o_bias, len(crf.head_label_ids))
+        if o_bias is not None
+        else crf.o_bias
+    )
+    emissions_fp32 = emissions.float()
+    probabilities = torch.zeros_like(emissions_fp32)
+    for head_index, packed in crf._pack_word_emissions(emissions_fp32, word_ids):
+        packed_emissions, mask, rows, columns, row_idx, dst_col = packed
+        if active_bias is not None and active_bias[head_index] != 0.0:
+            packed_emissions = packed_emissions.clone()
+            packed_emissions[..., 0] -= active_bias[head_index]
+        transitions = crf._scores(head_index).float()
+        allowed_start = crf._allowed_starts(head_index)
+        n_seq, max_len, num_labels = packed_emissions.shape
+        zeros = packed_emissions.new_zeros((n_seq, num_labels))
+        alpha = [zeros] * max_len
+        alpha[0] = packed_emissions[:, 0].masked_fill(
+            ~allowed_start.unsqueeze(0), -torch.inf
+        )
+        for position in range(1, max_len):
+            step = (
+                torch.logsumexp(
+                    alpha[position - 1].unsqueeze(2) + transitions.unsqueeze(0),
+                    dim=1,
+                )
+                + packed_emissions[:, position]
+            )
+            alpha[position] = torch.where(
+                mask[:, position].unsqueeze(1), step, alpha[position - 1]
+            )
+        beta = [zeros] * max_len
+        for position in range(max_len - 2, -1, -1):
+            step = torch.logsumexp(
+                transitions.unsqueeze(0)
+                + packed_emissions[:, position + 1].unsqueeze(1)
+                + beta[position + 1].unsqueeze(1),
+                dim=2,
+            )
+            beta[position] = torch.where(
+                mask[:, position + 1].unsqueeze(1), step, zeros
+            )
+        posteriors = (torch.stack(alpha, dim=1) + torch.stack(beta, dim=1)).softmax(
+            dim=-1
+        )
+        posteriors = torch.where(
+            mask.unsqueeze(-1), posteriors, torch.zeros_like(posteriors)
+        )
+        global_ids = crf.get_buffer(f"global_ids_{head_index}")
+        probabilities[
+            rows.unsqueeze(1),
+            head_index,
+            columns.unsqueeze(1),
+            global_ids.unsqueeze(0),
+        ] = posteriors[row_idx, dst_col]
+    return probabilities
+
+
+@pytest.mark.parametrize("length", [1, 2, 17, 128, 260])
+def test_parallel_crf_matches_sequential_reference(length):
+    torch.manual_seed(length)
+    crf = GroupedBIOCRF(
+        [[0, 1, 2], [0, 3, 4]],
+        {0: "O", 1: "B-NAME", 2: "I-NAME", 3: "B-ADDRESS", 4: "I-ADDRESS"},
+        o_bias=(0.7, -0.4),
+    )
+    with torch.no_grad():
+        for parameter in crf.transitions:
+            parameter.normal_(0.0, 0.3)
+    emissions = torch.randn(2, 2, length, 5)
+    emissions[:, :, ::7, 1] = -torch.inf
+    word_ids = torch.full((2, length), -1, dtype=torch.long)
+    word_ids[0] = torch.arange(length)
+    half = max(1, length // 2)
+    for index in range(half):
+        word_ids[1, index] = index // 2
+
+    reference_decode = _sequential_decode(crf, emissions, word_ids, None)
+    assert torch.equal(crf.decode(emissions, word_ids), reference_decode)
+    reference_marginals = _sequential_marginals(crf, emissions, word_ids, None)
+    actual_marginals = crf.marginals(emissions, word_ids)
+    assert not torch.isnan(actual_marginals).any()
+    torch.testing.assert_close(
+        actual_marginals, reference_marginals, atol=1e-4, rtol=1e-4
+    )
+
+    decode_bias = (-1.0, 0.5)
+    marginal_bias = (0.0, 0.0)
+    decoded, marginals = crf.decode_and_marginals(
+        emissions,
+        word_ids,
+        decode_o_bias=decode_bias,
+        marginal_o_bias=marginal_bias,
+    )
+    assert torch.equal(
+        decoded, _sequential_decode(crf, emissions, word_ids, decode_bias)
+    )
+    assert not torch.isnan(marginals).any()
+    torch.testing.assert_close(
+        marginals,
+        _sequential_marginals(crf, emissions, word_ids, marginal_bias),
+        atol=1e-4,
+        rtol=1e-4,
+    )

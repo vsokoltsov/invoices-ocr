@@ -5,7 +5,6 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from statistics import mean
 
-import pandas as pd
 import torch
 
 from app.extraction.enums import (
@@ -16,7 +15,7 @@ from app.extraction.enums import (
     ITEM_FIELD_TO_ENTITY,
 )
 from app.extraction.layoutlm.benchmark import DocumentTimingTracker
-from app.extraction.layoutlm.crf import GroupedBIOCRF, span_marginals
+from app.extraction.layoutlm.crf import GroupedBIOCRF, span_marginal_bias
 from app.extraction.layoutlm.field_window import FieldWindow
 from app.extraction.layoutlm.head_layout import ClassifierMode, FieldHeadLayout
 from app.extraction.layoutlm.line_items import (
@@ -49,13 +48,16 @@ def _measure(
     component: str,
     step: str,
     role: str | None = None,
+    *,
+    device: torch.device | None = None,
+    **metadata: int | float | str | bool,
 ):
     """Create a timing context when an observer tracker is active."""
     if timing is None:
         return nullcontext()
     if role:
-        return timing.measure(component, step, role=role)
-    return timing.measure(component, step)
+        metadata["role"] = role
+    return timing.measure(component, step, device=device, **metadata)
 
 
 @dataclass(frozen=True)
@@ -144,100 +146,133 @@ class LayoutLMDocumentInspector:
         for batch in windows_data:
             device_ids = batch.word_ids.to(batch.logits.device)
             if crf is not None:
-                with _measure(timing, "GroupedBIOCRF", "decode", timing_role):
-                    decoded = crf.decode(batch.logits, device_ids, o_bias=o_bias)
+                marginal_bias = span_marginal_bias(
+                    crf, line_items=bool(self.item_fields)
+                )
+
+                def phase_context(
+                    step: str,
+                    *,
+                    _batch: InferenceWindowBatch = batch,
+                ):
+                    return _measure(
+                        timing,
+                        "GroupedBIOCRF",
+                        step,
+                        timing_role,
+                        device=_batch.logits.device,
+                    )
+
+                decoded, marginals = crf.decode_and_marginals(
+                    batch.logits,
+                    device_ids,
+                    decode_o_bias=o_bias,
+                    marginal_o_bias=marginal_bias,
+                    phase_context=phase_context,
+                )
             else:
                 decoded = None
-            with _measure(timing, "GroupedBIOCRF", "span_marginals", timing_role):
-                marginals = span_marginals(
-                    crf, batch.logits, device_ids, line_items=bool(self.item_fields)
+                marginals = None
+            with _measure(
+                timing,
+                "FieldWindow",
+                "from_batch",
+                timing_role,
+                device=batch.logits.device,
+            ):
+                windows = list(
+                    FieldWindow.from_batch(
+                        batch.logits,
+                        batch.labels,
+                        predictions=decoded,
+                        probabilities=marginals,
+                        layout=layout,
+                        include_probabilities=collect_word_trace,
+                    )
                 )
-            with _measure(timing, "FieldWindow", "from_batch", timing_role):
-                windows = FieldWindow.from_batch(
-                    batch.logits,
-                    batch.labels,
-                    predictions=decoded,
-                    probabilities=marginals,
-                    layout=layout,
-                    include_probabilities=collect_word_trace,
-                )
-            for window in windows:
-                page = pages[batch.page_indices[window.batch_index]]
-                indices = batch.word_ids[window.batch_index].cpu()
-                mask = indices >= 0
-                predictions = window.predictions[mask]
-                probabilities = (
-                    window.probabilities[mask].tolist()
-                    if window.probabilities is not None
-                    else [None] * int(mask.sum())
-                )
-                probability_labels = (
-                    [
-                        self.schema.id2label[label]
-                        for label in (
-                            layout.label_ids_for_head(window.head_index)
-                            if window.head_index is not None
-                            else range(self.schema.num_labels)
-                        )
-                    ]
-                    if trace is not None
-                    else []
-                )
-                for index, prediction, score, auxiliary, probs in zip(
-                    indices[mask].tolist(),
-                    predictions.tolist(),
-                    window.confidence[mask].tolist(),
-                    window.word_scores(mask),
-                    probabilities,
-                    strict=True,
-                ):
-                    key = (page["document_id"], page["page"], index)
-                    record = {
-                        "document_id": key[0],
-                        "page": key[1],
-                        "word_index": index,
-                        "text": page["words"][index],
-                        "bbox": page["boxes"][index],
-                    }
-                    context[key] = record
-                    head_key = (*key, window.head_index)
-                    if head_key not in words or score > words[head_key]["confidence"]:
-                        words[head_key] = {
-                            **record,
-                            **layout.report_columns(window.head_index),
-                            "predicted_label": visible.id2label[
-                                int(lookup[prediction])
-                            ],
-                            "confidence": score,
+            with _measure(
+                timing, "LayoutLMDocumentInspector", "collect_words", timing_role
+            ):
+                for window in windows:
+                    page = pages[batch.page_indices[window.batch_index]]
+                    indices = batch.word_ids[window.batch_index].cpu()
+                    mask = indices >= 0
+                    predictions = window.predictions[mask]
+                    probabilities = (
+                        window.probabilities[mask].tolist()
+                        if window.probabilities is not None
+                        else [None] * int(mask.sum())
+                    )
+                    probability_labels = (
+                        [
+                            self.schema.id2label[label]
+                            for label in (
+                                layout.label_ids_for_head(window.head_index)
+                                if window.head_index is not None
+                                else range(self.schema.num_labels)
+                            )
+                        ]
+                        if trace is not None
+                        else []
+                    )
+                    for index, prediction, score, auxiliary, probs in zip(
+                        indices[mask].tolist(),
+                        predictions.tolist(),
+                        window.confidence[mask].tolist(),
+                        window.word_scores(mask),
+                        probabilities,
+                        strict=True,
+                    ):
+                        key = (page["document_id"], page["page"], index)
+                        record = {
+                            "document_id": key[0],
+                            "page": key[1],
+                            "word_index": index,
+                            "text": page["words"][index],
+                            "bbox": page["boxes"][index],
                         }
-                    # A different window can supply the strongest auxiliary score.
-                    self._retain_anchors(anchors, head_key, record, auxiliary)
-                    if trace is not None:
-                        trace.append(
-                            {
+                        context[key] = record
+                        head_key = (*key, window.head_index)
+                        if (
+                            head_key not in words
+                            or score > words[head_key]["confidence"]
+                        ):
+                            words[head_key] = {
                                 **record,
                                 **layout.report_columns(window.head_index),
-                                "window": window_offset + window.batch_index,
-                                "decoded_label": self.schema.id2label[prediction],
-                                "public_label": visible.id2label[
+                                "predicted_label": visible.id2label[
                                     int(lookup[prediction])
                                 ],
-                                "selected_probability": score,
-                                "probabilities": dict(
-                                    zip(probability_labels, probs, strict=True)
-                                )
-                                if probs is not None
-                                else {},
+                                "confidence": score,
                             }
-                        )
+                        # A different window can supply the strongest auxiliary score.
+                        self._retain_anchors(anchors, head_key, record, auxiliary)
+                        if trace is not None:
+                            trace.append(
+                                {
+                                    **record,
+                                    **layout.report_columns(window.head_index),
+                                    "window": window_offset + window.batch_index,
+                                    "decoded_label": self.schema.id2label[prediction],
+                                    "public_label": visible.id2label[
+                                        int(lookup[prediction])
+                                    ],
+                                    "selected_probability": score,
+                                    "probabilities": dict(
+                                        zip(probability_labels, probs, strict=True)
+                                    )
+                                    if probs is not None
+                                    else {},
+                                }
+                            )
             window_offset += len(batch.page_indices)
 
         public_fields = self.body_fields.keys() | self.item_fields
         with _measure(timing, "LayoutLMSpanDecoder", "decode", timing_role):
             before = [
                 span
-                for span in LayoutLMSpanDecoder(self.schema).decode(
-                    pd.DataFrame(list(words.values()))
+                for span in LayoutLMSpanDecoder(self.schema).decode_records(
+                    list(words.values())
                 )
                 if span["label"] in public_fields
             ]

@@ -1,6 +1,9 @@
 """Store the words and source image geometry for each page."""
 
 from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
 
 type WordBox = tuple[float, float, float, float]
 
@@ -13,6 +16,18 @@ class DetectedWord:
     bbox: WordBox
     page: int
     confidence: float
+
+
+@dataclass(frozen=True)
+class RenderedPage:
+    """Store an in-memory RGB page image and its optional cache path."""
+
+    page: int
+    width: int
+    height: int
+    dpi: int
+    rgb: np.ndarray
+    path: Path | None = None
 
 
 @dataclass(frozen=True)

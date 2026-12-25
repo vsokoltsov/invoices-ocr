@@ -1273,3 +1273,81 @@ def test_document_inspection_joins_name_lines_with_selected_word_indices(
     assert (
         payload["documents"][0]["predicted_json"]["invoice"]["seller_name"] == expected
     )
+
+
+@pytest.mark.parametrize("group_column", ["head", "field"])
+def test_decode_records_matches_dataframe_for_overlapping_multipage_inputs(
+    group_column: str,
+) -> None:
+    schema = InvoiceLabelSchema(
+        {
+            "invoice.seller_name": "SELLER_NAME",
+            "subtotal.total": "TOTAL",
+        }
+    )
+    records = [
+        {
+            "document_id": "b",
+            "page": 1,
+            "word_index": 0,
+            "text": "99",
+            "bbox": json.dumps([10, 20, 30, 40]),
+            "predicted_label": "B-TOTAL",
+            "confidence": 0.8,
+            group_column: "second",
+        },
+        {
+            "document_id": "a",
+            "page": 0,
+            "word_index": 1,
+            "text": "Ltd",
+            "bbox": [5, 0, 15, 10],
+            "predicted_label": "I-SELLER_NAME",
+            "confidence": 0.9,
+            group_column: "first",
+        },
+        {
+            "document_id": "a",
+            "page": 0,
+            "word_index": 1,
+            "text": "Ltd",
+            "bbox": [5, 0, 15, 10],
+            "predicted_label": "O",
+            "confidence": 0.2,
+            group_column: "first",
+        },
+        {
+            "document_id": "a",
+            "page": 0,
+            "word_index": 0,
+            "text": "Acme",
+            "bbox": [0, 0, 4, 10],
+            "predicted_label": "B-SELLER_NAME",
+            "confidence": 0.8,
+            group_column: "first",
+        },
+        {
+            "document_id": "a",
+            "page": 0,
+            "word_index": 2,
+            "text": "10",
+            "bbox": [20, 0, 30, 10],
+            "predicted_label": "B-TOTAL",
+            "confidence": 0.95,
+            group_column: "second",
+        },
+        {
+            "document_id": "a",
+            "page": 1,
+            "word_index": 0,
+            "text": "Other",
+            "bbox": [0, 0, 8, 10],
+            "predicted_label": "B-TOTAL",
+            "confidence": 0.7,
+            group_column: "first",
+        },
+    ]
+    decoder = LayoutLMSpanDecoder(schema)
+    expected = decoder.decode(pd.DataFrame(records))
+    assert decoder.decode_records(records) == expected
+    assert decoder.decode(records) == expected

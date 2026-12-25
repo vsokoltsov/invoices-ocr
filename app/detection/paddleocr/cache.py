@@ -7,9 +7,11 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+import numpy as np
 import pymupdf
+from PIL import Image
 
-from app.detection.paddleocr.models import DetectedPage, DetectedWord
+from app.detection.paddleocr.models import DetectedPage, DetectedWord, RenderedPage
 
 
 class PdfPageCache:
@@ -18,6 +20,22 @@ class PdfPageCache:
     def __init__(self, cache_dir: Path | str) -> None:
         """Set the root directory for cached attachments."""
         self.cache_dir = Path(cache_dir)
+
+    def cache_entry_dir(
+        self,
+        pdf_path: Path,
+        render_dpi: int,
+        *,
+        data: bytes | None = None,
+    ) -> Path:
+        """Create and return the cache directory for one PDF and DPI."""
+        if data is None:
+            data = pdf_path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()[:16]
+        stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", pdf_path.stem).strip("._")[:80]
+        directory = self.cache_dir / f"{stem or 'pdf'}_{digest}" / f"dpi_{render_dpi}"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
 
     def render(self, pdf_path: Path, render_dpi: int = 300) -> tuple[Path, ...]:
         """Render and cache upright RGB pages for a PDF.
@@ -31,10 +49,7 @@ class PdfPageCache:
             Cached PNG paths in PDF page order.
         """
         data = pdf_path.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()[:16]
-        stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", pdf_path.stem).strip("._")[:80]
-        directory = self.cache_dir / f"{stem or 'pdf'}_{digest}" / f"dpi_{render_dpi}"
-        directory.mkdir(parents=True, exist_ok=True)
+        directory = self.cache_entry_dir(pdf_path, render_dpi, data=data)
         with pymupdf.open(stream=data, filetype="pdf") as document:
             paths = tuple(
                 directory / f"page_{page:04d}.png" for page in range(len(document))
@@ -46,6 +61,56 @@ class PdfPageCache:
                     )
                     self._write(path, pixmap.tobytes("png"))
         return paths
+
+    def render_pages(
+        self,
+        pdf_path: Path,
+        render_dpi: int = 300,
+        *,
+        persist_images: bool = True,
+    ) -> tuple[RenderedPage, ...]:
+        """Render RGB pages in memory, optionally writing cached PNG files."""
+        data = pdf_path.read_bytes()
+        directory = self.cache_entry_dir(pdf_path, render_dpi, data=data)
+        with pymupdf.open(stream=data, filetype="pdf") as document:
+            pages: list[RenderedPage] = []
+            for index in range(len(document)):
+                path = directory / f"page_{index:04d}.png"
+                if persist_images and path.is_file():
+                    with Image.open(path) as image:
+                        rgb = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
+                    pages.append(
+                        RenderedPage(
+                            index,
+                            int(rgb.shape[1]),
+                            int(rgb.shape[0]),
+                            render_dpi,
+                            rgb,
+                            path,
+                        )
+                    )
+                    continue
+                pixmap = document[index].get_pixmap(
+                    dpi=render_dpi, colorspace=pymupdf.csRGB, alpha=False
+                )
+                rgb = (
+                    np.frombuffer(pixmap.samples, dtype=np.uint8)
+                    .reshape(pixmap.height, pixmap.width, 3)
+                    .copy()
+                )
+                if persist_images:
+                    self._write(path, pixmap.tobytes("png"))
+                pages.append(
+                    RenderedPage(
+                        index,
+                        int(pixmap.width),
+                        int(pixmap.height),
+                        render_dpi,
+                        rgb,
+                        path if persist_images else None,
+                    )
+                )
+        return tuple(pages)
 
     @staticmethod
     def ocr_path(page_path: Path, render_dpi: int, settings_json: str) -> Path:

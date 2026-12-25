@@ -365,6 +365,9 @@ class PaddleOCRConfig(BaseSettings):
     DEVICE: LayoutLMDevice = LayoutLMDevice.AUTO
     DET_MODEL_DIR: str = ""
     REC_MODEL_DIR: str = ""
+    DET_MODEL_NAME: str = ""
+    REC_MODEL_NAME: str = ""
+    ENABLE_HPI: bool = False
 
 
 class InferenceConfig(BaseSettings):
@@ -383,6 +386,9 @@ class InferenceConfig(BaseSettings):
     CACHE_DIR: str = "./data/interim/inference_cache"
     BATCH_SIZE: int = Field(default=8, gt=0)
     DEVICE: LayoutLMDevice = LayoutLMDevice.AUTO
+    CACHE_IMAGES: bool = True
+    WARMUP_OCR: bool = False
+    USE_FP16: bool = True
 
 
 class Settings(BaseSettings):

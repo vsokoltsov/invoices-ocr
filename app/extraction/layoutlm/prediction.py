@@ -3,7 +3,7 @@
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,7 +26,7 @@ class LayoutLMSpanDecoder:
 
     schema: InvoiceLabelSchema
 
-    def decode(self, words: pd.DataFrame) -> list[dict]:
+    def decode(self, words: pd.DataFrame | Sequence[dict]) -> list[dict]:
         """Return spans in document, page, and OCR reading order.
 
         Repeated word predictions use the highest-confidence occurrence. An
@@ -41,41 +41,59 @@ class LayoutLMSpanDecoder:
         Returns:
             Field spans with page word offsets, boxes, text, and confidence.
         """
-        if words.empty:
-            return []
-        head_column = "head" if "head" in words else "field"
-        inference_columns = [
-            "document_id",
-            "page",
-            "word_index",
-            "text",
-            "bbox",
-            "predicted_label",
-            "confidence",
-        ]
-        if head_column in words:
-            inference_columns.append(head_column)
-        words = words.loc[:, inference_columns]
-        if head_column in words:
-            return [
-                span
-                for _, group in words.groupby(head_column, sort=False)
-                for span in self._decode(group)
-            ]
-        return self._decode(words)
+        if isinstance(words, pd.DataFrame):
+            if words.empty:
+                return []
+            return self.decode_records(words.to_dict("records"))
+        return self.decode_records(words)
 
-    def _decode(self, words: pd.DataFrame) -> list[dict]:
-        """Decode one head without removing predictions from another head."""
-        if words.empty:
+    def decode_records(self, records: Sequence[dict]) -> list[dict]:
+        """Decode word records without building a DataFrame.
+
+        Args:
+            records: Word dictionaries with the same fields as ``decode``.
+
+        Returns:
+            Field spans ordered by document, page, and word index.
+        """
+        if not records:
             return []
-        ordered = (
-            words.sort_values("confidence", ascending=False, kind="stable")
-            .drop_duplicates(["document_id", "page", "word_index"])
-            .sort_values(["document_id", "page", "word_index"], kind="stable")
+        if any("head" in record for record in records):
+            group_column = "head"
+        elif any("field" in record for record in records):
+            group_column = "field"
+        else:
+            group_column = None
+        if group_column is None:
+            return self._decode_records(records)
+        groups: dict[object, list[dict]] = {}
+        for record in records:
+            groups.setdefault(record[group_column], []).append(record)
+        return [
+            span for group in groups.values() for span in self._decode_records(group)
+        ]
+
+    def _decode_records(self, records: Sequence[dict]) -> list[dict]:
+        """Decode one head without removing predictions from another head."""
+        if not records:
+            return []
+        by_confidence = sorted(records, key=lambda record: -record["confidence"])
+        unique: dict[tuple, dict] = {}
+        for record in by_confidence:
+            key = (record["document_id"], record["page"], record["word_index"])
+            if key not in unique:
+                unique[key] = record
+        ordered = sorted(
+            unique.values(),
+            key=lambda record: (
+                record["document_id"],
+                record["page"],
+                record["word_index"],
+            ),
         )
         spans: list[dict] = []
         active: dict | None = None
-        for word in ordered.to_dict("records"):
+        for word in ordered:
             tag = word["predicted_label"]
             if tag == "O":
                 active = None
