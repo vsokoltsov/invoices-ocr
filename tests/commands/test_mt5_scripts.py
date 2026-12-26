@@ -17,7 +17,14 @@ from pathlib import Path
 args = sys.argv[sys.argv.index("commands.cli") + 1:]
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as stream:
     stream.write(json.dumps(args) + "\\n")
-if args[:2] == ["preprocess", "mt5"]:
+if args[:3] == ["datasets", "download", "clearml"]:
+    destination = Path(args[args.index("--destination-path") + 1])
+    destination.mkdir(parents=True, exist_ok=True)
+    if not os.getenv("OMIT_RAW_PARQUET"):
+        (destination / "raw.parquet").write_text("raw")
+elif args[:2] == ["preprocess", "mt5"]:
+    source = Path(args[args.index("--source-path") + 1])
+    assert source.is_file()
     output = Path(args[args.index("--output-path") + 1])
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("prepared")
@@ -64,6 +71,7 @@ def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
     run_dir = tmp_path / "run"
     dataset = tmp_path / "data" / "docile-mt5.parquet"
     raw = tmp_path / "raw.parquet"
+    raw.write_text("raw")
     result = _run(
         "train_body.sh",
         cwd=tmp_path,
@@ -105,6 +113,63 @@ def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
     assert "--constrain-decoding" in train
     assert train[train.index("--max-source-length") + 1] == "2048"
     assert train[train.index("--max-target-length") + 1] == "128"
+
+
+@pytest.mark.parametrize("dataset_id", ["", "custom-id"])
+def test_train_body_downloads_missing_raw_bundle(
+    tmp_path: Path, stub_uv: Path, dataset_id: str
+) -> None:
+    raw_dir = tmp_path / "docile bundle"
+    result = _run(
+        "train_body.sh",
+        cwd=tmp_path,
+        env={
+            "RAW_DIR": str(raw_dir),
+            "RAW_PARQUET": "",
+            "DATASET_PATH": str(tmp_path / "prepared.parquet"),
+            "RUN_DIR": str(tmp_path / "run"),
+            "CLEARML_DATASET_ID": dataset_id,
+            "EXECUTION_MODE": "direct",
+            "VALIDATION_ONLY": "1",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    download, preprocess, train = _logged(stub_uv)
+    assert download == [
+        "datasets",
+        "download",
+        "clearml",
+        "--dataset-id",
+        dataset_id or "1b154ac732494dd580f0b3544b7ea5aa",
+        "--destination-path",
+        str(raw_dir),
+    ]
+    assert preprocess[:2] == ["preprocess", "mt5"]
+    assert preprocess[preprocess.index("--source-path") + 1] == str(
+        raw_dir / "raw.parquet"
+    )
+    assert train[:2] == ["train", "mt5"]
+    assert "--validation-only" in train
+
+
+def test_train_body_stops_when_download_has_no_raw_parquet(
+    tmp_path: Path, stub_uv: Path
+) -> None:
+    result = _run(
+        "train_body.sh",
+        cwd=tmp_path,
+        env={
+            "RAW_DIR": str(tmp_path / "bundle"),
+            "RAW_PARQUET": "",
+            "DATASET_PATH": str(tmp_path / "prepared.parquet"),
+            "RUN_DIR": str(tmp_path / "run"),
+            "OMIT_RAW_PARQUET": "1",
+        },
+    )
+    assert result.returncode == 1
+    assert "Raw DocILE Parquet not found:" in result.stderr
+    (download,) = _logged(stub_uv)
+    assert download[:3] == ["datasets", "download", "clearml"]
 
 
 def test_train_body_forwards_pipeline_and_skips_existing_dataset(tmp_path, stub_uv):

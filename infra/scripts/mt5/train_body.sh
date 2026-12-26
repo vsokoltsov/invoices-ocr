@@ -2,6 +2,8 @@
 set -euo pipefail
 export PYTHONUNBUFFERED=1
 
+DEFAULT_RAW_ID="1b154ac732494dd580f0b3544b7ea5aa"
+CLEARML_DATASET_ID="${CLEARML_DATASET_ID:-${DEFAULT_RAW_ID}}"
 RAW_DIR="${RAW_DIR:-./data/raw/docile-clearml}"
 RAW_PARQUET="${RAW_PARQUET:-${RAW_DIR}/raw.parquet}"
 DATASET_PATH="${DATASET_PATH:-./data/interim/docile-mt5-body.parquet}"
@@ -19,13 +21,18 @@ NUM_BEAMS="${NUM_BEAMS:-1}"
 CONSTRAIN_DECODING="${CONSTRAIN_DECODING:-false}"
 mkdir -p "${RUN_DIR}" ./data/raw ./data/interim
 
-if [[ ! -f "${RAW_PARQUET}" && -n "${CLEARML_DATASET_ID:-}" ]]; then
-    uv run --env-file .env python -m commands.cli datasets download clearml \
-        --dataset-id "${CLEARML_DATASET_ID}" \
-        --destination-path "${RAW_DIR}"
-fi
-
 if [[ ! -f "${DATASET_PATH}" ]]; then
+    if [[ ! -f "${RAW_PARQUET}" &&
+          "${RAW_PARQUET}" == "${RAW_DIR}/raw.parquet" ]]; then
+        uv run --env-file .env python -m commands.cli \
+            datasets download clearml --dataset-id "${CLEARML_DATASET_ID}" \
+            --destination-path "${RAW_DIR}"
+    fi
+    if [[ ! -f "${RAW_PARQUET}" ]]; then
+        printf 'Raw DocILE Parquet not found: %s\n' "${RAW_PARQUET}" >&2
+        echo 'Set RAW_PARQUET to a local file or set RAW_DIR for download.' >&2
+        exit 1
+    fi
     uv run --env-file .env python -m commands.cli preprocess mt5 \
         --source-path "${RAW_PARQUET}" \
         --output-path "${DATASET_PATH}" \
