@@ -19,6 +19,7 @@ from app.extraction.mt5.metrics import (
     merge_page_chunk_predictions,
 )
 from app.extraction.mt5.model import MT5FieldGenerator
+from app.extraction.progress import timed_batches
 
 
 class MT5BodyEvaluator:
@@ -66,7 +67,7 @@ class MT5BodyEvaluator:
         total_loss = 0.0
         total_batches = 0
         with torch.inference_mode():
-            for batch in loader:
+            for batch in timed_batches(loader, f"{split.title()} epoch {epoch}"):
                 input_ids = batch["input_ids"].to(self.device)
                 attention_mask = batch["attention_mask"].to(self.device)
                 labels = batch.get("labels")

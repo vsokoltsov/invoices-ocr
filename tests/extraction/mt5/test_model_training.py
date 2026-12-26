@@ -1,6 +1,7 @@
 import pandas as pd
 import pytest
 import torch
+from structlog.testing import capture_logs
 from transformers import MT5Config, MT5ForConditionalGeneration
 
 from app.aggregates.mt5.params import (
@@ -75,7 +76,7 @@ def test_build_tiny_generator_rejects_fp16_and_bf16_without_hardware():
 
 
 def test_trainer_persists_artifacts_and_checkpoint_reloads_identically(
-    mt5_tokenizer, tmp_path, monkeypatch
+    mt5_tokenizer, tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setattr(
         "app.extraction.mt5.model.MT5ForConditionalGeneration.from_pretrained",
@@ -83,7 +84,7 @@ def test_trainer_persists_artifacts_and_checkpoint_reloads_identically(
     )
     torch.manual_seed(0)
     records, rejected = InvoicePreprocessor().run(
-        pd.DataFrame([_document("doc-1"), _document("doc-2")])
+        pd.DataFrame([_document(f"doc-{index}") for index in range(3)])
     )
     assert not rejected.size
     dataset = MT5InvoiceDataset(
@@ -96,7 +97,7 @@ def test_trainer_persists_artifacts_and_checkpoint_reloads_identically(
     )
     collator = MT5DataCollator(pad_token_id=mt5_tokenizer.pad_token_id)
     loader = torch.utils.data.DataLoader(
-        dataset, batch_size=2, shuffle=False, collate_fn=collator
+        dataset, batch_size=1, shuffle=False, collate_fn=collator
     )
     model = _tiny_generator(mt5_tokenizer)
     artifacts = MT5Artifacts(
@@ -113,14 +114,29 @@ def test_trainer_persists_artifacts_and_checkpoint_reloads_identically(
         device=torch.device("cpu"),
         epochs=2,
         learning_rate=1e-3,
-        gradient_accumulation_steps=1,
+        gradient_accumulation_steps=2,
+        warmup_ratio=0.25,
         lr_scheduler="cosine",
         early_stopping_patience=0,
         max_source_length=64,
         max_target_length=64,
         field_to_entity=FIELD_TO_ENTITY,
     )
-    result = trainer.train()
+    with capture_logs() as logs:
+        result = trainer.train()
+    plan, first_epoch, second_epoch = [
+        entry for entry in logs if entry["event"].startswith("mT5 training ")
+    ]
+    assert plan["train_batches_per_epoch"] == 3
+    assert plan["validation_batches_per_epoch"] == 3
+    assert plan["optimizer_steps_per_epoch"] == 2
+    assert plan["total_optimizer_steps"] == 4
+    assert plan["warmup_steps"] == 1
+    assert [first_epoch["optimizer_steps"], second_epoch["optimizer_steps"]] == [2, 4]
+    progress = capsys.readouterr().err
+    assert "Train mT5 2/2" in progress
+    assert "Train epoch 1:" in progress
+    assert "Validation epoch 1:" in progress
     assert result.checkpoint_path.is_file()
     assert artifacts.history_path.is_file()
     assert artifacts.processor_dir.is_dir()

@@ -4,9 +4,11 @@ import math
 from dataclasses import dataclass
 from time import perf_counter
 
+import structlog
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
+from tqdm.auto import tqdm
 from transformers import (
     get_cosine_schedule_with_warmup,
     get_linear_schedule_with_warmup,
@@ -22,6 +24,9 @@ from app.extraction.mt5.artifacts import MT5Artifacts
 from app.extraction.mt5.checkpoint import MT5CheckpointLoader
 from app.extraction.mt5.evaluation import MT5BodyEvaluator
 from app.extraction.mt5.model import MT5FieldGenerator
+from app.extraction.progress import timed_batches
+
+logger = structlog.get_logger()
 
 
 @dataclass
@@ -91,11 +96,20 @@ class MT5Trainer:
             ],
             lr=self.learning_rate,
         )
-        batches_per_epoch = math.ceil(
-            len(self.train_loader) / self.gradient_accumulation_steps
-        )
-        total_steps = max(1, batches_per_epoch * self.epochs)
+        train_batches = len(self.train_loader)
+        steps_per_epoch = math.ceil(train_batches / self.gradient_accumulation_steps)
+        total_steps = steps_per_epoch * self.epochs
         warmup_steps = int(self.warmup_ratio * total_steps)
+        logger.info(
+            "mT5 training plan",
+            epochs=self.epochs,
+            train_batches_per_epoch=train_batches,
+            validation_batches_per_epoch=len(self.val_loader),
+            gradient_accumulation_steps=self.gradient_accumulation_steps,
+            optimizer_steps_per_epoch=steps_per_epoch,
+            total_optimizer_steps=total_steps,
+            warmup_steps=warmup_steps,
+        )
         scheduler_factory = (
             get_cosine_schedule_with_warmup
             if LayoutLMScheduler(self.lr_scheduler) == LayoutLMScheduler.COSINE
@@ -104,7 +118,7 @@ class MT5Trainer:
         scheduler = scheduler_factory(
             optimizer,
             num_warmup_steps=warmup_steps,
-            num_training_steps=total_steps,
+            num_training_steps=max(1, total_steps),
         )
         loader = MT5CheckpointLoader(self.artifacts)
         best_score = -math.inf
@@ -114,7 +128,9 @@ class MT5Trainer:
         history_rows: list[dict] = []
         import pandas as pd
 
-        for epoch in range(1, self.epochs + 1):
+        progress = tqdm(range(1, self.epochs + 1), unit="epoch", position=0)
+        for epoch in progress:
+            progress.set_description(f"Train mT5 {epoch}/{self.epochs}")
             started = perf_counter()
             train_loss = self._train_epoch(optimizer, scheduler, epoch)
             train_seconds = perf_counter() - started
@@ -123,6 +139,20 @@ class MT5Trainer:
                 self.val_loader, epoch, split="validation"
             )
             eval_seconds = perf_counter() - started
+            progress.set_postfix_str(
+                f"train={train_seconds:.2f}s, eval={eval_seconds:.2f}s", refresh=False
+            )
+            logger.info(
+                "mT5 training results",
+                epoch=f"{epoch}/{self.epochs}",
+                optimizer_steps=scheduler.last_epoch,
+                train_loss=train_loss,
+                train_seconds=round(train_seconds, 2),
+                eval_seconds=round(eval_seconds, 2),
+                val_loss=validation.loss,
+                val_f1=validation.entity_f1,
+                val_selection_score=validation.score,
+            )
             row = {
                 "epoch": epoch,
                 "train_loss": train_loss,
@@ -221,7 +251,7 @@ class MT5Trainer:
         total_loss = 0.0
         steps = 0
         accumulated = 0
-        for batch in self.train_loader:
+        for batch in timed_batches(self.train_loader, f"Train epoch {epoch}"):
             labels = batch.get("labels")
             if labels is not None and not (labels != -100).any():
                 continue
