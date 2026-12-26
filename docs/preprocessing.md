@@ -20,7 +20,7 @@ It does not select OCR geometry, reorder words, or convert field names.
 
 ## Shared DocILE preprocessing
 
-Run the full preprocessing pipeline with `preprocess bert` or `preprocess layoutlm`:
+Run the full preprocessing pipeline with `preprocess bert`, `preprocess layoutlm`, or `preprocess mt5`:
 
 ```sh
 uv run --env-file .env python -m commands.cli datasets download docile \
@@ -80,6 +80,7 @@ annotations, PDF paths, and available official split metadata. The additional
 | --- | --- | --- |
 | BERT | Text, validated character spans, and ignored regions | `--line-items-only` or `--no-line-items-only` |
 | LayoutLM | Page words, integer boxes, and word BIO label IDs | `--min-word-coverage` (default 0.5) |
+| mT5 | Document page words, boxes, `reference_json`, and per-field `ocr_span_text` | `--min-word-coverage` (default 0.5) |
 
 BERT's option defaults to `BERTPYTORCH_LINE_ITEMS_ONLY`. LayoutLM's option
 defaults to `LAYOUTLM_MIN_WORD_COVERAGE`. Use the same settings for training.
@@ -184,6 +185,29 @@ make the document accepted.
 [LayoutLMPreprocess](../app/pipelines/layoutlm/preprocess.py) loads each
 partition's saved records, writes rejection reports, and saves the CSV acceptance manifest.
 Token windows and image tensors are created later.
+
+### mT5
+
+```mermaid
+flowchart TD
+    A[Decode document containers] --> B[Collect and validate annotation boxes]
+    B --> C[Assign OCR words by box coverage]
+    C --> D[Validate annotation matches]
+    D --> E[Create document page words, boxes, and OCR spans]
+    E --> F[Separate accepted records and rejection reasons]
+```
+
+The steps are in [mT5 preprocessing](../app/extraction/mt5/preprocess.py). The
+validation rules match LayoutLM body preprocessing for the nine body fields.
+Each accepted record keeps ordered page words and boxes, `reference_json`, and
+per-field matched `ocr_span_text` for OCR-repair diagnostics.
+
+`preprocess mt5` uses `MT5_DATASET_PATH` for its default output and enables
+`--xy-cut` by default. `MT5Preprocess` in
+[mT5 pipeline preprocessing](../app/pipelines/mt5/preprocess.py) writes
+rejection reports and the acceptance manifest. Source `prepared_records`
+configurations contain `version`, `model="mt5"`, `reading_order`, `fields`,
+and `min_coverage`.
 
 ## Image caching and training
 

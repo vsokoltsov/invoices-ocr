@@ -399,6 +399,44 @@ match input OCR words. Compare its extracted field values against the same
 document references. Word-label and BIO scores apply only if its output has
 first been converted to aligned word labels with explicit rules.
 
+
+## 14. mT5 invoice-body metrics
+
+mT5 generates structured text, so it uses field-value metrics instead of BIO
+word labels. The atomic slot codec counts output as valid only when all nine
+canonical field tags appear once in order and `</record>` terminates the output.
+Parsing uses exact delimiters and never repairs malformed output with regular
+expressions.
+
+| Metric | Definition |
+| --- | --- |
+| `schema_validity_rate` | Fraction of test documents with structurally valid parsed output. |
+| `whitespace_document_accuracy` | Fraction of documents where all nine fields match after whitespace collapse. |
+| `normalized_document_accuracy` | Fraction of documents where all nine fields pass normalized value comparison. |
+| `scalar_fields_normalized_accuracy` | Mean normalized accuracy for `invoice_date`, `invoice_number`, `subtotal.total`, and `subtotal.tax`. |
+| `party_fields_mean_anls` | Mean normalized Levenshtein similarity for client and seller names and addresses. |
+| `ungrounded_digit_hallucination_rate` | Fraction of predicted non-null fields with digit sequences absent from document OCR words. |
+| `missing_field_rate_mean` | Mean per-field fraction of expected values that were not returned. |
+
+The composite selection score is `mt5_body_hybrid = 0.30 *
+normalized_document_accuracy + 0.20 * whitespace_document_accuracy + 0.20 *
+scalar_fields_normalized_accuracy + 0.20 * party_fields_mean_anls + 0.10 *
+schema_validity_rate - 0.20 * ungrounded_digit_hallucination_rate`.
+
+The diagnostics also report `ocr_repair_vs_hallucination` counts
+(`frozen_ocr_mismatch_fields`, `repaired_to_exact_gold`,
+`copied_verbatim_from_ocr`, `hallucinated_ungrounded_digits`) and
+`spatial_party_disambiguation` counts (`client_as_seller_swaps`,
+`seller_as_client_swaps`, per-party ANLS and normalized accuracy).
+`train_val_vendor_overlap` must be `0.00` and
+`reference_leakage_in_inference` must be `0`. Page-chunk merging selects the
+highest-confidence non-null field value and does not read references.
+
+Run outputs contain `test_metrics.json`, `history.csv`, `config.json`,
+`split_manifest.csv`, `processor/`, and `diagnostics/test/` files
+`document_fields.csv`, `document_metrics.jsonl`, `per_entity.csv`,
+`entity_errors.csv`, and `prediction_contract.json`.
+
 ## Implementation and figure sources
 
 - [Shared window scorer](../app/extraction/metrics.py).

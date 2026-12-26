@@ -5,6 +5,12 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMScheduler
+from app.aggregates.mt5.params import (
+    MT5CheckpointMetric,
+    MT5MultiPageMode,
+    MT5Precision,
+    MT5SpatialMode,
+)
 from app.aggregates.pipeline import BertRunMode, PipelineExecution
 from app.datasets.docile.enums import DocileSplit
 from app.extraction.layoutlm.head_layout import ClassifierMode
@@ -289,6 +295,137 @@ class LayoutLMConfig(BaseSettings):
         return value
 
 
+class MT5Config(BaseSettings):
+    """Define settings for mT5 invoice body training and evaluation."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="MT5_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    DATASET_PATH: str = Field(
+        default="./data/interim/docile-mt5-body.parquet",
+        description="Prepared local Parquet or clearml://<dataset-id>/preprocessed.parquet.",
+    )
+    MODEL_NAME: str = Field(
+        default="google/mt5-base",
+        description="Hugging Face checkpoint used to initialize the mT5 model.",
+    )
+    OUTPUT_DIR: str = Field(
+        default="./data/interim/mt5_body_experiment",
+        description="Directory for history.csv, metrics, and training reports.",
+    )
+    CHECKPOINT_PATH: str = Field(
+        default="./data/interim/mt5_body_experiment/best.pt",
+        description="Path for the checkpoint with the best validation selection score.",
+    )
+    DIAGNOSTIC_DIR: str = Field(
+        default="",
+        description="Directory for evaluation diagnostics; empty disables report export.",
+    )
+    INITIAL_CHECKPOINT: str = Field(
+        default="",
+        description="Existing best.pt weights for continued fine-tuning; empty starts from the pretrained backbone.",
+    )
+    DOCUMENT_IDS: list[str] = Field(
+        default_factory=list,
+        description="Only use these document IDs; empty uses all documents.",
+    )
+    OVERFIT: bool = Field(
+        default=False,
+        description="Train and validate on selected documents; skip held-out evaluation and publication.",
+    )
+    MAX_SOURCE_LENGTH: int = Field(
+        default=1024,
+        ge=64,
+        le=4096,
+        description="Maximum encoder token length.",
+    )
+    MAX_TARGET_LENGTH: int = Field(
+        default=256,
+        ge=32,
+        le=1024,
+        description="Maximum decoder target token length.",
+    )
+    MULTI_PAGE_MODE: MT5MultiPageMode = Field(
+        default=MT5MultiPageMode.HEAD_TAIL,
+        description="Multi-page input strategy: head_tail or page_chunk.",
+    )
+    SPATIAL_MODE: MT5SpatialMode = Field(
+        default=MT5SpatialMode.NONE,
+        description="Spatial encoding mode: none, line_yx, or word_bbox.",
+    )
+    PRECISION: MT5Precision = Field(
+        default=MT5Precision.AUTO,
+        description="Numeric precision: auto, bf16, or fp32; fp16 is rejected.",
+    )
+    NUM_BEAMS: int = Field(
+        default=1, ge=1, le=8, description="Number of beams used for generation."
+    )
+    CONSTRAIN_DECODING: bool = Field(
+        default=False,
+        description="Restrict decoding to valid field-tag state transitions.",
+    )
+    NUM_EPOCH: int = Field(
+        default=15, gt=0, description="Maximum number of training epochs."
+    )
+    BATCH_SIZE: int = Field(
+        default=8, gt=0, description="Examples per training or evaluation batch."
+    )
+    GRADIENT_ACCUMULATION_STEPS: int = Field(
+        default=2, ge=1, description="Micro-batches accumulated per optimizer update."
+    )
+    LEARNING_RATE: float = Field(
+        default=1e-4, gt=0, description="Peak AdamW learning rate."
+    )
+    WEIGHT_DECAY: float = Field(default=0.01, ge=0, description="AdamW weight decay.")
+    WARMUP_RATIO: float = Field(
+        default=0.1,
+        ge=0,
+        lt=1,
+        description="Fraction of optimizer steps used for linear warmup.",
+    )
+    MAX_GRAD_NORM: float = Field(
+        default=1.0, gt=0, description="Maximum gradient norm for clipping."
+    )
+    LR_SCHEDULER: LayoutLMScheduler = Field(
+        default=LayoutLMScheduler.COSINE, description="Learning rate decay schedule."
+    )
+    EARLY_STOPPING_PATIENCE: int = Field(
+        default=4,
+        ge=0,
+        description="Stop after this many epochs without improvement; zero disables early stopping.",
+    )
+    CHECKPOINT_METRIC: MT5CheckpointMetric = Field(
+        default=MT5CheckpointMetric.MT5_BODY_HYBRID,
+        description="Validation score used for checkpoint selection.",
+    )
+    MIN_WORD_COVERAGE: float = Field(
+        default=0.5,
+        gt=0,
+        le=1,
+        description="Minimum fraction of an OCR word box covered by an annotation.",
+    )
+    DATALOADER_NUM_WORKERS: int = Field(
+        default=0, ge=0, description="Data loader worker processes."
+    )
+    RANDOM_SEED: int = Field(
+        default=42,
+        ge=0,
+        le=2**32 - 1,
+        description="Seed for data splitting and training.",
+    )
+    DEVICE: LayoutLMDevice = Field(
+        default=LayoutLMDevice.AUTO,
+        description="Training device: auto, cpu, cuda, or mps.",
+    )
+    USE_OFFICIAL_SPLIT: bool = Field(
+        default=True, description="Use official DocILE partitions when available."
+    )
+
+
 class BertPytorchDebugConfig(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="BERT_PYTORCH_DEBUG_", env_file=".env", extra="ignore"
@@ -378,6 +515,7 @@ class InferenceConfig(BaseSettings):
     )
 
     MODEL_NAME: str = "layoutlmv3-body-best"
+    MT5_MODEL_NAME: str = "mt5-body-best"
     BODY_MODEL_NAME: str = ""
     ITEMS_MODEL_NAME: str = ""
     RENDER_DPI: int = Field(default=300, ge=150, le=600)
@@ -400,6 +538,7 @@ class Settings(BaseSettings):
 
     BERT_PYTORCH: BertPytorchConfig = Field(default_factory=BertPytorchConfig)
     LAYOUTLM: LayoutLMConfig = Field(default_factory=LayoutLMConfig)
+    MT5: MT5Config = Field(default_factory=MT5Config)
     BERT_PYTORCH_DEBUG: BertPytorchDebugConfig = Field(
         default_factory=BertPytorchDebugConfig
     )

@@ -57,7 +57,9 @@ def test_archive_selection_and_validation(tmp_path):
     assert (
         len(DocileDatasetDownloader("dummy", dataset="baselines").archive_names()) == 9
     )
-    assert DocileDatasetDownloader("dummy", dataset=DocileDataset.TEST).archive_names() == ["test"]
+    assert DocileDatasetDownloader(
+        "dummy", dataset=DocileDataset.TEST
+    ).archive_names() == ["test"]
     with pytest.raises(ValueError):
         DocileDatasetDownloader("")
     with pytest.raises(ValueError):

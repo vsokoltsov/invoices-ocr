@@ -6,6 +6,7 @@ from clearml import PipelineController
 
 from app.aggregates.bert.params import BertPytorchParams
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
+from app.aggregates.mt5.params import MT5TrainingParams
 from app.aggregates.pipeline import (
     BertRunMode,
     ClearMLPipelineParams,
@@ -190,6 +191,49 @@ class BertClearMLPipeline:
 
     def run(self) -> PipelineController:
         """Execute selected BERT branches and return their ClearML controller."""
+        return self.build().run()
+
+
+@dataclass
+class MT5ClearMLPipeline:
+    """Configure an mT5 invoice body branch for ClearML execution.
+
+    Attributes:
+        params: mT5 training, preprocessing, and output settings.
+        settings: ClearML project and execution settings.
+    """
+
+    params: MT5TrainingParams
+    settings: ClearMLPipelineParams
+
+    def build(self) -> ClearMLTrainingPipeline:
+        """Create an mT5 branch with absolute shared filesystem paths."""
+        values = asdict(self.params)
+        values["device"] = str(self.params.device)
+        for key in (
+            "multi_page_mode",
+            "spatial_mode",
+            "precision",
+            "lr_scheduler",
+            "checkpoint_metric",
+        ):
+            values[key] = str(values[key])
+        for key in ("dataset_path", "output_dir", "checkpoint_path"):
+            if key == "dataset_path" and DatasetSource(values[key]).is_clearml:
+                continue
+            values[key] = str(Path(values[key]).expanduser().resolve())
+        for key in ("diagnostic_dir", "initial_checkpoint"):
+            if values[key]:
+                values[key] = str(Path(values[key]).expanduser().resolve())
+        branch = "mt5-body"
+        return ClearMLTrainingPipeline(
+            "mt5-overfit" if self.params.overfit else f"{branch}-training",
+            (ModelRun(branch, "mt5", values),),
+            self.settings,
+        )
+
+    def run(self) -> PipelineController:
+        """Execute mT5 stages and return the completed ClearML controller."""
         return self.build().run()
 
 

@@ -10,12 +10,14 @@ from app.aggregates.bert.params import (
     BertPytorchParams,
 )
 from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMTrainingParams
+from app.aggregates.mt5.params import MT5TrainingParams
 from app.config import (
     BertPytorchConfig,
     BertPytorchDebugConfig,
     ClearMLPipelineConfig,
     DocileInvoicesConfig,
     LayoutLMConfig,
+    MT5Config,
     Settings,
     get_settings,
 )
@@ -81,6 +83,7 @@ def add_config_options(
     config: BertPytorchConfig
     | BertPytorchDebugConfig
     | LayoutLMConfig
+    | MT5Config
     | DocileInvoicesConfig
     | ClearMLPipelineConfig,
     *,
@@ -216,6 +219,118 @@ def train_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
         print(pipeline.run_validation().metrics_path)
     else:
         pipeline.run()
+
+
+def mt5_params(args: argparse.Namespace) -> MT5TrainingParams:
+    """Resolve validated mT5 settings for training and evaluation."""
+    config = MT5Config(
+        _env_file=None,
+        **{name: getattr(args, name) for name in MT5Config.model_fields},
+    )
+    values = {name.lower(): getattr(config, name) for name in MT5Config.model_fields}
+    values["save_last_checkpoint"] = getattr(args, "save_last_checkpoint", False)
+    values["save_epoch_checkpoints"] = getattr(args, "save_epoch_checkpoints", False)
+    return MT5TrainingParams(**values)
+
+
+def train_mt5(args: argparse.Namespace, settings: Settings) -> None:
+    """Train mT5 and optionally stop after validation for promotion."""
+    from app.pipelines.mt5.pipeline import MT5TrainingPipeline
+
+    pipeline = MT5TrainingPipeline(params=mt5_params(args))
+    if args.validation_only:
+        print(pipeline.run_validation().metrics_path)
+    else:
+        pipeline.run()
+
+
+def evaluate_mt5(args: argparse.Namespace, settings: Settings) -> None:
+    """Score a saved mT5 model on validation or held-out test data."""
+    from app.extraction.mt5.artifacts import MT5Artifacts
+    from app.extraction.mt5.checkpoint import MT5CheckpointLoader
+    from app.extraction.results import TrainingResult
+    from app.pipelines.mt5.pipeline import MT5TrainingPipeline
+
+    if args.validation_only and (args.publish_clearml or args.OVERFIT):
+        raise ValueError(
+            "--validation-only cannot be combined with --publish-clearml or --overfit"
+        )
+    source_checkpoint = Path(args.CHECKPOINT_PATH).expanduser().resolve()
+    source = MT5Artifacts(
+        output_dir=source_checkpoint.parent,
+        checkpoint_path=source_checkpoint,
+    )
+    MT5CheckpointLoader(source).read()
+    output_dir = Path(args.OUTPUT_DIR).expanduser().resolve()
+    destination = MT5Artifacts(
+        output_dir=output_dir,
+        checkpoint_path=output_dir / "best.pt",
+        diagnostics_dir=Path(args.DIAGNOSTIC_DIR).expanduser().resolve()
+        if args.DIAGNOSTIC_DIR
+        else None,
+    )
+    if args.validation_only and (
+        destination.output_dir == source.output_dir
+        or destination.checkpoint_path == source.checkpoint_path
+    ):
+        raise ValueError("--validation-only requires a separate output directory")
+    destination.prepare()
+    if destination.checkpoint_path != source.checkpoint_path:
+        for name in ("config.json", "history.csv", "split_manifest.csv"):
+            source_path = source.output_dir / name
+            if source_path.is_file():
+                shutil.copyfile(source_path, destination.output_dir / name)
+        destination.save_checkpoint(source.load_checkpoint())
+    if (
+        source.processor_dir.is_dir()
+        and destination.processor_dir.resolve() != source.processor_dir.resolve()
+    ):
+        shutil.copytree(
+            source.processor_dir, destination.processor_dir, dirs_exist_ok=True
+        )
+    params = replace(
+        mt5_params(args),
+        output_dir=str(destination.output_dir),
+        checkpoint_path=str(destination.checkpoint_path),
+        diagnostic_dir=str(destination.diagnostics_dir)
+        if destination.diagnostics_dir is not None
+        else "",
+    )
+    pipeline = MT5TrainingPipeline(params)
+    timings = StageTimings(destination.output_dir / "stage_timings.csv")
+    if args.validation_only:
+        with timings.measure("load_validation_source"):
+            validation = pipeline.load_validation_source()
+        with timings.measure("preprocess"):
+            records, rejected = pipeline.preprocess_step.prepare_partition(validation)
+            pipeline.artifacts.save_rejections("val", rejected)
+            if records.empty:
+                raise ValueError("No accepted records in val")
+        with timings.measure("build_loaders"):
+            loader = pipeline.loader_step.create_loader(records, training=False)
+        result = pipeline.evaluation_step.eval_validation(
+            TrainingResult(destination.checkpoint_path, destination.history_path),
+            {"val": loader},
+            timings=timings,
+        )
+        print(result.metrics_path)
+        return
+    with timings.measure("load_source"):
+        frame = pipeline.load_source()
+    with timings.measure("split"):
+        split = pipeline.split_documents(frame, params.random_seed)
+    with timings.measure("preprocess"):
+        prepared = pipeline.preprocess_step.run(split)
+    with timings.measure("build_loaders"):
+        loaders = pipeline.loader_step.build(prepared)
+    result = pipeline.evaluation_step.eval(
+        TrainingResult(destination.checkpoint_path, destination.history_path),
+        loaders,
+        timings=timings,
+    )
+    if args.publish_clearml:
+        pipeline.publisher_step.publish(result)
+    print(result.metrics_path)
 
 
 def evaluate_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
@@ -409,6 +524,7 @@ def run_clearml_pipeline(args: argparse.Namespace, settings: Settings) -> None:
     from app.pipelines.clearml.pipeline import (
         BertClearMLPipeline,
         LayoutLMClearMLPipeline,
+        MT5ClearMLPipeline,
     )
 
     execution = ClearMLPipelineParams(
@@ -419,6 +535,7 @@ def run_clearml_pipeline(args: argparse.Namespace, settings: Settings) -> None:
             bert_params(args), execution, mode=args.mode
         ),
         "layoutlm": lambda: LayoutLMClearMLPipeline(layoutlm_params(args), execution),
+        "mt5": lambda: MT5ClearMLPipeline(mt5_params(args), execution),
     }
     controller = factories[args.model]().run()
     print(controller.id)
@@ -482,6 +599,14 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
         preprocessor = (
             ItemPreprocessor() if args.LINE_ITEMS_ONLY else BertPreprocessor()
         )
+    elif args.model == "mt5":
+        from app.extraction.mt5.preprocess import (
+            InvoicePreprocessor as MT5Preprocessor,
+        )
+
+        preprocessor = MT5Preprocessor(
+            fields=FIELD_TO_ENTITY, min_coverage=args.MIN_WORD_COVERAGE
+        )
     else:
         schema = InvoiceLabelSchema(
             ITEM_FIELD_TO_ENTITY if args.LINE_ITEMS_ONLY else FIELD_TO_ENTITY
@@ -512,13 +637,13 @@ def preprocess_model(args: argparse.Namespace, settings: Settings) -> None:
             if (
                 args.use_xy_cut
                 if args.use_xy_cut is not None
-                else not args.LINE_ITEMS_ONLY
+                else (True if args.model == "mt5" else not args.LINE_ITEMS_ONLY)
             )
             else "no-xy-cut",
         ),
         use_xy_cut=args.use_xy_cut
         if args.use_xy_cut is not None
-        else not args.LINE_ITEMS_ONLY,
+        else (True if args.model == "mt5" else not args.LINE_ITEMS_ONLY),
     )
     timings = StageTimings(output.with_name(f"{output.stem}_stage_timings.csv"))
     with timings.measure("preprocess"):
@@ -587,6 +712,24 @@ def download_layoutlm_bundle(args: argparse.Namespace, settings: Settings) -> No
         name = config.BODY_MODEL_NAME or LAYOUTLM_BODY_MODEL
     else:
         name = config.ITEMS_MODEL_NAME or LAYOUTLM_ITEMS_MODEL
+    cache = ClearMLModelCache(
+        Path(config.MODELS_CACHE_DIR).expanduser(), config.PROJECT
+    )
+    with cache.resolve(name) as bundle:
+        print(bundle)
+
+
+def download_mt5_model(args: argparse.Namespace, settings: Settings) -> None:
+    """Download the published mT5 model into the inference cache.
+
+    Args:
+        args: Optional model name override.
+        settings: Inference model cache and ClearML project settings.
+    """
+    from app.extraction.layoutlm.inference import ClearMLModelCache
+
+    config = settings.INFERENCE
+    name = getattr(args, "model_name", None) or config.MT5_MODEL_NAME or "mt5-body-best"
     cache = ClearMLModelCache(
         Path(config.MODELS_CACHE_DIR).expanduser(), config.PROJECT
     )
@@ -781,6 +924,158 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     _write_prediction(output, report)
 
 
+def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
+    """Extract mT5 invoice body fields, with optional warm multi-PDF benchmarking."""
+    import json
+    import sys
+    from contextlib import redirect_stdout
+
+    from app.config import InferenceConfig, PaddleOCRConfig
+    from app.extraction.layoutlm.benchmark import JsonlBenchmarkObserver
+    from app.extraction.mt5.inference import MT5InferenceService
+
+    pdf_dir = args.pdf_dir.expanduser() if args.pdf_dir else None
+    pdfs = [path.expanduser() for path in (args.pdf or [])]
+    if pdf_dir is not None:
+        if not pdf_dir.is_dir():
+            raise ValueError(f"PDF directory not found: {pdf_dir}")
+        discovered = sorted(pdf_dir.glob("*.pdf"))
+        if not discovered:
+            raise ValueError(f"No PDF files found in directory: {pdf_dir}")
+        pdfs.extend(discovered)
+    if not pdfs:
+        raise ValueError("Provide at least one PDF with --pdf or --pdf-dir")
+    batch = pdf_dir is not None or len(pdfs) > 1
+    checkpoint_dir = args.checkpoint_dir.expanduser() if args.checkpoint_dir else None
+    raw = args.docile_raw.expanduser() if args.docile_raw else None
+    trace = args.trace_output.expanduser() if args.trace_output else None
+    output = args.output.expanduser() if args.output else None
+    output_dir = args.output_dir.expanduser() if args.output_dir else None
+    trace_dir = args.trace_dir.expanduser() if args.trace_dir else None
+    benchmark = args.benchmark_output.expanduser() if args.benchmark_output else None
+    cache = args.cache_dir.expanduser()
+    models_cache = args.models_cache_dir.expanduser()
+    if batch:
+        if output_dir is None:
+            raise ValueError("--output-dir is required when predicting multiple PDFs")
+        if output is not None or trace is not None:
+            raise ValueError(
+                "--output and --trace-output cannot be used with multiple PDFs"
+            )
+    elif output_dir is not None or trace_dir is not None:
+        raise ValueError("--output-dir and --trace-dir require multiple PDFs")
+    inputs = [*pdfs, cache, models_cache]
+    if pdf_dir is not None:
+        inputs.append(pdf_dir)
+    inputs.extend(path for path in (checkpoint_dir, raw) if path is not None)
+    outputs = [
+        path
+        for path in (output, trace, output_dir, trace_dir, benchmark)
+        if path is not None
+    ]
+    for index, first in enumerate(outputs):
+        for second in outputs[index + 1 :]:
+            if _prediction_paths_conflict(first, second):
+                raise ValueError(
+                    "Prediction output, trace, and benchmark paths must be different files"
+                )
+    for path in (output, trace, output_dir, trace_dir, benchmark):
+        if path is None:
+            continue
+        if any(_prediction_paths_conflict(path, source) for source in inputs):
+            raise ValueError(
+                f"Prediction output conflicts with an input or cache: {path}"
+            )
+    for path in (output, trace, benchmark):
+        if path is not None and path.is_dir():
+            raise IsADirectoryError(path)
+    if trace is not None and (trace.exists() or trace.is_symlink()):
+        raise FileExistsError(f"Trace output already exists: {trace}")
+    if benchmark is not None and (benchmark.exists() or benchmark.is_symlink()):
+        raise FileExistsError(f"Benchmark output already exists: {benchmark}")
+
+    inference = InferenceConfig.model_validate(
+        {
+            **settings.INFERENCE.model_dump(),
+            "MT5_MODEL_NAME": args.model_name,
+            "PROJECT": args.project,
+            "MODELS_CACHE_DIR": str(models_cache),
+            "CACHE_DIR": str(cache),
+            "RENDER_DPI": args.render_dpi,
+            "BATCH_SIZE": args.batch_size,
+            "DEVICE": args.device,
+            "CACHE_IMAGES": args.cache_images,
+            "WARMUP_OCR": args.warmup_ocr,
+        }
+    )
+    ocr_values = {
+        **settings.PADDLEOCR.model_dump(),
+        "LANG": args.ocr_lang,
+        "MIN_CONFIDENCE": args.ocr_min_confidence,
+        "USE_TEXTLINE_ORIENTATION": args.ocr_textline_orientation,
+        "DET_MODEL_NAME": args.ocr_det_model_name,
+        "REC_MODEL_NAME": args.ocr_rec_model_name,
+        "ENABLE_HPI": args.ocr_enable_hpi,
+    }
+    if args.ocr_device is not None:
+        ocr_values["DEVICE"] = args.ocr_device
+    elif settings.PADDLEOCR.DEVICE == LayoutLMDevice.AUTO:
+        ocr_values["DEVICE"] = args.device
+    ocr = PaddleOCRConfig.model_validate(ocr_values)
+    observer = JsonlBenchmarkObserver(benchmark) if benchmark is not None else None
+    try:
+        active_settings = settings.model_copy(
+            update={"INFERENCE": inference, "PADDLEOCR": ocr}
+        )
+        with redirect_stdout(sys.stderr):
+            if observer is not None:
+                service = MT5InferenceService.from_settings(
+                    active_settings,
+                    checkpoint_dir=checkpoint_dir,
+                    docile_raw=raw,
+                    refresh_model=args.refresh_model,
+                    refresh_ocr=args.refresh_ocr,
+                    num_beams=args.num_beams,
+                    constrain_decoding=args.constrain_decoding,
+                    observer=observer,
+                )
+            else:
+                service = MT5InferenceService.from_settings(
+                    active_settings,
+                    checkpoint_dir=checkpoint_dir,
+                    docile_raw=raw,
+                    refresh_model=args.refresh_model,
+                    refresh_ocr=args.refresh_ocr,
+                    num_beams=args.num_beams,
+                    constrain_decoding=args.constrain_decoding,
+                )
+            if batch:
+                assert output_dir is not None
+                for pdf in pdfs:
+                    document_id = pdf.stem
+                    trace_path = (
+                        trace_dir / f"{document_id}.trace.json"
+                        if trace_dir is not None
+                        else None
+                    )
+                    result = service.predict_pdf(pdf, trace_output=trace_path)
+                    _write_prediction(
+                        output_dir / f"{document_id}.json",
+                        json.dumps(result, indent=2, ensure_ascii=False) + "\n",
+                    )
+            else:
+                result = service.predict_pdf(pdfs[0], trace_output=trace)
+    finally:
+        if observer is not None:
+            observer.close()
+    report = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+    if output is None:
+        if not batch:
+            print(report, end="")
+        return
+    _write_prediction(output, report)
+
+
 def _write_prediction(path: Path, report: str) -> None:
     """Write complete JSON text atomically to one destination."""
     from tempfile import NamedTemporaryFile
@@ -920,6 +1215,91 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         help="Write startup, invoice, and summary JSONL benchmark records",
     )
     layoutlm.set_defaults(handler=predict_layoutlm)
+    mt5_predict = predict_models.add_parser(
+        "mt5", help="Extract invoice body fields with mT5 from a PDF"
+    )
+    mt5_predict.add_argument("--pdf", type=Path, action="append")
+    mt5_predict.add_argument("--pdf-dir", type=Path)
+    mt5_predict.add_argument("--model-name", default=inference.MT5_MODEL_NAME)
+    mt5_predict.add_argument("--checkpoint-dir", type=Path)
+    mt5_predict.add_argument("--project", default=inference.PROJECT)
+    mt5_predict.add_argument(
+        "--models-cache-dir", type=Path, default=inference.MODELS_CACHE_DIR
+    )
+    mt5_predict.add_argument("--cache-dir", type=Path, default=inference.CACHE_DIR)
+    mt5_predict.add_argument("--refresh-model", action="store_true")
+    mt5_predict.add_argument("--refresh-ocr", action="store_true")
+    mt5_predict.add_argument("--render-dpi", type=int, default=inference.RENDER_DPI)
+    mt5_predict.add_argument(
+        "--cache-images",
+        action=argparse.BooleanOptionalAction,
+        default=inference.CACHE_IMAGES,
+    )
+    mt5_predict.add_argument(
+        "--warmup-ocr",
+        action=argparse.BooleanOptionalAction,
+        default=inference.WARMUP_OCR,
+    )
+    mt5_predict.add_argument("--num-beams", type=int, default=settings.MT5.NUM_BEAMS)
+    mt5_predict.add_argument(
+        "--constrain-decoding",
+        action=argparse.BooleanOptionalAction,
+        default=settings.MT5.CONSTRAIN_DECODING,
+    )
+    mt5_predict.add_argument("--ocr-lang", default=settings.PADDLEOCR.LANG)
+    mt5_predict.add_argument(
+        "--ocr-min-confidence", type=float, default=settings.PADDLEOCR.MIN_CONFIDENCE
+    )
+    mt5_predict.add_argument(
+        "--ocr-device",
+        type=LayoutLMDevice,
+        choices=list(LayoutLMDevice),
+        default=None,
+    )
+    mt5_predict.add_argument(
+        "--ocr-textline-orientation",
+        action=argparse.BooleanOptionalAction,
+        default=settings.PADDLEOCR.USE_TEXTLINE_ORIENTATION,
+    )
+    mt5_predict.add_argument(
+        "--ocr-det-model-name", default=settings.PADDLEOCR.DET_MODEL_NAME
+    )
+    mt5_predict.add_argument(
+        "--ocr-rec-model-name", default=settings.PADDLEOCR.REC_MODEL_NAME
+    )
+    mt5_predict.add_argument(
+        "--ocr-enable-hpi",
+        action=argparse.BooleanOptionalAction,
+        default=settings.PADDLEOCR.ENABLE_HPI,
+    )
+    mt5_predict.add_argument(
+        "--docile-raw", type=Path, help="Use OCR from a local DocILE bundle"
+    )
+    mt5_predict.add_argument("--batch-size", type=int, default=inference.BATCH_SIZE)
+    mt5_predict.add_argument(
+        "--device",
+        type=LayoutLMDevice,
+        choices=list(LayoutLMDevice),
+        default=inference.DEVICE,
+    )
+    mt5_predict.add_argument(
+        "--output", type=Path, help="Save JSON instead of printing it"
+    )
+    mt5_predict.add_argument(
+        "--output-dir", type=Path, help="Write one JSON file per batch invoice"
+    )
+    mt5_predict.add_argument(
+        "--trace-output", type=Path, help="Save diagnostics to a new JSON file"
+    )
+    mt5_predict.add_argument(
+        "--trace-dir", type=Path, help="Write one trace file per batch invoice"
+    )
+    mt5_predict.add_argument(
+        "--benchmark-output",
+        type=Path,
+        help="Write startup, invoice, and summary JSONL benchmark records",
+    )
+    mt5_predict.set_defaults(handler=predict_mt5)
     registry = commands.add_parser("models", help="Retrieve published models")
     registry_commands = registry.add_subparsers(dest="registry_command", required=True)
     bundle = registry_commands.add_parser(
@@ -928,6 +1308,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     )
     bundle.add_argument("role", choices=("body", "items"))
     bundle.set_defaults(handler=download_layoutlm_bundle)
+    mt5_bundle = registry_commands.add_parser(
+        "download-mt5",
+        help="Download the published mT5 body model into the inference cache",
+    )
+    mt5_bundle.add_argument("--model-name", default=settings.INFERENCE.MT5_MODEL_NAME)
+    mt5_bundle.set_defaults(handler=download_mt5_model)
     model_download = registry_commands.add_parser(
         "download", help="Download a ClearML checkpoint and processor"
     )
@@ -962,6 +1348,16 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
     )
     layoutlm.set_defaults(handler=train_layoutlm)
+    mt5_train = models.add_parser(
+        "mt5",
+        help="Train mT5 with BF16/FP32-safe seq2seq fine-tuning",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    add_config_options(mt5_train, settings.MT5)
+    mt5_train.add_argument("--validation-only", action="store_true")
+    mt5_train.add_argument("--save-last-checkpoint", action="store_true")
+    mt5_train.add_argument("--save-epoch-checkpoints", action="store_true")
+    mt5_train.set_defaults(handler=train_mt5)
 
     evaluate = commands.add_parser("evaluate", help="Score a saved model")
     evaluate_models = evaluate.add_subparsers(dest="model", required=True)
@@ -995,6 +1391,11 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--skip-test-on-validation-reject", action="store_true"
     )
     layoutlm_evaluate.set_defaults(handler=evaluate_layoutlm)
+    mt5_evaluate = evaluate_models.add_parser("mt5")
+    add_config_options(mt5_evaluate, settings.MT5)
+    mt5_evaluate.add_argument("--validation-only", action="store_true")
+    mt5_evaluate.add_argument("--publish-clearml", action="store_true")
+    mt5_evaluate.set_defaults(handler=evaluate_mt5)
 
     from app.aggregates.pipeline import BertRunMode
 
@@ -1026,7 +1427,13 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layout_pipeline.add_argument(
         "--line-items-only", dest="LINE_ITEMS_ONLY", action="store_true"
     )
-    for model_parser in (bert_pipeline, layout_pipeline):
+    mt5_pipeline = pipeline_models.add_parser(
+        "mt5", help="Train mT5 through ClearML stage tasks"
+    )
+    add_config_options(mt5_pipeline, settings.MT5)
+    mt5_pipeline.add_argument("--save-last-checkpoint", action="store_true")
+    mt5_pipeline.add_argument("--save-epoch-checkpoints", action="store_true")
+    for model_parser in (bert_pipeline, layout_pipeline, mt5_pipeline):
         add_config_options(
             model_parser, settings.CLEARML_PIPELINE, exclude=("BERT_MODE",)
         )
@@ -1049,6 +1456,7 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     for model_name, model_config in (
         ("bert", settings.BERT_PYTORCH),
         ("layoutlm", settings.LAYOUTLM),
+        ("mt5", settings.MT5),
     ):
         model_preprocess = preprocess_models.add_parser(
             model_name,
@@ -1078,11 +1486,11 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
             default=model_config.DATASET_PATH,
             help="Exported invoice Parquet or CSV; defaults to the model dataset path.",
         )
-        selected = (
-            {"LINE_ITEMS_ONLY"}
-            if model_name == "bert"
-            else {"MIN_WORD_COVERAGE", "CLASSIFIER_MODE", "LINE_ITEMS_ONLY"}
-        )
+        selected = {
+            "bert": {"LINE_ITEMS_ONLY"},
+            "layoutlm": {"MIN_WORD_COVERAGE", "CLASSIFIER_MODE", "LINE_ITEMS_ONLY"},
+            "mt5": {"MIN_WORD_COVERAGE"},
+        }[model_name]
         if model_name == "layoutlm":
             model_preprocess.add_argument(
                 "--recover-partial-train", action="store_true"

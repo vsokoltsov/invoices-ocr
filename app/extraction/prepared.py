@@ -24,6 +24,7 @@ from app.extraction.layoutlm.supervision import (
     AUXILIARY_AMOUNT_FIELDS,
     AUXILIARY_GROUPED_FIELDS,
 )
+from app.extraction.mt5.preprocess import InvoicePreprocessor as MT5Preprocessor
 from app.extraction.schema import InvoiceLabelSchema
 from app.pipelines.preprocess import DecodeDocuments, PreprocessStatistics
 
@@ -39,7 +40,7 @@ class ModelPreparation(PreprocessStatistics):
     """
 
     model: str
-    preprocessor: BertPreprocessor | LayoutLMPreprocessor
+    preprocessor: BertPreprocessor | LayoutLMPreprocessor | MT5Preprocessor
     rejection_path: Path | None = None
     reading_order: str = "xy-cut-v2"
     recover_partial_train: bool = False
@@ -56,6 +57,14 @@ class ModelPreparation(PreprocessStatistics):
                 "reading_order": self.reading_order,
                 "fields": schema.field_to_entity,
                 "labels": schema.label2id,
+            }
+        if isinstance(self.preprocessor, MT5Preprocessor):
+            return {
+                "version": 1,
+                "model": self.model,
+                "reading_order": self.reading_order,
+                "fields": self.preprocessor.field_to_entity,
+                "min_coverage": self.preprocessor.min_coverage,
             }
         layout = self.preprocessor.layout
         version = {

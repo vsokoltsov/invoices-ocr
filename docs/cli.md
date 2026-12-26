@@ -889,6 +889,108 @@ spans under strict IOB2 rules; inspect their word rows to see the raw prediction
 Reports are saved locally on the training worker after every epoch. They are
 not added to the ClearML publication artifacts by this option.
 
+
+## mT5 commands
+
+All mT5 commands use the `MT5_` environment prefix. Use `MT5_PRECISION=bf16`
+or `MT5_PRECISION=fp32`; `fp16` is invalid. `INFERENCE_MT5_MODEL_NAME`
+selects the published model for inference and download.
+
+### Preprocess mT5 records
+
+```sh
+uv run --env-file .env python -m commands.cli preprocess mt5 \
+  --source-path ./data/raw/docile.parquet \
+  --output-path ./data/interim/docile-mt5-body.parquet \
+  --use-snapped-boxes \
+  --xy-cut \
+  --min-word-coverage 0.5
+```
+
+`preprocess mt5` uses the nine body fields, the same box-coverage rules as
+LayoutLM body preprocessing, and `--xy-cut` enabled by default. The export
+contains one document record per accepted document with ordered page words,
+boxes, `reference_json`, and `ocr_span_text`.
+
+### Train mT5
+
+```sh
+uv run --env-file .env python -m commands.cli train mt5 \
+  --dataset-path ./data/interim/docile-mt5-body.parquet \
+  --output-dir ./runs/mt5_body/output \
+  --checkpoint-path ./runs/mt5_body/output/best.pt \
+  --diagnostic-dir ./runs/mt5_body/diagnostics \
+  --max-source-length 1024 \
+  --max-target-length 256 \
+  --multi-page-mode head_tail \
+  --spatial-mode none \
+  --precision auto \
+  --num-epoch 15 \
+  --batch-size 8 \
+  --validation-only
+```
+
+Use `--validation-only` for validation tuning without reading held-out test
+payloads. Use `--save-last-checkpoint` and `--save-epoch-checkpoints` for
+extra snapshots. Use `--document-ids` with `--overfit` for memorization tests.
+
+### Evaluate mT5
+
+```sh
+uv run --env-file .env python -m commands.cli evaluate mt5 \
+  --checkpoint-path ./runs/mt5_body/output/best.pt \
+  --dataset-path ./data/interim/docile-mt5-body.parquet \
+  --output-dir ./runs/mt5_body_selected/output \
+  --diagnostic-dir ./runs/mt5_body_selected/diagnostics \
+  --num-beams 1 \
+  --no-constrain-decoding \
+  --publish-clearml
+```
+
+`--validation-only` requires a separate output directory and cannot be
+combined with `--publish-clearml` or `--overfit`.
+
+### Run the mT5 ClearML pipeline
+
+```sh
+uv run --env-file .env python -m commands.cli pipeline mt5 \
+  --project ocr --execution local --queue default \
+  --dataset-path ./data/interim/docile-mt5-body.parquet \
+  --output-dir ./runs/mt5_body/output \
+  --checkpoint-path ./runs/mt5_body/output/best.pt
+```
+
+The prepared run creates `mt5-body-prepare`, `mt5-body-train`,
+`mt5-body-evaluate`, and `mt5-body-publish` stages. Overfit mode creates only
+the prepare and train stages.
+
+### Download the published mT5 model
+
+```sh
+uv run --env-file .env python -m commands.cli models download-mt5 \
+  --model-name mt5-body-best
+```
+
+The command uses `INFERENCE_MT5_MODEL_NAME` when `--model-name` is absent and
+stores the bundle in `INFERENCE_MODELS_CACHE_DIR`.
+
+### Predict with mT5
+
+```sh
+uv run --env-file .env python -m commands.cli predict mt5 \
+  --pdf ./invoice.pdf \
+  --output ./invoice.json \
+  --trace-output ./invoice.trace.json \
+  --num-beams 1 \
+  --no-constrain-decoding \
+  --device cpu
+```
+
+Use `--pdf-dir` with `--output-dir` (and optional `--trace-dir`) for a warm
+multi-PDF batch. `--benchmark-output` writes startup, invoice, and summary JSONL
+latency records. `--docile-raw` uses a local DocILE bundle for OCR parity.
+Blank PDFs return null body fields without generation.
+
 ## ClearML training pipelines
 
 The `pipeline` commands create a ClearML pipeline controller with four distinct

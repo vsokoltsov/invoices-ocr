@@ -1,0 +1,253 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = REPO / "infra/scripts/mt5"
+UV_STUB = """
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[sys.argv.index("commands.cli") + 1:]
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as stream:
+    stream.write(json.dumps(args) + "\\n")
+if args[:2] == ["preprocess", "mt5"]:
+    output = Path(args[args.index("--output-path") + 1])
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("prepared")
+elif args[:2] == ["predict", "mt5"]:
+    print(json.dumps(args))
+"""
+
+
+@pytest.fixture
+def stub_uv(tmp_path, monkeypatch):
+    executable = tmp_path / "uv"
+    executable.write_text(f"#!{sys.executable}\n{UV_STUB}")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    log = tmp_path / "args.jsonl"
+    monkeypatch.setenv("STUB_LOG", str(log))
+    return log
+
+
+def _run(script: str, *args: str, cwd: Path, env: dict | None = None):
+    return subprocess.run(
+        ["bash", str(SCRIPTS / script), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=cwd,
+        env={**os.environ, **(env or {})},
+    )
+
+
+def _logged(log: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_scripts_syntax_length_and_executable_bits():
+    for name in ("train_body.sh", "evaluate_body.sh", "predict.sh"):
+        path = SCRIPTS / name
+        subprocess.run(["bash", "-n", str(path)], check=True)
+        assert os.access(path, os.X_OK)
+        assert all(len(line) <= 80 for line in path.read_text().splitlines())
+
+
+def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
+    run_dir = tmp_path / "run"
+    dataset = tmp_path / "data" / "docile-mt5.parquet"
+    raw = tmp_path / "raw.parquet"
+    result = _run(
+        "train_body.sh",
+        cwd=tmp_path,
+        env={
+            "RAW_PARQUET": str(raw),
+            "DATASET_PATH": str(dataset),
+            "RUN_DIR": str(run_dir),
+            "VALIDATION_ONLY": "1",
+            "SPATIAL_MODE": "line_yx",
+            "MULTI_PAGE_MODE": "page_chunk",
+            "PRECISION": "fp32",
+            "DEVICE": "cpu",
+            "NUM_BEAMS": "2",
+            "CONSTRAIN_DECODING": "true",
+            "MAX_SOURCE_LENGTH": "2048",
+            "MAX_TARGET_LENGTH": "128",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    preprocess, train = _logged(stub_uv)
+    assert preprocess[:2] == ["preprocess", "mt5"]
+    assert preprocess[preprocess.index("--source-path") + 1] == str(raw)
+    assert preprocess[preprocess.index("--output-path") + 1] == str(dataset)
+    assert "--use-snapped-boxes" in preprocess
+    assert "--xy-cut" in preprocess
+    assert train[:2] == ["train", "mt5"]
+    assert "--validation-only" in train
+    assert train[train.index("--dataset-path") + 1] == str(dataset)
+    assert train[train.index("--output-dir") + 1] == str(run_dir / "output")
+    assert train[train.index("--checkpoint-path") + 1] == str(
+        run_dir / "output" / "best.pt"
+    )
+    assert train[train.index("--diagnostic-dir") + 1] == str(run_dir / "diagnostics")
+    assert train[train.index("--spatial-mode") + 1] == "line_yx"
+    assert train[train.index("--multi-page-mode") + 1] == "page_chunk"
+    assert train[train.index("--precision") + 1] == "fp32"
+    assert train[train.index("--device") + 1] == "cpu"
+    assert train[train.index("--num-beams") + 1] == "2"
+    assert "--constrain-decoding" in train
+    assert train[train.index("--max-source-length") + 1] == "2048"
+    assert train[train.index("--max-target-length") + 1] == "128"
+
+
+def test_train_body_forwards_pipeline_and_skips_existing_dataset(tmp_path, stub_uv):
+    run_dir = tmp_path / "run"
+    dataset = tmp_path / "data" / "existing.parquet"
+    dataset.parent.mkdir(parents=True)
+    dataset.write_text("prepared")
+    result = _run(
+        "train_body.sh",
+        cwd=tmp_path,
+        env={
+            "DATASET_PATH": str(dataset),
+            "RUN_DIR": str(run_dir),
+            "EXECUTION_MODE": "pipeline",
+            "CLEARML_PROJECT": "ocr-test",
+            "CLEARML_EXECUTION": "agent",
+            "CLEARML_QUEUE": "gpu",
+            "CONSTRAIN_DECODING": "false",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    (command,) = _logged(stub_uv)
+    assert command[:2] == ["pipeline", "mt5"]
+    assert command[command.index("--project") + 1] == "ocr-test"
+    assert command[command.index("--execution") + 1] == "agent"
+    assert command[command.index("--queue") + 1] == "gpu"
+    assert "--validation-only" not in command
+    assert "--no-constrain-decoding" in command
+
+
+@pytest.mark.parametrize(
+    ("validation_only", "publish", "extra_flags"),
+    [
+        ("0", "1", ["--publish-clearml"]),
+        ("1", "0", ["--validation-only"]),
+    ],
+)
+def test_evaluate_body_forwards_options(
+    tmp_path, stub_uv, validation_only, publish, extra_flags
+):
+    checkpoint = tmp_path / "best.pt"
+    checkpoint.write_text("weights")
+    dataset = tmp_path / "data.parquet"
+    dataset.write_text("prepared")
+    output = tmp_path / "out"
+    diagnostics = tmp_path / "diag"
+    result = _run(
+        "evaluate_body.sh",
+        cwd=tmp_path,
+        env={
+            "CHECKPOINT_PATH": str(checkpoint),
+            "DATASET_PATH": str(dataset),
+            "OUTPUT_DIR": str(output),
+            "DIAGNOSTIC_DIR": str(diagnostics),
+            "VALIDATION_ONLY": validation_only,
+            "PUBLISH_CLEARML": publish,
+            "DEVICE": "cpu",
+            "NUM_BEAMS": "2",
+            "CONSTRAIN_DECODING": "true",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    (command,) = _logged(stub_uv)
+    assert command[:2] == ["evaluate", "mt5"]
+    assert command[command.index("--checkpoint-path") + 1] == str(checkpoint)
+    assert command[command.index("--dataset-path") + 1] == str(dataset)
+    assert command[command.index("--output-dir") + 1] == str(output)
+    assert command[command.index("--diagnostic-dir") + 1] == str(diagnostics)
+    assert command[command.index("--device") + 1] == "cpu"
+    assert command[command.index("--num-beams") + 1] == "2"
+    assert "--constrain-decoding" in command
+    for flag in extra_flags:
+        assert flag in command
+
+
+def test_predict_script_forwards_single_pdf_options(tmp_path, stub_uv):
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+    raw = tmp_path / "raw.parquet"
+    raw.write_text("raw")
+    model_dir = tmp_path / "model"
+    output = tmp_path / "result.json"
+    trace = tmp_path / "trace.json"
+    benchmark = tmp_path / "timings.jsonl"
+    result = _run(
+        "predict.sh",
+        str(pdf),
+        cwd=tmp_path,
+        env={
+            "MODEL_NAME": "mt5-custom",
+            "MODEL_DIR": str(model_dir),
+            "OUTPUT": str(output),
+            "TRACE_OUTPUT": str(trace),
+            "BENCHMARK_OUTPUT": str(benchmark),
+            "DOCILE_RAW": str(raw),
+            "NUM_BEAMS": "2",
+            "CONSTRAIN_DECODING": "true",
+            "CACHE_IMAGES": "false",
+            "WARMUP_OCR": "true",
+            "DEVICE": "cpu",
+            "REFRESH_MODEL": "1",
+            "REFRESH_OCR": "1",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    args = json.loads(result.stdout)
+    assert args[:3] == ["predict", "mt5", "--pdf"]
+    assert args[args.index("--pdf") + 1] == str(pdf)
+    assert args[args.index("--model-name") + 1] == "mt5-custom"
+    assert args[args.index("--checkpoint-dir") + 1] == str(model_dir)
+    assert args[args.index("--output") + 1] == str(output)
+    assert args[args.index("--trace-output") + 1] == str(trace)
+    assert args[args.index("--benchmark-output") + 1] == str(benchmark)
+    assert args[args.index("--docile-raw") + 1] == str(raw)
+    assert args[args.index("--num-beams") + 1] == "2"
+    assert "--constrain-decoding" in args
+    assert "--no-cache-images" in args
+    assert "--warmup-ocr" in args
+    assert args[args.index("--device") + 1] == "cpu"
+    assert "--refresh-model" in args
+    assert "--refresh-ocr" in args
+
+
+def test_predict_script_forwards_directory_batch(tmp_path, stub_uv):
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    (pdf_dir / "first.pdf").write_bytes(b"PDF")
+    output_dir = tmp_path / "out"
+    trace_dir = tmp_path / "traces"
+    benchmark = tmp_path / "timings.jsonl"
+    result = _run(
+        "predict.sh",
+        str(pdf_dir),
+        cwd=tmp_path,
+        env={
+            "OUTPUT_DIR": str(output_dir),
+            "TRACE_DIR": str(trace_dir),
+            "BENCHMARK_OUTPUT": str(benchmark),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    args = json.loads(result.stdout)
+    assert args[args.index("--pdf-dir") + 1] == str(pdf_dir)
+    assert args[args.index("--output-dir") + 1] == str(output_dir)
+    assert args[args.index("--trace-dir") + 1] == str(trace_dir)
+    assert args[args.index("--benchmark-output") + 1] == str(benchmark)

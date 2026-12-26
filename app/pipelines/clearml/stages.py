@@ -7,12 +7,14 @@ from transformers import set_seed
 
 from app.aggregates.bert.params import BertPytorchParams
 from app.aggregates.layoutlm.params import LayoutLMTrainingParams
+from app.aggregates.mt5.params import MT5TrainingParams
 from app.datasets.source import DatasetSource
 from app.extraction.results import EvaluationResult, TrainingResult
 from app.pipelines.bert.pipeline import BertTrainingPipeline
 from app.pipelines.clearml.artifacts import PreparedData
 from app.pipelines.components import ModelPipeline
 from app.pipelines.layoutlm.pipeline import LayoutLMTrainingPipeline
+from app.pipelines.mt5.pipeline import MT5TrainingPipeline
 
 
 @dataclass
@@ -41,6 +43,7 @@ class ModelStages:
             "layoutlm": lambda: LayoutLMTrainingPipeline(
                 LayoutLMTrainingParams(**params)
             ),
+            "mt5": lambda: MT5TrainingPipeline(MT5TrainingParams(**params)),
         }
         components = factories[model]()
         set_seed(components.random_seed)
