@@ -197,17 +197,23 @@ flowchart TD
     E --> F[Separate accepted records and rejection reasons]
 ```
 
-The steps are in [mT5 preprocessing](../app/extraction/mt5/preprocess.py). The
-validation rules match LayoutLM body preprocessing for the nine body fields.
-Each accepted record keeps ordered page words and boxes, `reference_json`, and
-per-field matched `ocr_span_text` for OCR-repair diagnostics.
+The steps are in [mT5 preprocessing](../app/extraction/mt5/preprocess.py).
+`ClassifierMode.GROUPED` assigns shared OCR words to fields such as a party
+name and address with the same box. With snapped boxes, `xy-cut-v2`, minimum
+word coverage `0.5`, and the official split with seed `42`, the target cohort
+matches LayoutLMv3 body: 5,394 documents (4,421 training, 494 validation, and
+479 held-out test). Each record keeps ordered page words and boxes,
+`reference_json`, and per-field matched `ocr_span_text` for OCR-repair
+diagnostics.
 
 `preprocess mt5` uses `MT5_DATASET_PATH` for its default output and enables
 `--xy-cut` by default. `MT5Preprocess` in
 [mT5 pipeline preprocessing](../app/pipelines/mt5/preprocess.py) writes
 rejection reports and the acceptance manifest. Source `prepared_records`
-configurations contain `version`, `model="mt5"`, `reading_order`, `fields`,
-and `min_coverage`.
+configurations contain `version=2`, `model="mt5"`,
+`word_assignment="grouped"`, `reading_order`, `fields`, and `min_coverage`.
+Rebuild version 1 exports with `preprocess mt5`. `train_body.sh` rebuilds a
+missing or stale export. Set `FORCE_PREPROCESS=1` to rebuild a current export.
 
 ## Image caching and training
 

@@ -410,7 +410,7 @@ expressions.
 
 | Metric | Definition |
 | --- | --- |
-| `schema_validity_rate` | Fraction of test documents with structurally valid parsed output. |
+| `schema_validity_rate` | Fraction of evaluated documents with structurally valid parsed output. |
 | `whitespace_document_accuracy` | Fraction of documents where all nine fields match after whitespace collapse. |
 | `normalized_document_accuracy` | Fraction of documents where all nine fields pass normalized value comparison. |
 | `scalar_fields_normalized_accuracy` | Mean normalized accuracy for `invoice_date`, `invoice_number`, `subtotal.total`, and `subtotal.tax`. |
@@ -431,11 +431,37 @@ The diagnostics also report `ocr_repair_vs_hallucination` counts
 `train_val_vendor_overlap` must be `0.00` and
 `reference_leakage_in_inference` must be `0`. Page-chunk merging selects the
 highest-confidence non-null field value and does not read references.
+`schema_failure_counts` counts invalid documents by parser failure reason.
+Each field row in `document_fields.csv` includes `schema_failure_reason`.
+For a document with multiple chunk failures, use the first reason in
+alphabetical order so the result does not depend on batch order.
+
+### Paired validation gate
+
+Use `evaluate mt5 --validation-only --compare-validation BASELINE` to compare a
+spatial encoding or decoding policy with the 1D control. The comparison pairs
+the same 494 accepted validation document IDs, draws 10,000 paired document
+samples with seed `42`, and reports a 95% confidence interval for the hybrid
+gain. Each draw recalculates the hallucination rate from its predicted and
+ungrounded field counts.
+
+The candidate is approved only if the interval's lower bound is above zero,
+the mean gain is at least `0.010`, each of the five positive score components
+loses no more than `0.005`, and `ungrounded_digit_hallucination_rate` is no more
+than `0.020`. Discard a rejected candidate without evaluating it on held-out
+test. Before test evaluation, the approval check matches the checkpoint
+weights, decoding policy, and 494 validation document IDs to the saved
+evidence. The evaluator checks the dataset's official split labels and IDs
+before it reads the test payloads. The selected checkpoint must have
+validation `schema_validity_rate` of at least `0.98` and
+`normalized_document_accuracy` of at least `0.15`.
 
 Run outputs contain `test_metrics.json`, `history.csv`, `config.json`,
 `split_manifest.csv`, `processor/`, and `diagnostics/test/` files
 `document_fields.csv`, `document_metrics.jsonl`, `per_entity.csv`,
-`entity_errors.csv`, and `prediction_contract.json`.
+`entity_errors.csv`, and `prediction_contract.json`. Validation-only runs
+write `validation_metrics.json` and diagnostics under `diagnostics/validation/`,
+not `test_metrics.json`.
 
 ## Implementation and figure sources
 

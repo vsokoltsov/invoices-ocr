@@ -907,10 +907,10 @@ uv run --env-file .env python -m commands.cli preprocess mt5 \
   --min-word-coverage 0.5
 ```
 
-`preprocess mt5` uses the nine body fields, the same box-coverage rules as
-LayoutLM body preprocessing, and `--xy-cut` enabled by default. The export
-contains one document record per accepted document with ordered page words,
-boxes, `reference_json`, and `ocr_span_text`.
+`preprocess mt5` uses the nine body fields, the grouped box-coverage rules
+of LayoutLMv3 body preprocessing, and `--xy-cut` enabled by default. The
+version 2 export contains one document record per accepted document. Rebuild
+version 1 exports before training or evaluation.
 
 ### Train mT5
 
@@ -921,18 +921,24 @@ uv run --env-file .env python -m commands.cli train mt5 \
   --checkpoint-path ./runs/mt5_body/output/best.pt \
   --diagnostic-dir ./runs/mt5_body/diagnostics \
   --max-source-length 1024 \
-  --max-target-length 256 \
+  --max-target-length 192 \
   --multi-page-mode head_tail \
   --spatial-mode none \
   --precision auto \
   --num-epoch 15 \
   --batch-size 8 \
+  --eval-batch-size 32 \
+  --val-generation-start-epoch 3 \
+  --val-generation-interval 1 \
   --validation-only
 ```
 
 Use `--validation-only` for validation tuning without reading held-out test
 payloads. Use `--save-last-checkpoint` and `--save-epoch-checkpoints` for
 extra snapshots. Use `--document-ids` with `--overfit` for memorization tests.
+The CLI defaults to generation every epoch, starting at epoch `1`.
+`train_body.sh` starts generation at epoch `3` unless you set
+`VAL_GENERATION_START_EPOCH`. Validation calculates loss on every epoch.
 
 ### Evaluate mT5
 
@@ -940,15 +946,27 @@ extra snapshots. Use `--document-ids` with `--overfit` for memorization tests.
 uv run --env-file .env python -m commands.cli evaluate mt5 \
   --checkpoint-path ./runs/mt5_body/output/best.pt \
   --dataset-path ./data/interim/docile-mt5-body.parquet \
-  --output-dir ./runs/mt5_body_selected/output \
-  --diagnostic-dir ./runs/mt5_body_selected/diagnostics \
-  --num-beams 1 \
-  --no-constrain-decoding \
-  --publish-clearml
+  --output-dir ./runs/mt5_body_constrained/output \
+  --diagnostic-dir ./runs/mt5_body_constrained/diagnostics \
+  --precision auto \
+  --eval-batch-size 32 \
+  --constrain-decoding \
+  --validation-only \
+  --compare-validation ./runs/mt5_body
 ```
 
 `--validation-only` requires a separate output directory and cannot be
-combined with `--publish-clearml` or `--overfit`.
+combined with `--publish-clearml` or `--overfit`. `--compare-validation`
+accepts a baseline run or output directory and requires `--validation-only`.
+The report defaults to `<output-dir>/validation_comparison.json`; use
+`--comparison-output PATH` to change it. A rejected comparison does not
+open held-out test.
+
+For held-out evaluation, pass the selected validation output's `best.pt`
+and omit `--validation-only` and the comparison options. The command uses
+its saved validation decoding policy unless you give explicit options, and
+requires approval for that policy. Add `--publish-clearml` to publish after
+test evaluation.
 
 ### Run the mT5 ClearML pipeline
 
@@ -960,9 +978,11 @@ uv run --env-file .env python -m commands.cli pipeline mt5 \
   --checkpoint-path ./runs/mt5_body/output/best.pt
 ```
 
-The prepared run creates `mt5-body-prepare`, `mt5-body-train`,
-`mt5-body-evaluate`, and `mt5-body-publish` stages. Overfit mode creates only
-the prepare and train stages.
+The pipeline prepares and trains on development data. Its evaluation stage
+opens the test data only after the selected checkpoint passes validation.
+Overfit mode creates only the prepare and train stages. For validation-only
+runs, use `train mt5 --validation-only`, not `pipeline mt5`. The training
+script requires `EXECUTION_MODE=direct` when `VALIDATION_ONLY=1`.
 
 ### Download the published mT5 model
 
