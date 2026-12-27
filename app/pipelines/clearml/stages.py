@@ -49,16 +49,31 @@ class ModelStages:
         set_seed(components.random_seed)
         return cls(components)
 
+    @property
+    def _mt5_body(self) -> MT5TrainingPipeline | None:
+        """Return the mT5 branch that holds back test data until approval."""
+        if (
+            isinstance(self.components, MT5TrainingPipeline)
+            and not self.components.is_overfit
+        ):
+            return self.components
+        return None
+
     def prepare(self) -> str:
         """Split documents, prepare labels, and persist worker inputs.
 
         Returns:
             Absolute directory containing prepared split records.
         """
-        frame = self.components.load_source()
-        self.components.prepare_run()
-        split = self.components.split_documents(frame, self.components.random_seed)
-        result = self.components.preprocess_step.run(split)
+        if mt5 := self._mt5_body:
+            split = mt5.load_development_split()
+            mt5.prepare_run()
+            result = mt5.preprocess_step.run_development(split)
+        else:
+            frame = self.components.load_source()
+            self.components.prepare_run()
+            split = self.components.split_documents(frame, self.components.random_seed)
+            result = self.components.preprocess_step.run(split)
         return PreparedData.for_run(self.components.artifacts.output_dir).save(
             split, result
         )
@@ -73,6 +88,9 @@ class ModelStages:
             Source splits and prepared records with this worker's PDF paths.
         """
         split, result = PreparedData(Path(prepared)).load()
+        # The mT5 development worker uses OCR text and does not open PDFs.
+        if self._mt5_body is not None:
+            return split, result
         params = getattr(self.components, "params", None)
         if params is not None and DatasetSource(params.dataset_path).is_clearml:
             source = self.components.load_source()
@@ -100,8 +118,13 @@ class ModelStages:
             Serializable best-checkpoint and history paths.
         """
         split, result = self.load_prepared(prepared)
-        loaders = self.components.loader_step.build(result)
-        trained = self.components.train_prepared(loaders, result, split)
+        if mt5 := self._mt5_body:
+            loaders = mt5.build_development_loaders(result)
+            trained = mt5.train_prepared(loaders, result, split)
+            mt5.complete_validation(trained, loaders)
+        else:
+            loaders = self.components.loader_step.build(result)
+            trained = self.components.train_prepared(loaders, result, split)
         debug_dir = getattr(
             getattr(self.components, "params", None), "model_debug_dir", ""
         )
@@ -130,20 +153,23 @@ class ModelStages:
         """
         if self.components.is_overfit:
             raise ValueError("Memorization runs have no held-out test evaluation")
-        _, result = self.load_prepared(prepared)
-        loaders = {
-            "test": self.components.loader_step.create_loader(
-                result.records.test, training=False
-            )
-        }
-        if getattr(self.components.evaluation_step, "calibrate_validation", False):
-            loaders["val"] = self.components.loader_step.create_loader(
-                result.records.val, training=False
-            )
-        evaluation = self.components.evaluation_step.eval(
-            TrainingResult(**{key: Path(value) for key, value in trained.items()}),
-            loaders,
+        trained_result = TrainingResult(
+            **{key: Path(value) for key, value in trained.items()}
         )
+        if mt5 := self._mt5_body:
+            evaluation = mt5.evaluate_held_out(trained_result)
+        else:
+            _, result = self.load_prepared(prepared)
+            loaders = {
+                "test": self.components.loader_step.create_loader(
+                    result.records.test, training=False
+                )
+            }
+            if getattr(self.components.evaluation_step, "calibrate_validation", False):
+                loaders["val"] = self.components.loader_step.create_loader(
+                    result.records.val, training=False
+                )
+            evaluation = self.components.evaluation_step.eval(trained_result, loaders)
         return {
             "checkpoint_path": str(evaluation.checkpoint_path),
             "metrics_path": str(evaluation.metrics_path),

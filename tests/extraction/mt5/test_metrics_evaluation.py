@@ -1,11 +1,139 @@
-import pytest
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
-from app.aggregates.mt5.params import MT5CheckpointMetric
+import pandas as pd
+import pytest
+import torch
+from transformers import PreTrainedTokenizerFast
+
+from app.aggregates.mt5.params import MT5CheckpointMetric, MT5MultiPageMode
 from app.extraction.enums import FIELD_TO_ENTITY
+from app.extraction.mt5.artifacts import MT5Artifacts
+from app.extraction.mt5.codec import MT5TargetCodec
+from app.extraction.mt5.evaluation import MT5BodyEvaluator
 from app.extraction.mt5.metrics import (
     compute_mt5_body_metrics,
     merge_page_chunk_predictions,
 )
+from app.extraction.mt5.model import GeneratedMT5Output, MT5FieldGenerator
+from app.pipelines.mt5.dataloader import MT5DataLoaders
+
+
+@pytest.mark.parametrize("mode", list(MT5MultiPageMode))
+def test_sorted_evaluation_aligns_document_ids_and_keeps_page_tie_order(
+    mt5_tokenizer: PreTrainedTokenizerFast, tmp_path: Path, mode: MT5MultiPageMode
+) -> None:
+    def page(index: int, word: str, length: int) -> dict:
+        return {
+            "page": index,
+            "words": [word] * length,
+            "boxes": [[0.1, 0.1, 0.2, 0.2]] * length,
+        }
+
+    field = "invoice.seller_name"
+    expected = {"short": "Acme", "long": "Corp", "medium": "2024"}
+    records = []
+    for (document_id, word), length in zip(expected.items(), (2, 16, 8), strict=True):
+        pages = [page(0, word, length)]
+        if document_id == "short" and mode == MT5MultiPageMode.PAGE_CHUNK:
+            pages.append(page(1, "100.00", 20))
+        records.append(
+            {
+                "document_id": document_id,
+                "pages": pages,
+                "reference_json": _reference(**{field: word}),
+            }
+        )
+    device = torch.device("cpu")
+    loaders = MT5DataLoaders(
+        tokenizer=mt5_tokenizer,
+        device=device,
+        batch_size=1,
+        eval_batch_size=2,
+        multi_page_mode=mode,
+        max_length_tokens=64,
+    )
+    loader = loaders.create_loader(pd.DataFrame(records), training=False)
+    batches = list(loader)
+    assert [len(batch["document_id"]) for batch in batches] == (
+        [2, 2] if mode == MT5MultiPageMode.PAGE_CHUNK else [2, 1]
+    )
+    lengths = [
+        int(length)
+        for batch in batches
+        for length in batch["attention_mask"].sum(dim=1)
+    ]
+    assert lengths == sorted(lengths, reverse=True)
+    assert batches[0]["document_id"] == (
+        ["short", "long"] if mode == MT5MultiPageMode.PAGE_CHUNK else ["long", "medium"]
+    )
+    active = False
+
+    @contextmanager
+    def autocast(_device: torch.device) -> Generator[None]:
+        nonlocal active
+        active = True
+        try:
+            yield
+        finally:
+            active = False
+
+    def forward(*_args: object) -> SimpleNamespace:
+        assert active
+        return SimpleNamespace(loss=torch.tensor(0.5))
+
+    def generate(
+        _tokenizer: object,
+        input_ids: torch.Tensor,
+        _attention_mask: torch.Tensor,
+        *,
+        return_scores: bool,
+        **_kwargs: object,
+    ) -> GeneratedMT5Output:
+        assert return_scores == (mode == MT5MultiPageMode.PAGE_CHUNK)
+        texts = [
+            MT5TargetCodec.encode(
+                _reference(**{field: mt5_tokenizer.decode([row[2].item()])})
+            )
+            for row in input_ids
+        ]
+        return GeneratedMT5Output(
+            texts,
+            [[] for _ in texts],
+            [1.0] * len(texts),
+            [{field: 1.0} for _ in texts],
+        )
+
+    model = Mock(spec=MT5FieldGenerator, side_effect=forward)
+    model.autocast.side_effect = autocast
+    model.generate.side_effect = generate
+    artifacts = MT5Artifacts(
+        tmp_path / "output", diagnostics_dir=tmp_path / "diagnostics"
+    )
+    evaluator = MT5BodyEvaluator(
+        model, mt5_tokenizer, device, artifacts=artifacts, multi_page_mode=mode
+    )
+
+    result = evaluator.evaluate(loader, epoch=1)
+
+    assert result.generation_evaluated
+    assert result.normalized_document_accuracy == 1.0
+    path = tmp_path / "diagnostics/validation/document_fields.csv"
+    fields = pd.read_csv(path, dtype={"predicted_value": str})
+    seller_names = fields.loc[fields["field"] == field].set_index("document_id")
+    assert seller_names["predicted_value"].to_dict() == expected
+
+    before = path.read_bytes()
+    model.generate.reset_mock()
+    loss_only = evaluator.evaluate(loader, epoch=2, run_generation=False)
+
+    assert not loss_only.generation_evaluated
+    assert loss_only.loss == pytest.approx(0.5)
+    model.generate.assert_not_called()
+    assert path.read_bytes() == before
 
 
 def _fields(values):

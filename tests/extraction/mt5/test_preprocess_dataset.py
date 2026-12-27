@@ -1,9 +1,11 @@
 import json
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from app.extraction.enums import FIELD_TO_ENTITY
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     InvoicePreprocessor as LayoutLMPreprocessor,
 )
@@ -40,54 +42,82 @@ def _document(document_id="doc-1"):
     }
 
 
-def test_preprocessor_accepts_and_rejects_like_layoutlm():
-    frame = pd.DataFrame([_document("ok"), _document("bad")])
-    broken = frame.iloc[1].to_dict()
-    broken["json_data"] = json.loads(json.dumps(broken["json_data"]))
+def test_preprocessor_matches_grouped_layoutlm_for_coextensive_party_boxes() -> None:
+    broken = _document("bad")
     broken["json_data"]["invoice"]["seller_name"]["bbox"] = [[0.8, 0.8, 0.9, 0.9]]
-    frame = pd.DataFrame([frame.iloc[0].to_dict(), broken])
+    coextensive = _document("coextensive")
+    invoice = coextensive["json_data"]["invoice"]
+    invoice["client_address"] = {**invoice["client_name"], "value": "Buyer"}
+    frame = pd.DataFrame([_document("ok"), broken, coextensive])
     mt5_records, mt5_rejected = MT5Preprocessor().run(frame)
-    layout_records, layout_rejected = LayoutLMPreprocessor(FIELD_TO_ENTITY).run(frame)
-    assert {record["document_id"] for record in mt5_records} == {
-        record["document_id"] for record in layout_records
-    }
+    layout_records, layout_rejected = LayoutLMPreprocessor(
+        FIELD_TO_ENTITY, classifier_mode=ClassifierMode.GROUPED
+    ).run(frame)
+
+    records = {record["document_id"]: record for record in mt5_records}
+    assert (
+        set(records)
+        == {record["document_id"] for record in layout_records}
+        == {
+            "ok",
+            "coextensive",
+        }
+    )
     assert mt5_rejected.to_dict("records") == layout_rejected.to_dict("records")
-    record = mt5_records[0]
+    spans = records["coextensive"]["ocr_span_text"]
+    assert spans["invoice.client_address"] == spans["invoice.client_name"] == "Buyer"
+    record = records["ok"]
     assert record["ocr_span_text"]["invoice.seller_name"] == "Acme Corp"
     assert record["ocr_span_text"]["invoice.client_name"] == "Buyer"
     assert record["pages"][0]["words"] == ["Acme", "Corp", "Buyer"]
     assert record["pages"][0]["boxes"][0] == [100, 100, 250, 200]
 
 
-def test_preparation_serializes_mt5_configuration_and_reloads():
-    records, rejected = MT5Preprocessor().run(pd.DataFrame([_document()]))
-    assert not rejected.size
-    preparation = ModelPreparation("mt5", MT5Preprocessor(), rejection_path=None)
-    exported = pd.DataFrame(
-        {
-            "document_id": ["doc-1"],
-            "pdf_path": ["/tmp/doc.pdf"],
-            "prepared_records": [
-                json.dumps(
-                    {"configuration": preparation.configuration, "records": records},
-                    ensure_ascii=False,
-                )
-            ],
-        }
-    )
-    loaded = preparation.load(exported)
-    assert loaded is not None
-    assert loaded[0]["document_id"] == "doc-1"
-    assert preparation.configuration == {
-        "version": 1,
+def test_preprocessor_keeps_page_spans_in_word_and_annotation_order() -> None:
+    document = _document()
+    reference = document["json_data"]
+    reference["metadata"]["page_count"] = 2
+    seller = reference["invoice"]["seller_name"]
+    seller["pages"] = [1, 0]
+    seller["bbox"] *= 2
+    words = document["text_with_boxes"]
+    words.append({"text": "HQ", "start": 15, "page": 1, "bbox": words[0]["bbox"]})
+    words.reverse()
+
+    records, rejected = MT5Preprocessor().run(pd.DataFrame([document]))
+
+    assert rejected.empty
+    assert records[0]["ocr_span_text"]["invoice.seller_name"] == "HQ\nAcme Corp"
+    assert [page["words"] for page in records[0]["pages"]] == [
+        ["Acme", "Corp", "Buyer"],
+        ["HQ"],
+    ]
+
+
+def test_preparation_serializes_mt5_v2_and_rejects_stale_v1(tmp_path: Path) -> None:
+    preparation = ModelPreparation("mt5", MT5Preprocessor(), tmp_path / "rejected.csv")
+    exported = preparation(pd.DataFrame([_document()]))
+    payload = json.loads(exported.iloc[0].prepared_records)
+    assert payload["configuration"] == {
+        "version": 2,
         "model": "mt5",
         "reading_order": "xy-cut-v2",
         "fields": FIELD_TO_ENTITY,
         "min_coverage": 0.5,
+        "word_assignment": "grouped",
     }
+    loaded = preparation.load(exported)
+    assert loaded is not None
+    assert loaded[0]["document_id"] == "doc-1"
     other = ModelPreparation("mt5", MT5Preprocessor(min_coverage=0.9))
     with pytest.raises(ValueError, match="settings differ"):
         other.load(exported)
+
+    payload["configuration"]["version"] = 1
+    del payload["configuration"]["word_assignment"]
+    stale = exported.assign(prepared_records=[json.dumps(payload)])
+    with pytest.raises(ValueError, match="run preprocess mt5 again"):
+        preparation.load(stale)
 
 
 def test_dataset_and_collator_mask_target_padding(mt5_tokenizer):

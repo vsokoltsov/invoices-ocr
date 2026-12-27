@@ -129,7 +129,9 @@ class MT5TargetCodec:
             elif raw == "":
                 return cls._invalid(f"missing_field_value:{field}")
             else:
-                values[field] = raw.replace(cls.NEWLINE_TOKEN, "\n")
+                values[field] = "\n".join(
+                    part.strip() for part in raw.split(cls.NEWLINE_TOKEN)
+                )
             position = end
         nested: dict[str, dict[str, str | None]] = {}
         for field, value in values.items():

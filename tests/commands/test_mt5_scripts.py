@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -14,6 +16,8 @@ import os
 import sys
 from pathlib import Path
 
+if "commands.cli" not in sys.argv:
+    os.execv(sys.executable, [sys.executable, *sys.argv[sys.argv.index("python") + 1:]])
 args = sys.argv[sys.argv.index("commands.cli") + 1:]
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as stream:
     stream.write(json.dumps(args) + "\\n")
@@ -88,6 +92,11 @@ def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
             "CONSTRAIN_DECODING": "true",
             "MAX_SOURCE_LENGTH": "2048",
             "MAX_TARGET_LENGTH": "128",
+            "LEARNING_RATE": "2e-4",
+            "EVAL_BATCH_SIZE": "16",
+            "DATALOADER_NUM_WORKERS": "1",
+            "VAL_GENERATION_START_EPOCH": "4",
+            "VAL_GENERATION_INTERVAL": "2",
         },
     )
     assert result.returncode == 0, result.stderr
@@ -113,6 +122,14 @@ def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
     assert "--constrain-decoding" in train
     assert train[train.index("--max-source-length") + 1] == "2048"
     assert train[train.index("--max-target-length") + 1] == "128"
+    for flag, value in {
+        "--learning-rate": "2e-4",
+        "--eval-batch-size": "16",
+        "--dataloader-num-workers": "1",
+        "--val-generation-start-epoch": "4",
+        "--val-generation-interval": "2",
+    }.items():
+        assert train[train.index(flag) + 1] == value
 
 
 @pytest.mark.parametrize("dataset_id", ["", "custom-id"])
@@ -172,18 +189,34 @@ def test_train_body_stops_when_download_has_no_raw_parquet(
     assert download[:3] == ["datasets", "download", "clearml"]
 
 
-def test_train_body_forwards_pipeline_and_skips_existing_dataset(tmp_path, stub_uv):
+@pytest.mark.parametrize(("version", "force"), [(1, "0"), (2, "0"), (2, "1")])
+def test_train_body_reuses_only_current_cache_without_force(
+    tmp_path, stub_uv, version, force
+):
     run_dir = tmp_path / "run"
-    dataset = tmp_path / "data" / "existing.parquet"
-    dataset.parent.mkdir(parents=True)
-    dataset.write_text("prepared")
+    dataset = tmp_path / "existing.parquet"
+    raw = tmp_path / "raw.parquet"
+    raw.touch()
+    payload = json.dumps(
+        {
+            "configuration": {
+                "version": version,
+                "model": "mt5",
+                "word_assignment": "grouped",
+            }
+        }
+    )
+    pq.write_table(pa.table({"prepared_records": [payload]}), dataset)
     result = _run(
         "train_body.sh",
         cwd=tmp_path,
         env={
             "DATASET_PATH": str(dataset),
             "RUN_DIR": str(run_dir),
+            "RAW_PARQUET": str(raw),
+            "FORCE_PREPROCESS": force,
             "EXECUTION_MODE": "pipeline",
+            "VALIDATION_ONLY": "0",
             "CLEARML_PROJECT": "ocr-test",
             "CLEARML_EXECUTION": "agent",
             "CLEARML_QUEUE": "gpu",
@@ -191,13 +224,38 @@ def test_train_body_forwards_pipeline_and_skips_existing_dataset(tmp_path, stub_
         },
     )
     assert result.returncode == 0, result.stderr
-    (command,) = _logged(stub_uv)
+    *preprocess, command = _logged(stub_uv)
+    assert [args[:2] for args in preprocess] == (
+        [["preprocess", "mt5"]] if version == 1 or force == "1" else []
+    )
     assert command[:2] == ["pipeline", "mt5"]
     assert command[command.index("--project") + 1] == "ocr-test"
     assert command[command.index("--execution") + 1] == "agent"
     assert command[command.index("--queue") + 1] == "gpu"
     assert "--validation-only" not in command
     assert "--no-constrain-decoding" in command
+
+
+def test_pipeline_script_rejects_validation_only_before_loading_data(tmp_path, stub_uv):
+    result = _run(
+        "train_body.sh",
+        cwd=tmp_path,
+        env={"EXECUTION_MODE": "pipeline", "VALIDATION_ONLY": "1"},
+    )
+    assert result.returncode == 1
+    assert "Use EXECUTION_MODE=direct for VALIDATION_ONLY=1." in result.stderr
+    assert not stub_uv.exists()
+
+
+def test_evaluate_script_stops_when_local_checkpoint_is_missing(tmp_path, stub_uv):
+    result = _run(
+        "evaluate_body.sh",
+        cwd=tmp_path,
+        env={"CHECKPOINT_PATH": str(tmp_path / "missing.pt")},
+    )
+    assert result.returncode == 1
+    assert "mT5 checkpoint not found:" in result.stderr
+    assert not stub_uv.exists()
 
 
 @pytest.mark.parametrize(
@@ -227,6 +285,14 @@ def test_evaluate_body_forwards_options(
             "VALIDATION_ONLY": validation_only,
             "PUBLISH_CLEARML": publish,
             "DEVICE": "cpu",
+            "PRECISION": "fp32",
+            "EVAL_BATCH_SIZE": "8",
+            "COMPARE_VALIDATION": str(tmp_path / "baseline")
+            if validation_only == "1"
+            else "",
+            "COMPARISON_OUTPUT": str(tmp_path / "compare.json")
+            if validation_only == "1"
+            else "",
             "NUM_BEAMS": "2",
             "CONSTRAIN_DECODING": "true",
         },
@@ -239,6 +305,15 @@ def test_evaluate_body_forwards_options(
     assert command[command.index("--output-dir") + 1] == str(output)
     assert command[command.index("--diagnostic-dir") + 1] == str(diagnostics)
     assert command[command.index("--device") + 1] == "cpu"
+    assert command[command.index("--precision") + 1] == "fp32"
+    assert command[command.index("--eval-batch-size") + 1] == "8"
+    if validation_only == "1":
+        assert command[command.index("--compare-validation") + 1] == str(
+            tmp_path / "baseline"
+        )
+        assert command[command.index("--comparison-output") + 1] == str(
+            tmp_path / "compare.json"
+        )
     assert command[command.index("--num-beams") + 1] == "2"
     assert "--constrain-decoding" in command
     for flag in extra_flags:

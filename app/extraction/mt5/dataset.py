@@ -1,10 +1,12 @@
 """mT5 invoice datasets and padding collator."""
 
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from random import Random
 from typing import Any
 
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, Sampler
 
 from app.aggregates.mt5.params import MT5MultiPageMode, MT5SpatialMode
 from app.extraction.enums import IGNORE_INDEX
@@ -71,12 +73,71 @@ class MT5InvoiceDataset(Dataset):
                     )
                     sample["labels"] = list(encoded["input_ids"])
                 self.samples.append(sample)
+        self.source_lengths: list[int] = [
+            len(sample["input_ids"]) for sample in self.samples
+        ]
 
     def __len__(self) -> int:
         return len(self.samples)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         return dict(self.samples[index])
+
+
+class LengthBucketBatchSampler(Sampler[list[int]]):
+    """Group similar source lengths to limit padding within each batch."""
+
+    def __init__(
+        self,
+        lengths: Sequence[int],
+        batch_size: int,
+        *,
+        training: bool = False,
+        random_seed: int = 42,
+        bucket_multiplier: int = 16,
+    ) -> None:
+        """Set the batch size and the number of batches per training pool."""
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        if bucket_multiplier < 1:
+            raise ValueError("bucket_multiplier must be positive")
+        self.lengths = lengths
+        self.batch_size = batch_size
+        self.training = training
+        self.random_seed = random_seed
+        self.bucket_multiplier = bucket_multiplier
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        """Select a reproducible training shuffle for this epoch."""
+        self.epoch = epoch
+
+    def __len__(self) -> int:
+        """Count all batches, including one partial batch if necessary."""
+        return (len(self.lengths) + self.batch_size - 1) // self.batch_size
+
+    def __iter__(self) -> Iterator[list[int]]:
+        """Sort evaluation globally and training within shuffled pools."""
+        indices = list(range(len(self.lengths)))
+        if not self.training:
+            indices.sort(key=self.lengths.__getitem__, reverse=True)
+            for start in range(0, len(indices), self.batch_size):
+                yield indices[start : start + self.batch_size]
+            return
+
+        rng = Random(self.random_seed + self.epoch)
+        rng.shuffle(indices)
+        pool_size = self.batch_size * self.bucket_multiplier
+        batches = []
+        for start in range(0, len(indices), pool_size):
+            pool = indices[start : start + pool_size]
+            pool.sort(key=self.lengths.__getitem__, reverse=True)
+            batches.extend(
+                pool[offset : offset + self.batch_size]
+                for offset in range(0, len(pool), self.batch_size)
+            )
+        rng.shuffle(batches)
+        yield from batches
 
 
 @dataclass

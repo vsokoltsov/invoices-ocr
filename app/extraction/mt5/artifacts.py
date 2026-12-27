@@ -1,5 +1,6 @@
 """Storage paths and publication inputs for one mT5 run."""
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -65,6 +66,11 @@ class MT5Artifacts(RunArtifacts):
     def validation_metrics_path(self) -> Path:
         return self.output_dir / "validation_metrics.json"
 
+    @property
+    def validation_comparison_path(self) -> Path:
+        """Return the bundled path for paired validation evidence."""
+        return self.output_dir / "validation_comparison.json"
+
     def save_history(self, history: pd.DataFrame) -> None:
         """Write the complete epoch history."""
         self.write_csv(self.history_path, history)
@@ -99,6 +105,25 @@ class MT5Artifacts(RunArtifacts):
         """Write validation metrics separately from held-out test metrics."""
         return self.write_json(self.validation_metrics_path, metrics)
 
+    def save_validation_comparison(
+        self, report: dict, *, path: Path | None = None
+    ) -> Path:
+        """Publish the comparison report atomically at the requested path."""
+        destination = path or self.validation_comparison_path
+        encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent, delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(encoded)
+                stream.close()
+                temporary.replace(destination)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return destination
+
     def publication_files(self) -> dict[str, Path]:
         """Validate and return the complete publication bundle."""
         files = {
@@ -114,6 +139,14 @@ class MT5Artifacts(RunArtifacts):
             path = self.output_dir / name
             if path.is_file():
                 files[name] = path
+        if self.validation_metrics_path.is_file():
+            comparison = self.read_json(self.validation_metrics_path).get(
+                "comparison_path"
+            )
+            if comparison:
+                path = self.resolve(Path(comparison))
+                self.require_file(path)
+                files[path.relative_to(self.output_dir).as_posix()] = path
         if self.diagnostics_dir is not None:
             for name in (
                 "test/document_fields.csv",

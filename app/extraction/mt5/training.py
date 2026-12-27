@@ -1,9 +1,10 @@
 """Safe BF16/FP32 training loop for mT5 invoice body extraction."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 
+import pandas as pd
 import structlog
 import torch
 from torch import nn
@@ -23,8 +24,10 @@ from app.aggregates.mt5.params import (
 from app.extraction.mt5.artifacts import MT5Artifacts
 from app.extraction.mt5.checkpoint import MT5CheckpointLoader
 from app.extraction.mt5.evaluation import MT5BodyEvaluator
+from app.extraction.mt5.metrics import MT5EvaluationResult
 from app.extraction.mt5.model import MT5FieldGenerator
 from app.extraction.progress import timed_batches
+from app.extraction.results import TrainingResult
 
 logger = structlog.get_logger()
 
@@ -58,9 +61,21 @@ class MT5Trainer:
     save_last_checkpoint: bool = False
     save_epoch_checkpoints: bool = False
     evaluator: MT5BodyEvaluator | None = None
+    val_generation_start_epoch: int = 1
+    val_generation_interval: int = 1
+    best_validation_epoch: int | None = field(init=False, default=None)
+    best_validation_result: MT5EvaluationResult | None = field(init=False, default=None)
+    last_generation_epoch: int | None = field(init=False, default=None)
 
-    def train(self):
+    def train(self) -> TrainingResult:
         """Run training, persist history/checkpoints, and restore best weights."""
+        if self.val_generation_start_epoch < 1 or self.val_generation_interval < 1:
+            raise ValueError(
+                "Validation generation start epoch and interval must be positive"
+            )
+        self.best_validation_epoch = None
+        self.best_validation_result = None
+        self.last_generation_epoch = None
         self.artifacts.prepare()
         self.artifacts.save_processor(self.tokenizer)
         if self.evaluator is None:
@@ -73,29 +88,10 @@ class MT5Trainer:
                 max_target_length=self.max_target_length,
                 num_beams=self.num_beams,
                 constrain_decoding=self.constrain_decoding,
+                multi_page_mode=self.multi_page_mode,
             )
-        self.model.to(self.device)
-        optimizer = torch.optim.AdamW(
-            [
-                {
-                    "params": [
-                        parameter
-                        for parameter in self.model.parameters()
-                        if parameter.requires_grad and parameter.ndim >= 2
-                    ],
-                    "weight_decay": self.weight_decay,
-                },
-                {
-                    "params": [
-                        parameter
-                        for parameter in self.model.parameters()
-                        if parameter.requires_grad and parameter.ndim < 2
-                    ],
-                    "weight_decay": 0.0,
-                },
-            ],
-            lr=self.learning_rate,
-        )
+        self.model.to(self.device, non_blocking=self.device.type == "cuda")
+        optimizer = self._optimizer()
         train_batches = len(self.train_loader)
         steps_per_epoch = math.ceil(train_batches / self.gradient_accumulation_steps)
         total_steps = steps_per_epoch * self.epochs
@@ -122,21 +118,32 @@ class MT5Trainer:
         )
         loader = MT5CheckpointLoader(self.artifacts)
         best_score = -math.inf
-        best_loss = math.inf
-        best_state = None
         stale_epochs = 0
+        last_epoch = 0
         history_rows: list[dict] = []
-        import pandas as pd
+        set_epoch = getattr(self.train_loader.batch_sampler, "set_epoch", None)
 
         progress = tqdm(range(1, self.epochs + 1), unit="epoch", position=0)
         for epoch in progress:
+            last_epoch = epoch
+            if callable(set_epoch):
+                set_epoch(epoch)
             progress.set_description(f"Train mT5 {epoch}/{self.epochs}")
             started = perf_counter()
             train_loss = self._train_epoch(optimizer, scheduler, epoch)
             train_seconds = perf_counter() - started
             started = perf_counter()
+            run_generation = epoch == self.epochs or (
+                epoch >= self.val_generation_start_epoch
+                and (epoch - self.val_generation_start_epoch)
+                % self.val_generation_interval
+                == 0
+            )
             validation = self.evaluator.evaluate(
-                self.val_loader, epoch, split="validation"
+                self.val_loader,
+                epoch,
+                split="validation",
+                run_generation=run_generation,
             )
             eval_seconds = perf_counter() - started
             progress.set_postfix_str(
@@ -150,8 +157,13 @@ class MT5Trainer:
                 train_seconds=round(train_seconds, 2),
                 eval_seconds=round(eval_seconds, 2),
                 val_loss=validation.loss,
-                val_f1=validation.entity_f1,
-                val_selection_score=validation.score,
+                val_generation_evaluated=validation.generation_evaluated,
+                val_f1=validation.entity_f1
+                if validation.generation_evaluated
+                else None,
+                val_selection_score=validation.score
+                if validation.generation_evaluated
+                else None,
             )
             row = {
                 "epoch": epoch,
@@ -159,42 +171,39 @@ class MT5Trainer:
                 "train_seconds": train_seconds,
                 "eval_seconds": eval_seconds,
                 "validation_loss": validation.loss,
-                **{
-                    f"validation_{key}": value
-                    for key, value in validation.scalars.items()
-                },
+                "validation_generation_evaluated": validation.generation_evaluated,
             }
+            if validation.generation_evaluated:
+                row.update(
+                    {
+                        f"validation_{key}": value
+                        for key, value in validation.scalars.items()
+                    }
+                )
+                self.last_generation_epoch = epoch
+                if self.best_validation_epoch is None or validation.score > best_score:
+                    best_score = float(validation.score)
+                    identity = loader.save(
+                        self.model,
+                        epoch=epoch,
+                        score=best_score,
+                        max_source_length=self.max_source_length,
+                        max_target_length=self.max_target_length,
+                        multi_page_mode=self.multi_page_mode,
+                        spatial_mode=self.spatial_mode,
+                        num_beams=self.num_beams,
+                        constrain_decoding=self.constrain_decoding,
+                        field_to_entity=self.field_to_entity
+                        or self.model.field_to_entity,
+                    )
+                    self.best_validation_epoch = epoch
+                    self.best_validation_result = validation
+                    self._save_best_validation_metrics(validation, epoch, identity)
+                    stale_epochs = 0
+                else:
+                    stale_epochs += 1
             history_rows.append(row)
             self.artifacts.save_history(pd.DataFrame(history_rows))
-            self.artifacts.save_validation_metrics(
-                {
-                    **validation.__dict__,
-                    "epoch": epoch,
-                    "split": "validation",
-                }
-            )
-            improved = validation.score > best_score or (
-                validation.score == best_score and validation.loss < best_loss
-            )
-            if improved:
-                best_score = float(validation.score)
-                best_loss = float(validation.loss)
-                best_state = self._snapshot()
-                loader.save(
-                    self.model,
-                    epoch=epoch,
-                    score=best_score,
-                    max_source_length=self.max_source_length,
-                    max_target_length=self.max_target_length,
-                    multi_page_mode=self.multi_page_mode,
-                    spatial_mode=self.spatial_mode,
-                    num_beams=self.num_beams,
-                    constrain_decoding=self.constrain_decoding,
-                    field_to_entity=self.field_to_entity or self.model.field_to_entity,
-                )
-                stale_epochs = 0
-            else:
-                stale_epochs += 1
             if self.save_last_checkpoint:
                 loader.save(
                     self.model,
@@ -230,35 +239,92 @@ class MT5Trainer:
                 and stale_epochs >= self.early_stopping_patience
             ):
                 break
-        if best_state is not None:
-            self.model.load_state_dict(best_state)
-        from app.extraction.results import TrainingResult
-
+        if (
+            self.best_validation_epoch is not None
+            and last_epoch != self.best_validation_epoch
+        ):
+            self.model.load_state_dict(loader.read()["model_state_dict"])
         return TrainingResult(
             self.artifacts.checkpoint_location, self.artifacts.history_path
         )
 
-    def _snapshot(self) -> dict[str, torch.Tensor]:
-        return {
-            key: value.detach().cpu().clone()
-            for key, value in self.model.state_dict().items()
+    def _save_best_validation_metrics(
+        self, validation: MT5EvaluationResult, epoch: int, identity: dict[str, str]
+    ) -> None:
+        """Save validation evidence for the selected checkpoint."""
+        evaluator = self.evaluator
+        assert evaluator is not None
+        payload = {
+            **validation.__dict__,
+            **identity,
+            **evaluator.validation_provenance,
+            "epoch": epoch,
+            "selected_epoch": epoch,
+            "split": "validation",
+            "spatial_mode": MT5SpatialMode(self.spatial_mode).value,
         }
+        evaluator_artifacts = evaluator.artifacts
+        if (
+            evaluator_artifacts is not None
+            and evaluator_artifacts.diagnostics_dir is not None
+        ):
+            payload["diagnostics_dir"] = str(evaluator_artifacts.diagnostics_dir)
+        self.artifacts.save_validation_metrics(payload)
 
-    def _train_epoch(self, optimizer, scheduler, epoch: int) -> float:
+    def _optimizer(self) -> torch.optim.AdamW:
+        """Build AdamW and fall back if CUDA AdamW does not accept fusion."""
+        groups = [
+            {
+                "params": [
+                    parameter
+                    for parameter in self.model.parameters()
+                    if parameter.requires_grad and parameter.ndim >= 2
+                ],
+                "weight_decay": self.weight_decay,
+            },
+            {
+                "params": [
+                    parameter
+                    for parameter in self.model.parameters()
+                    if parameter.requires_grad and parameter.ndim < 2
+                ],
+                "weight_decay": 0.0,
+            },
+        ]
+        if self.device.type == "cuda":
+            try:
+                return torch.optim.AdamW(
+                    [group.copy() for group in groups],
+                    lr=self.learning_rate,
+                    fused=True,
+                )
+            except (TypeError, RuntimeError) as error:
+                logger.warning("Fused mT5 AdamW is unavailable", error=str(error))
+        return torch.optim.AdamW(groups, lr=self.learning_rate)
+
+    def _train_epoch(
+        self,
+        optimizer: torch.optim.AdamW,
+        scheduler: torch.optim.lr_scheduler.LRScheduler,
+        epoch: int,
+    ) -> float:
         """Run one epoch with gradient accumulation and finite-loss checks."""
         self.model.train()
         optimizer.zero_grad(set_to_none=True)
         total_loss = 0.0
         steps = 0
         accumulated = 0
+        non_blocking = self.device.type == "cuda"
         for batch in timed_batches(self.train_loader, f"Train epoch {epoch}"):
             labels = batch.get("labels")
             if labels is not None and not (labels != -100).any():
                 continue
-            input_ids = batch["input_ids"].to(self.device)
-            attention_mask = batch["attention_mask"].to(self.device)
+            input_ids = batch["input_ids"].to(self.device, non_blocking=non_blocking)
+            attention_mask = batch["attention_mask"].to(
+                self.device, non_blocking=non_blocking
+            )
             if labels is not None:
-                labels = labels.to(self.device)
+                labels = labels.to(self.device, non_blocking=non_blocking)
             with self.model.autocast(self.device):
                 outputs = self.model(input_ids, attention_mask, labels)
                 loss = outputs.loss

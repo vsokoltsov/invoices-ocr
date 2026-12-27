@@ -1,5 +1,7 @@
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -10,8 +12,9 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import MT5Config, MT5ForConditionalGeneration, PreTrainedTokenizerFast
 
-from app.aggregates.mt5.params import MT5TrainingParams
+from app.aggregates.mt5.params import MT5MultiPageMode, MT5Precision, MT5TrainingParams
 from app.aggregates.pipeline import ClearMLPipelineParams
+from app.datasets.split import DatasetsSplit
 from app.extraction.enums import FIELD_TO_ENTITY
 from app.extraction.mt5 import model as mt5_model
 from app.extraction.mt5.codec import MT5TargetCodec
@@ -19,7 +22,10 @@ from app.extraction.mt5.publisher import ClearMLPublisher
 from app.pipelines.clearml import pipeline as pipeline_module
 from app.pipelines.clearml.pipeline import MT5ClearMLPipeline
 from app.pipelines.clearml.stages import ModelStages
+from app.pipelines.loading import DocileDataset
+from app.pipelines.mt5 import evaluate as mt5_evaluate_module
 from app.pipelines.mt5 import pipeline as mt5_pipeline_module
+from app.pipelines.mt5.evaluate import MT5EvaluateTraining
 from app.pipelines.mt5.pipeline import MT5TrainingPipeline
 
 
@@ -154,7 +160,10 @@ def test_mt5_pipeline_runs_validation_only_and_full_run_offline(
 
     validation_params = _params(tmp_path, output_dir=str(tmp_path / "val_out"))
     validation_pipeline = MT5TrainingPipeline(validation_params)
+    replay = Mock(wraps=validation_pipeline.evaluation_step.eval_validation)
+    monkeypatch.setattr(validation_pipeline.evaluation_step, "eval_validation", replay)
     validation_result = validation_pipeline.run_validation()
+    replay.assert_not_called()
     assert validation_result.metrics_path.is_file()
     assert (tmp_path / "val_out" / "validation_metrics.json").is_file()
     assert (tmp_path / "val_out" / "history.csv").is_file()
@@ -164,7 +173,10 @@ def test_mt5_pipeline_runs_validation_only_and_full_run_offline(
 
     full_params = _params(tmp_path, output_dir=str(tmp_path / "run_out"))
     pipeline = MT5TrainingPipeline(full_params)
+    approval = Mock()
+    monkeypatch.setattr(mt5_evaluate_module, "require_mt5_test_approval", approval)
     result = pipeline.run()
+    assert approval.called
     assert result == "clearml-model-id"
     for name in (
         "split_manifest.csv",
@@ -195,6 +207,169 @@ def test_mt5_pipeline_runs_validation_only_and_full_run_offline(
     assert config["train_val_vendor_overlap"] == 0.0 or pipeline.vendor_overlap == 0.0
     stages = pd.read_csv(tmp_path / "run_out" / "stage_timings.csv")
     assert "publish" in stages["stage"].tolist()
+
+
+@pytest.mark.parametrize("labels", ["missing", "changed"])
+def test_mt5_rejects_unverified_membership_before_opening_test_payloads(
+    tmp_path, monkeypatch, labels
+):
+    frame = _source_frame(tmp_path)
+    if labels == "missing":
+        frame = frame.drop(columns="split")
+        error = "does not have valid official split labels"
+    else:
+        frame["split"] = frame["split"].replace({"val": "test", "test": "val"})
+        error = "split does not match the approved validation IDs"
+    frame.to_parquet(tmp_path / "source.parquet", index=False)
+    payload_reader = Mock()
+    monkeypatch.setattr(DocileDataset, "_read_documents", payload_reader)
+    pipeline = MT5TrainingPipeline(_params(tmp_path))
+
+    with pytest.raises(ValueError, match=error):
+        pipeline.source.load_approved_split(42, validation_ids=["doc-8", "doc-9"])
+
+    payload_reader.assert_not_called()
+
+
+def test_mt5_resolves_official_docile_vendor_split_before_test_loading(tmp_path):
+    frame = _source_frame(tmp_path)
+    frame["split"] = frame["split"].replace({"val": "train", "test": "val"})
+    frame.to_parquet(tmp_path / "source.parquet", index=False)
+    expected = DatasetsSplit.from_source(frame, random_seed=42, use_official_split=True)
+    pipeline = MT5TrainingPipeline(_params(tmp_path))
+
+    actual = pipeline.source.load_approved_split(
+        42, validation_ids=expected.val.document_id.tolist()
+    )
+
+    assert actual.val.document_id.tolist() == expected.val.document_id.tolist()
+    assert actual.test.document_id.tolist() == ["doc-10", "doc-11"]
+
+
+def test_mt5_pipeline_blocks_test_loading_before_approval(tmp_path, monkeypatch):
+    pipeline = MT5TrainingPipeline(_params(tmp_path))
+    run_validation = Mock(
+        return_value=SimpleNamespace(checkpoint_path=pipeline.artifacts.checkpoint_path)
+    )
+    check = Mock(side_effect=ValueError("Held-out mT5 test requires validation"))
+    load_source = Mock()
+    monkeypatch.setattr(pipeline, "run_validation", run_validation)
+    monkeypatch.setattr(pipeline.evaluation_step, "check_test_approval", check)
+    monkeypatch.setattr(pipeline, "load_source", load_source)
+
+    with pytest.raises(ValueError, match="Held-out mT5 test requires validation"):
+        pipeline.run()
+
+    check.assert_called_once()
+    load_source.assert_not_called()
+
+
+def test_mt5_pipeline_replays_best_checkpoint_when_later_diagnostics_exist(
+    offline_mt5, tmp_path, monkeypatch
+):
+    _source_frame(tmp_path).to_parquet(tmp_path / "source.parquet", index=False)
+    pipeline = MT5TrainingPipeline(_params(tmp_path, num_epoch=2))
+    evaluator = pipeline.training_step.evaluator
+    assert evaluator is not None
+    evaluate = evaluator.evaluate
+
+    def tied_evaluation(*args, **kwargs):
+        return replace(evaluate(*args, **kwargs), score=0.0)
+
+    monkeypatch.setattr(evaluator, "evaluate", tied_evaluation)
+    replay = Mock(wraps=pipeline.evaluation_step.eval_validation)
+    monkeypatch.setattr(pipeline.evaluation_step, "eval_validation", replay)
+
+    result = pipeline.run_validation()
+
+    replay.assert_called_once()
+    assert (
+        json.loads(result.metrics_path.read_text(encoding="utf-8"))["selected_epoch"]
+        == 1
+    )
+    diagnostic = tmp_path / "diagnostics" / "validation" / "document_metrics.jsonl"
+    assert json.loads(diagnostic.read_text(encoding="utf-8"))["epoch"] == 1
+
+
+@pytest.mark.parametrize("precision", list(MT5Precision))
+def test_mt5_evaluator_restores_checkpoint_with_requested_precision(
+    tmp_path, monkeypatch, precision
+):
+    pipeline = MT5TrainingPipeline(_params(tmp_path, precision=precision))
+    load = Mock(
+        return_value=(
+            Mock(),
+            {
+                "max_target_length": 192,
+                "num_beams": 1,
+                "constrain_decoding": False,
+                "multi_page_mode": "page_chunk",
+                "epoch": 4,
+            },
+        )
+    )
+    monkeypatch.setattr(mt5_evaluate_module.MT5CheckpointLoader, "load", load)
+    monkeypatch.setattr(mt5_evaluate_module, "_tokenizer_from_artifacts", Mock())
+    step = MT5EvaluateTraining(pipeline.artifacts, pipeline.device, precision=precision)
+
+    _, evaluator, epoch = step.load_evaluator(split="validation")
+
+    load.assert_called_once_with(
+        checkpoint=None, device=pipeline.device, precision=precision
+    )
+    assert evaluator.multi_page_mode == MT5MultiPageMode.PAGE_CHUNK
+    assert epoch == 4
+
+
+def test_mt5_clearml_stages_keep_test_payloads_closed(
+    offline_mt5, tmp_path, monkeypatch
+):
+    _source_frame(tmp_path).to_parquet(tmp_path / "source.parquet", index=False)
+    pipeline = MT5TrainingPipeline(_params(tmp_path))
+    stages = ModelStages(pipeline)
+    load_source = Mock(side_effect=AssertionError("Test payloads must stay closed"))
+    monkeypatch.setattr(pipeline, "load_source", load_source)
+    prepared = stages.prepare()
+    assert pd.read_parquet(Path(prepared) / "test.parquet").empty
+    assert pd.read_parquet(Path(prepared) / "test_source.parquet").empty
+
+    trained = stages.train(prepared)
+    assert pipeline.artifacts.validation_metrics_path.is_file()
+    load_prepared = Mock(side_effect=AssertionError("Test must not load a handoff"))
+    monkeypatch.setattr(stages, "load_prepared", load_prepared)
+    check = Mock(side_effect=ValueError("Held-out mT5 test requires validation"))
+    monkeypatch.setattr(pipeline.evaluation_step, "check_test_approval", check)
+
+    with pytest.raises(ValueError, match="Held-out mT5 test requires validation"):
+        stages.evaluate(prepared, trained)
+
+    check.assert_called_once()
+    load_source.assert_not_called()
+    load_prepared.assert_not_called()
+
+
+def test_mt5_loader_uses_saved_processor_token_ids(tmp_path, monkeypatch):
+    saved = _tokenizer()
+    processor_dir = tmp_path / "processor"
+    saved.save_pretrained(processor_dir)
+    alternate = Tokenizer(
+        WordLevel({"<pad>": 0, "Acme": 1, "<unk>": 2}, unk_token="<unk>")
+    )
+    alternate_tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=alternate, unk_token="<unk>", pad_token="<pad>"
+    )
+    load = mt5_pipeline_module.load_mt5_tokenizer
+    monkeypatch.setattr(
+        mt5_pipeline_module,
+        "load_mt5_tokenizer",
+        lambda source: load(source) if source == processor_dir else alternate_tokenizer,
+    )
+    pipeline = MT5TrainingPipeline(_params(tmp_path), processor_dir=processor_dir)
+
+    assert pipeline.loader_step.tokenizer.encode("Acme") == saved.encode("Acme")
+    assert pipeline.loader_step.tokenizer.encode("Acme") != alternate_tokenizer.encode(
+        "Acme"
+    )
 
 
 @pytest.mark.parametrize("overfit", [False, True])

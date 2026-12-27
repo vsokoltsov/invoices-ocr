@@ -71,8 +71,40 @@ class DocileDataset:
             frame.iloc[: len(train_ids)], frame.iloc[len(train_ids) :], frame.iloc[:0]
         )
 
+    def load_approved_split(
+        self, random_seed: int, *, validation_ids: Sequence[str]
+    ) -> DatasetsSplit:
+        """Verify official membership before reading the approved split payloads."""
+        if self.document_ids:
+            raise ValueError("An approved split cannot use a document ID filter")
+        source, split = self._metadata_split(
+            random_seed, use_official_split=True, require_official=True
+        )
+        approved = set(validation_ids)
+        if set(split.val.document_id) != approved or approved.intersection(
+            split.test.document_id
+        ):
+            raise ValueError(
+                "The official split does not match the approved validation IDs"
+            )
+        train_ids = split.train.document_id.tolist()
+        val_ids = split.val.document_id.tolist()
+        test_ids = split.test.document_id.tolist()
+        frame = self._read_documents(source, [*train_ids, *val_ids, *test_ids])
+        self._require_columns(frame.columns)
+        validation_end = len(train_ids) + len(val_ids)
+        return DatasetsSplit(
+            frame.iloc[: len(train_ids)],
+            frame.iloc[len(train_ids) : validation_end],
+            frame.iloc[validation_end:],
+        )
+
     def _metadata_split(
-        self, random_seed: int, use_official_split: bool
+        self,
+        random_seed: int,
+        use_official_split: bool,
+        *,
+        require_official: bool = False,
     ) -> tuple[ResolvedDataset, DatasetsSplit]:
         """Use split metadata and training vendor names to fix membership."""
         source = DatasetSource(self.path).resolve("preprocessed.parquet")
@@ -84,8 +116,17 @@ class DocileDataset:
         metadata = self._select_documents(
             source.read_parquet(columns=metadata_columns), use_selection=False
         )
-        if "split" in metadata and metadata["split"].notna().all():
-            labels = metadata["split"].astype(str).str.strip().str.lower()
+        labels = (
+            metadata["split"].astype(str).str.strip().str.lower()
+            if "split" in metadata and metadata["split"].notna().all()
+            else None
+        )
+        if require_official and (
+            labels is None
+            or set(labels) not in ({"train", "val"}, {"train", "val", "test"})
+        ):
+            raise ValueError("The dataset does not have valid official split labels")
+        if labels is not None:
             if {"train", "val"} <= set(labels) and not labels.eq("test").any():
                 # The assigned training partition supplies vendor names.
                 training_ids = metadata.loc[labels.eq("train"), "document_id"].tolist()

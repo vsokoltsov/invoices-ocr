@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from app.extraction.enums import FIELD_TO_ENTITY
+from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.preprocess import (
     AssignWords,
     BoxGeometry,
@@ -38,8 +39,20 @@ class CreateMT5Records(DocumentStep):
             )
         if not pages:
             raise ValueError("Document has no OCR words")
-        # Gather matched OCR text per field using the same coverage rule.
+        # Use the original box precision for OCR span coverage.
+        words_by_page: dict[int, list[dict]] = defaultdict(list)
         page_count = int(row.json_data["metadata"]["page_count"])
+        for word in sorted(row.text_with_boxes, key=lambda item: item["start"]):
+            if not word["text"].strip():
+                continue
+            page = int(word["page"])
+            if 0 <= page < page_count:
+                words_by_page[page].append(
+                    {
+                        "text": word["text"],
+                        "box": BoxGeometry.validate_box(word["bbox"]),
+                    }
+                )
         annotations_by_field: dict[str, list[dict]] = defaultdict(list)
         for annotation in row.annotations:
             annotations_by_field[annotation["field"]].append(annotation)
@@ -47,21 +60,12 @@ class CreateMT5Records(DocumentStep):
         for field, entity in self.fields.items():
             pieces = []
             for annotation in annotations_by_field.get(entity, []):
-                text = []
-                for word in sorted(row.text_with_boxes, key=lambda item: item["start"]):
-                    if (
-                        not word["text"].strip()
-                        or int(word["page"]) != annotation["page"]
-                    ):
-                        continue
-                    if not 0 <= int(word["page"]) < page_count:
-                        continue
-                    box = BoxGeometry.validate_box(word["bbox"])
-                    if (
-                        BoxGeometry.word_coverage(box, annotation["box"])
-                        >= self.min_coverage
-                    ):
-                        text.append(word["text"])
+                text = [
+                    word["text"]
+                    for word in words_by_page.get(annotation["page"], [])
+                    if BoxGeometry.word_coverage(word["box"], annotation["box"])
+                    >= self.min_coverage
+                ]
                 if text:
                     pieces.append(" ".join(text))
             span_text[field] = "\n".join(pieces)
@@ -96,7 +100,7 @@ class InvoicePreprocessor(BoxGeometry):
             (
                 DecodeDocuments(),
                 CollectAnnotations(self.field_to_entity),
-                AssignWords(self.min_coverage),
+                AssignWords(self.min_coverage, classifier_mode=ClassifierMode.GROUPED),
                 ValidateMatches(),
                 CreateMT5Records(self.field_to_entity, self.min_coverage),
             )

@@ -1,7 +1,11 @@
 """Save and restore mT5 weights with offline reconstruction metadata."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 import torch
 from transformers import MT5Config as HFMT5Config
@@ -9,7 +13,25 @@ from transformers import MT5ForConditionalGeneration
 
 from app.aggregates.mt5.params import MT5MultiPageMode, MT5Precision, MT5SpatialMode
 from app.extraction.mt5.artifacts import MT5Artifacts
-from app.extraction.mt5.model import MT5FieldGenerator, load_mt5_tokenizer
+from app.extraction.mt5.model import (
+    MT5FieldGenerator,
+    disable_mt5_embedding_tying,
+    load_mt5_tokenizer,
+)
+
+
+def checkpoint_identity(checkpoint: dict[str, Any]) -> dict[str, str]:
+    """Identify the saved checkpoint and verify its actual weights across copies."""
+    digest = hashlib.sha256()
+    for name, value in sorted(checkpoint["model_state_dict"].items()):
+        digest.update(json.dumps([name, str(value.dtype), list(value.shape)]).encode())
+        data = value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy()
+        digest.update(memoryview(data))
+    weights_sha256 = digest.hexdigest()
+    return {
+        "checkpoint_id": checkpoint.get("checkpoint_id") or f"sha256:{weights_sha256}",
+        "checkpoint_weights_sha256": weights_sha256,
+    }
 
 
 @dataclass
@@ -32,14 +54,18 @@ class MT5CheckpointLoader:
         constrain_decoding: bool,
         field_to_entity: dict[str, str],
         path: Path | None = None,
-    ) -> None:
-        """Write weights and fixed reconstruction metadata atomically."""
+    ) -> dict[str, str]:
+        """Write weights atomically and return the identity of those weights."""
         payload = {
+            "checkpoint_id": str(uuid4()),
             "model_state_dict": {
                 key: value.detach().cpu().clone()
                 for key, value in model.state_dict().items()
             },
-            "model_config": model.backbone.config.to_dict(),
+            "model_config": {
+                **model.backbone.config.to_dict(),
+                "tie_word_embeddings": False,
+            },
             "model_name": model.model_name,
             "epoch": int(epoch),
             "selection_score": float(score),
@@ -52,6 +78,7 @@ class MT5CheckpointLoader:
             "field_to_entity": dict(field_to_entity),
         }
         self.artifacts.save_checkpoint(payload, path=path)
+        return checkpoint_identity(payload)
 
     def read(self, path: Path | None = None) -> dict:
         """Read and validate a checkpoint payload without loading a model."""
@@ -90,6 +117,7 @@ class MT5CheckpointLoader:
         values = dict(checkpoint["model_config"])
         values.pop("model_type", None)
         config = HFMT5Config(**values)
+        disable_mt5_embedding_tying(config)
         backbone = MT5ForConditionalGeneration(config)
         model = MT5FieldGenerator(
             model_name=checkpoint.get(
@@ -100,7 +128,14 @@ class MT5CheckpointLoader:
             backbone=backbone,
             field_to_entity=checkpoint["field_to_entity"],
         )
-        model.load_state_dict(checkpoint["model_state_dict"])
+        state_dict = checkpoint["model_state_dict"]
+        if "backbone.lm_head.weight" not in state_dict:
+            # The loader copies the legacy shared tensor into the separate projection.
+            state_dict = {
+                **state_dict,
+                "backbone.lm_head.weight": state_dict["backbone.shared.weight"],
+            }
+        model.load_state_dict(state_dict)
         if device is not None:
             model.to(device)
         model.eval()

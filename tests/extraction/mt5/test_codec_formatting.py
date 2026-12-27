@@ -43,6 +43,31 @@ def test_codec_round_trips_all_body_fields_and_nulls():
 
 
 @pytest.mark.parametrize(
+    "decoded_address",
+    [
+        "920 Visa Ct.<nl> Grand  Ave.<nl> Floor 2",
+        "920 Visa Ct. <nl>Grand  Ave. <nl>Floor 2",
+    ],
+)
+def test_codec_strips_sentencepiece_spaces_at_line_boundaries(
+    decoded_address: str,
+) -> None:
+    reference = _reference()
+    reference["invoice"]["client_address"]["value"] = (
+        "920 Visa Ct.\nGrand  Ave.\nFloor 2"
+    )
+    encoded = MT5TargetCodec.encode(reference)
+    decoded = encoded.replace("920 Visa Ct.<nl>Grand  Ave.<nl>Floor 2", decoded_address)
+
+    parsed = MT5TargetCodec.parse(decoded)
+
+    assert parsed.schema_valid
+    assert (
+        parsed.values["invoice.client_address"] == "920 Visa Ct.\nGrand  Ave.\nFloor 2"
+    )
+
+
+@pytest.mark.parametrize(
     "mutate",
     [
         lambda text: text.replace(

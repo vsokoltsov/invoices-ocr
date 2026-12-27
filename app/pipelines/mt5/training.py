@@ -1,6 +1,6 @@
 """Configure mT5 optimization and validation for one run."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
@@ -14,6 +14,7 @@ from app.aggregates.mt5.params import (
 )
 from app.extraction.mt5.artifacts import MT5Artifacts
 from app.extraction.mt5.evaluation import MT5BodyEvaluator
+from app.extraction.mt5.metrics import MT5EvaluationResult
 from app.extraction.mt5.model import MT5FieldGenerator
 from app.extraction.mt5.training import MT5Trainer
 from app.extraction.results import TrainingResult
@@ -46,6 +47,10 @@ class MT5Training:
     save_last_checkpoint: bool = False
     save_epoch_checkpoints: bool = False
     evaluator: MT5BodyEvaluator | None = None
+    val_generation_start_epoch: int = 1
+    val_generation_interval: int = 1
+    best_validation_epoch: int | None = field(init=False, default=None)
+    best_validation_result: MT5EvaluationResult | None = field(init=False, default=None)
 
     def train(self, dataloaders: dict[str, DataLoader]) -> TrainingResult:
         """Train with AdamW and scheduled updates using configured loaders."""
@@ -75,8 +80,13 @@ class MT5Training:
             save_last_checkpoint=self.save_last_checkpoint,
             save_epoch_checkpoints=self.save_epoch_checkpoints,
             evaluator=self.evaluator,
+            val_generation_start_epoch=self.val_generation_start_epoch,
+            val_generation_interval=self.val_generation_interval,
         )
         try:
-            return trainer.train()
+            result = trainer.train()
+            self.best_validation_epoch = trainer.best_validation_epoch
+            self.best_validation_result = trainer.best_validation_result
+            return result
         finally:
             self.model.to("cpu")

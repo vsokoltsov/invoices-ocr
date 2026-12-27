@@ -1,6 +1,7 @@
 """Reference-free prediction merging and mT5 invoice body DoD metrics."""
 
 import json
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -68,8 +69,17 @@ def merge_page_chunk_predictions(
             values[field] = best_value
             if best_value is not None:
                 scores[field] = best_score
+        failure_reason = min(
+            (
+                chunk["schema_failure_reason"]
+                for chunk in chunks
+                if not chunk.get("schema_valid") and chunk.get("schema_failure_reason")
+            ),
+            default=None,
+        )
         merged[document_id] = {
             "schema_valid": schema_valid,
+            "schema_failure_reason": failure_reason,
             "values": values,
             "field_scores": scores,
         }
@@ -102,6 +112,8 @@ class MT5EvaluationResult:
     )
     per_field: dict[str, dict[str, float | int]] = dataclass_field(default_factory=dict)
     metric_contract: str = "mt5_body_v1"
+    generation_evaluated: bool = True
+    schema_failure_counts: dict[str, int] = dataclass_field(default_factory=dict)
 
     @property
     def scalars(self) -> dict[str, float]:
@@ -243,15 +255,21 @@ def compute_mt5_body_metrics(
     client_as_seller = 0
     seller_as_client = 0
     schema_valid_count = 0
-    document_field_rows: list[dict[str, Any]] = []
+    schema_failure_counts: Counter[str] = Counter()
+    document_whitespace_count = 0
+    document_normalized_count = 0
 
     for document_id in documents:
         prediction = merged[document_id]
         record = records_by_id.get(document_id, {})
         reference = _reference_json(record)
         values = prediction.get("values", {})
-        if prediction.get("schema_valid"):
+        schema_valid = bool(prediction.get("schema_valid"))
+        schema_failure_reason = prediction.get("schema_failure_reason")
+        if schema_valid:
             schema_valid_count += 1
+        elif isinstance(schema_failure_reason, str):
+            schema_failure_counts[schema_failure_reason] += 1
         page_words = [
             word for page in record.get("pages", []) for word in page.get("words", [])
         ]
@@ -332,7 +350,8 @@ def compute_mt5_body_metrics(
                 counts["fp"] += 1
             elif present and not returned:
                 counts["fn"] += 1
-            if returned and _ungrounded(actual, source_digits):
+            ungrounded_digits = returned and _ungrounded(actual, source_digits)
+            if ungrounded_digits:
                 hallucinated_fields += 1
 
             ocr_span = ocr_spans.get(field)
@@ -381,6 +400,9 @@ def compute_mt5_body_metrics(
                 "exact_match": exact_match,
                 "whitespace_match": ws_match,
                 "normalized_match": normalized_match,
+                "schema_valid": schema_valid,
+                "schema_failure_reason": schema_failure_reason,
+                "ungrounded_digits": ungrounded_digits,
                 "fuzzy_match": None,
                 "anls": anls,
                 "status": status,
@@ -392,11 +414,8 @@ def compute_mt5_body_metrics(
                 "false_negatives": int(present and not (returned and normalized_match)),
             }
             field_rows.append(row)
-            document_field_rows.append(row)
-            if status in {"missing", "incorrect", "unexpected"} or (
-                returned and _ungrounded(actual, source_digits)
-            ):
-                if returned and _ungrounded(actual, source_digits):
+            if status in {"missing", "incorrect", "unexpected"} or ungrounded_digits:
+                if ungrounded_digits:
                     error_type = "hallucinated_ungrounded_digits"
                 elif status == "missing":
                     error_type = "missing_prediction"
@@ -421,46 +440,16 @@ def compute_mt5_body_metrics(
                         "reference_value": expected,
                     }
                 )
-        document_field_rows.append(
-            {
-                "document_id": document_id,
-                "split": split,
-                "epoch": epoch,
-                "document_whitespace_match": doc_whitespace,
-                "document_normalized_match": doc_normalized,
-            }
-        )
+        document_whitespace_count += doc_whitespace
+        document_normalized_count += doc_normalized
 
     def safe_mean(values: list[float]) -> float:
+        """Return zero when the cohort has no scores for a field."""
         return sum(values) / len(values) if values else 0.0
 
     n_docs = len(documents)
-    whitespace_doc_accuracy = (
-        sum(
-            all(
-                row["whitespace_match"]
-                for row in field_rows
-                if row["document_id"] == document_id
-            )
-            for document_id in documents
-        )
-        / n_docs
-        if n_docs
-        else 0.0
-    )
-    normalized_doc_accuracy = (
-        sum(
-            all(
-                row["normalized_match"]
-                for row in field_rows
-                if row["document_id"] == document_id
-            )
-            for document_id in documents
-        )
-        / n_docs
-        if n_docs
-        else 0.0
-    )
+    whitespace_doc_accuracy = document_whitespace_count / n_docs if n_docs else 0.0
+    normalized_doc_accuracy = document_normalized_count / n_docs if n_docs else 0.0
     schema_validity_rate = schema_valid_count / n_docs if n_docs else 0.0
     scalar_acc = safe_mean(
         [safe_mean(list(map(float, scalar_accuracy[field]))) for field in SCALAR_FIELDS]
@@ -632,6 +621,7 @@ def compute_mt5_body_metrics(
             ),
         },
         per_field=per_field,
+        schema_failure_counts=dict(schema_failure_counts),
     )
     return result, {
         "document_fields": field_rows,

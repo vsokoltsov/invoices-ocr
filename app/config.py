@@ -344,7 +344,7 @@ class MT5Config(BaseSettings):
         description="Maximum encoder token length.",
     )
     MAX_TARGET_LENGTH: int = Field(
-        default=256,
+        default=192,
         ge=32,
         le=1024,
         description="Maximum decoder target token length.",
@@ -371,14 +371,15 @@ class MT5Config(BaseSettings):
     NUM_EPOCH: int = Field(
         default=15, gt=0, description="Maximum number of training epochs."
     )
-    BATCH_SIZE: int = Field(
-        default=8, gt=0, description="Examples per training or evaluation batch."
+    BATCH_SIZE: int = Field(default=8, gt=0, description="Examples per training batch.")
+    EVAL_BATCH_SIZE: int = Field(
+        default=32, ge=1, description="Examples per evaluation batch."
     )
     GRADIENT_ACCUMULATION_STEPS: int = Field(
         default=2, ge=1, description="Micro-batches accumulated per optimizer update."
     )
     LEARNING_RATE: float = Field(
-        default=1e-4, gt=0, description="Peak AdamW learning rate."
+        default=3e-4, gt=0, description="Peak AdamW learning rate."
     )
     WEIGHT_DECAY: float = Field(default=0.01, ge=0, description="AdamW weight decay.")
     WARMUP_RATIO: float = Field(
@@ -396,7 +397,15 @@ class MT5Config(BaseSettings):
     EARLY_STOPPING_PATIENCE: int = Field(
         default=4,
         ge=0,
-        description="Stop after this many epochs without improvement; zero disables early stopping.",
+        description="Stop after this many generation evaluations without improvement; zero disables early stopping.",
+    )
+    VAL_GENERATION_START_EPOCH: int = Field(
+        default=1, ge=1, description="First scheduled validation generation epoch."
+    )
+    VAL_GENERATION_INTERVAL: int = Field(
+        default=1,
+        ge=1,
+        description="Epochs between scheduled validation generation passes.",
     )
     CHECKPOINT_METRIC: MT5CheckpointMetric = Field(
         default=MT5CheckpointMetric.MT5_BODY_HYBRID,

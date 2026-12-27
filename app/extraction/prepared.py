@@ -60,11 +60,12 @@ class ModelPreparation(PreprocessStatistics):
             }
         if isinstance(self.preprocessor, MT5Preprocessor):
             return {
-                "version": 1,
+                "version": 2,
                 "model": self.model,
                 "reading_order": self.reading_order,
                 "fields": self.preprocessor.field_to_entity,
                 "min_coverage": self.preprocessor.min_coverage,
+                "word_assignment": ClassifierMode.GROUPED.value,
             }
         layout = self.preprocessor.layout
         version = {
@@ -473,6 +474,10 @@ class ModelPreparation(PreprocessStatistics):
                     )
                     return None
             if stored_config != expected:
+                if isinstance(self.preprocessor, MT5Preprocessor):
+                    raise ValueError(
+                        "Prepared mT5 model settings differ; run preprocess mt5 again with the training settings"
+                    )
                 raise ValueError(
                     "Prepared model settings differ; run preprocess again with the training settings"
                 )

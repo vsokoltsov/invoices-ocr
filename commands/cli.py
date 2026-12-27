@@ -1,4 +1,5 @@
 import argparse
+import json
 import shutil
 from collections.abc import Sequence
 from dataclasses import replace
@@ -248,6 +249,12 @@ def evaluate_mt5(args: argparse.Namespace, settings: Settings) -> None:
     """Score a saved mT5 model on validation or held-out test data."""
     from app.extraction.mt5.artifacts import MT5Artifacts
     from app.extraction.mt5.checkpoint import MT5CheckpointLoader
+    from app.extraction.mt5.comparison import (
+        compare_mt5_validation_runs,
+        require_mt5_test_approval,
+        validation_files,
+        validation_output_dir,
+    )
     from app.extraction.results import TrainingResult
     from app.pipelines.mt5.pipeline import MT5TrainingPipeline
 
@@ -255,18 +262,48 @@ def evaluate_mt5(args: argparse.Namespace, settings: Settings) -> None:
         raise ValueError(
             "--validation-only cannot be combined with --publish-clearml or --overfit"
         )
+    if args.compare_validation is not None and not args.validation_only:
+        raise ValueError("--compare-validation requires --validation-only")
+    if args.comparison_output is not None and args.compare_validation is None:
+        raise ValueError("--comparison-output requires --compare-validation")
     source_checkpoint = Path(args.CHECKPOINT_PATH).expanduser().resolve()
     source = MT5Artifacts(
         output_dir=source_checkpoint.parent,
         checkpoint_path=source_checkpoint,
     )
-    MT5CheckpointLoader(source).read()
+    checkpoint = MT5CheckpointLoader(source).read()
+    selected = (
+        source.read_json(source.validation_metrics_path)
+        if source.validation_metrics_path.is_file()
+        else {}
+    )
+    if args.NUM_BEAMS is None:
+        args.NUM_BEAMS = selected.get(
+            "num_beams", checkpoint.get("num_beams", settings.MT5.NUM_BEAMS)
+        )
+    if args.CONSTRAIN_DECODING is None:
+        args.CONSTRAIN_DECODING = selected.get(
+            "constrain_decoding",
+            checkpoint.get("constrain_decoding", settings.MT5.CONSTRAIN_DECODING),
+        )
+    requested = mt5_params(args)
+    if not args.validation_only:
+        require_mt5_test_approval(
+            source,
+            checkpoint,
+            num_beams=requested.num_beams,
+            constrain_decoding=requested.constrain_decoding,
+            use_official_split=requested.use_official_split,
+            split_random_seed=requested.random_seed,
+        )
     output_dir = Path(args.OUTPUT_DIR).expanduser().resolve()
     destination = MT5Artifacts(
         output_dir=output_dir,
         checkpoint_path=output_dir / "best.pt",
         diagnostics_dir=Path(args.DIAGNOSTIC_DIR).expanduser().resolve()
         if args.DIAGNOSTIC_DIR
+        else output_dir / "diagnostics"
+        if args.compare_validation is not None
         else None,
     )
     if args.validation_only and (
@@ -274,13 +311,69 @@ def evaluate_mt5(args: argparse.Namespace, settings: Settings) -> None:
         or destination.checkpoint_path == source.checkpoint_path
     ):
         raise ValueError("--validation-only requires a separate output directory")
+    comparison_path = None
+    if args.compare_validation is not None:
+        baseline_dir = validation_output_dir(args.compare_validation)
+        if output_dir == baseline_dir:
+            raise ValueError(
+                "The candidate and baseline output directories must differ"
+            )
+        _, baseline_fields = validation_files(baseline_dir)
+        diagnostics = destination.diagnostics_dir
+        if diagnostics is None:
+            raise ValueError("Validation comparison requires a diagnostics directory")
+        candidate_diagnostics = diagnostics / "validation"
+        if candidate_diagnostics.resolve() == baseline_fields.parent.resolve():
+            raise ValueError(
+                "The candidate and baseline diagnostics directories must differ"
+            )
+        comparison_path = destination.resolve(
+            Path(args.comparison_output).expanduser().resolve()
+            if args.comparison_output is not None
+            else destination.validation_comparison_path
+        )
+        if any(
+            path.is_relative_to(baseline_dir)
+            or path.is_relative_to(baseline_fields.parent.resolve())
+            or path.is_relative_to(candidate_diagnostics.resolve())
+            or path
+            in {
+                destination.checkpoint_path,
+                destination.validation_metrics_path,
+                destination.test_metrics_path,
+                destination.config_path,
+                destination.history_path,
+                destination.manifest_path,
+                source.checkpoint_path,
+                source.validation_metrics_path,
+                source.validation_comparison_path,
+            }
+            for path in (comparison_path, destination.validation_comparison_path)
+        ):
+            raise ValueError("--comparison-output must not overwrite run artifacts")
     destination.prepare()
     if destination.checkpoint_path != source.checkpoint_path:
-        for name in ("config.json", "history.csv", "split_manifest.csv"):
-            source_path = source.output_dir / name
-            if source_path.is_file():
-                shutil.copyfile(source_path, destination.output_dir / name)
-        destination.save_checkpoint(source.load_checkpoint())
+        if destination.output_dir != source.output_dir:
+            for name in ("history.csv", "split_manifest.csv"):
+                source_path = source.output_dir / name
+                if source_path.is_file():
+                    shutil.copyfile(source_path, destination.output_dir / name)
+        policy = {
+            "num_beams": requested.num_beams,
+            "constrain_decoding": requested.constrain_decoding,
+        }
+        destination.save_checkpoint({**checkpoint, **policy})
+        config = source.load_config() if source.config_path.is_file() else {}
+        destination.save_config({**config, **policy})
+    if not args.validation_only and (
+        destination.checkpoint_path != source.checkpoint_path
+        or selected.get("comparison_path")
+    ):
+        if selected.get("comparison_path"):
+            report = source.read_json(source.resolve(Path(selected["comparison_path"])))
+            destination.save_validation_comparison(report)
+            selected["comparison_path"] = destination.validation_comparison_path.name
+        destination.save_validation_metrics(selected)
     if (
         source.processor_dir.is_dir()
         and destination.processor_dir.resolve() != source.processor_dir.resolve()
@@ -289,14 +382,22 @@ def evaluate_mt5(args: argparse.Namespace, settings: Settings) -> None:
             source.processor_dir, destination.processor_dir, dirs_exist_ok=True
         )
     params = replace(
-        mt5_params(args),
+        requested,
+        max_source_length=int(
+            checkpoint.get("max_source_length", requested.max_source_length)
+        ),
+        max_target_length=int(
+            checkpoint.get("max_target_length", requested.max_target_length)
+        ),
+        multi_page_mode=checkpoint.get("multi_page_mode", requested.multi_page_mode),
+        spatial_mode=checkpoint.get("spatial_mode", requested.spatial_mode),
         output_dir=str(destination.output_dir),
         checkpoint_path=str(destination.checkpoint_path),
         diagnostic_dir=str(destination.diagnostics_dir)
         if destination.diagnostics_dir is not None
         else "",
     )
-    pipeline = MT5TrainingPipeline(params)
+    pipeline = MT5TrainingPipeline(params, processor_dir=destination.processor_dir)
     timings = StageTimings(destination.output_dir / "stage_timings.csv")
     if args.validation_only:
         with timings.measure("load_validation_source"):
@@ -314,18 +415,20 @@ def evaluate_mt5(args: argparse.Namespace, settings: Settings) -> None:
             timings=timings,
         )
         print(result.metrics_path)
+        if comparison_path is not None:
+            report = compare_mt5_validation_runs(
+                destination.output_dir, args.compare_validation
+            )
+            destination.save_validation_comparison(report)
+            if comparison_path != destination.validation_comparison_path:
+                destination.save_validation_comparison(report, path=comparison_path)
+            metrics = destination.read_json(result.metrics_path)
+            metrics["comparison_path"] = destination.validation_comparison_path.name
+            destination.save_validation_metrics(metrics)
+            print(comparison_path)
         return
-    with timings.measure("load_source"):
-        frame = pipeline.load_source()
-    with timings.measure("split"):
-        split = pipeline.split_documents(frame, params.random_seed)
-    with timings.measure("preprocess"):
-        prepared = pipeline.preprocess_step.run(split)
-    with timings.measure("build_loaders"):
-        loaders = pipeline.loader_step.build(prepared)
-    result = pipeline.evaluation_step.eval(
+    result = pipeline.evaluate_held_out(
         TrainingResult(destination.checkpoint_path, destination.history_path),
-        loaders,
         timings=timings,
     )
     if args.publish_clearml:
@@ -773,7 +876,6 @@ def download_clearml_model(args: argparse.Namespace, settings: Settings) -> None
 
 def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     """Extract invoice fields, with optional warm multi-PDF benchmarking."""
-    import json
     import sys
     from contextlib import redirect_stdout
 
@@ -926,7 +1028,6 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
 
 def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
     """Extract mT5 invoice body fields, with optional warm multi-PDF benchmarking."""
-    import json
     import sys
     from contextlib import redirect_stdout
 
@@ -1395,7 +1496,19 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     add_config_options(mt5_evaluate, settings.MT5)
     mt5_evaluate.add_argument("--validation-only", action="store_true")
     mt5_evaluate.add_argument("--publish-clearml", action="store_true")
-    mt5_evaluate.set_defaults(handler=evaluate_mt5)
+    mt5_evaluate.add_argument(
+        "--compare-validation",
+        type=Path,
+        help="Baseline validation run or output directory",
+    )
+    mt5_evaluate.add_argument(
+        "--comparison-output",
+        type=Path,
+        help="Destination for the validation comparison JSON",
+    )
+    mt5_evaluate.set_defaults(
+        handler=evaluate_mt5, NUM_BEAMS=None, CONSTRAIN_DECODING=None
+    )
 
     from app.aggregates.pipeline import BertRunMode
 

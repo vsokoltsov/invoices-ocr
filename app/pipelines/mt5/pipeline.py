@@ -1,10 +1,12 @@
 """Local and ClearML orchestration for mT5 invoice body fine-tuning."""
 
+import json
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from pathlib import Path
 
 import pandas as pd
+from torch.utils.data import DataLoader
 from transformers import set_seed
 
 from app.aggregates.mt5.params import MT5TrainingParams
@@ -16,7 +18,7 @@ from app.extraction.mt5.evaluation import MT5BodyEvaluator
 from app.extraction.mt5.model import MT5FieldGenerator, load_mt5_tokenizer
 from app.extraction.mt5.preprocess import InvoicePreprocessor
 from app.extraction.mt5.publisher import ClearMLPublisher
-from app.extraction.results import EvaluationResult
+from app.extraction.results import EvaluationResult, TrainingResult
 from app.pipelines.components import ModelPipeline
 from app.pipelines.device import DeviceSelector
 from app.pipelines.loading import DocileDataset
@@ -24,6 +26,7 @@ from app.pipelines.mt5.dataloader import MT5DataLoaders
 from app.pipelines.mt5.evaluate import MT5EvaluateTraining
 from app.pipelines.mt5.preprocess import MT5Preprocess
 from app.pipelines.mt5.training import MT5Training
+from app.pipelines.preprocess import PreprocessResult
 from app.pipelines.publish import PublishModel
 from app.pipelines.timing import StageTimings
 
@@ -34,6 +37,7 @@ class MT5TrainingPipeline(ModelPipeline):
 
     params: MT5TrainingParams
     vendor_overlap: float = 0.0
+    processor_dir: Path | None = None
 
     @property
     def random_seed(self) -> int:
@@ -50,6 +54,14 @@ class MT5TrainingPipeline(ModelPipeline):
             self.random_seed,
             use_official_split=self.params.use_official_split,
         )
+
+    def load_development_split(self) -> DatasetsSplit:
+        """Load training and validation payloads without opening the test split."""
+        split = self.source.load_development(
+            self.random_seed, use_official_split=self.params.use_official_split
+        )
+        self._verify_overlap(split.train, split.val)
+        return split
 
     @property
     def source(self) -> DocileDataset:
@@ -124,6 +136,8 @@ class MT5TrainingPipeline(ModelPipeline):
     @cached_property
     def tokenizer(self):
         """Load the fast tokenizer with atomic slot special tokens."""
+        if self.processor_dir is not None:
+            return load_mt5_tokenizer(self.processor_dir)
         if self.params.initial_checkpoint:
             source = MT5Artifacts(
                 output_dir=Path(self.params.initial_checkpoint)
@@ -145,7 +159,9 @@ class MT5TrainingPipeline(ModelPipeline):
             path = Path(self.params.initial_checkpoint).expanduser().resolve()
             source = MT5Artifacts(output_dir=path.parent, checkpoint_path=path)
             model, _ = MT5CheckpointLoader(source).load(
-                tokenizer=self.tokenizer, device=self.device
+                tokenizer=self.tokenizer,
+                device=self.device,
+                precision=self.params.precision,
             )
             return model
         return MT5FieldGenerator(
@@ -205,6 +221,8 @@ class MT5TrainingPipeline(ModelPipeline):
         return MT5DataLoaders(
             device=self.device,
             batch_size=self.params.batch_size,
+            eval_batch_size=self.params.eval_batch_size,
+            random_seed=self.random_seed,
             max_length_tokens=self.params.max_source_length,
             num_workers=self.params.dataloader_num_workers,
             tokenizer=self.tokenizer,
@@ -226,6 +244,9 @@ class MT5TrainingPipeline(ModelPipeline):
             num_beams=self.params.num_beams,
             constrain_decoding=self.params.constrain_decoding,
             train_val_vendor_overlap=self.vendor_overlap,
+            multi_page_mode=self.params.multi_page_mode,
+            use_official_split=self.params.use_official_split,
+            split_random_seed=self.random_seed,
         )
         return MT5Training(
             model=self.model,
@@ -250,6 +271,8 @@ class MT5TrainingPipeline(ModelPipeline):
             field_to_entity=FIELD_TO_ENTITY,
             save_last_checkpoint=self.params.save_last_checkpoint,
             save_epoch_checkpoints=self.params.save_epoch_checkpoints,
+            val_generation_start_epoch=self.params.val_generation_start_epoch,
+            val_generation_interval=self.params.val_generation_interval,
             evaluator=evaluator,
         )
 
@@ -263,6 +286,9 @@ class MT5TrainingPipeline(ModelPipeline):
             num_beams=self.params.num_beams,
             constrain_decoding=self.params.constrain_decoding,
             train_val_vendor_overlap=self.vendor_overlap,
+            precision=self.params.precision,
+            use_official_split=self.params.use_official_split,
+            split_random_seed=self.random_seed,
         )
 
     @cached_property
@@ -274,32 +300,123 @@ class MT5TrainingPipeline(ModelPipeline):
         """Train using prepared records and split loaders."""
         return self.training_step.train(dataloaders)
 
-    def run_validation(self) -> EvaluationResult:
+    def run(self) -> str:
+        """Train on development data and open the test split only after approval."""
+        if self.is_overfit:
+            return super().run()
+        timings = StageTimings(self.artifacts.output_dir / "stage_timings.csv")
+        selected = self.run_validation(timings=timings)
+        trained = TrainingResult(selected.checkpoint_path, self.artifacts.history_path)
+        result = self.evaluate_held_out(trained, timings=timings)
+        with timings.measure("publish"):
+            return self.publisher_step.publish(result)
+
+    def evaluate_held_out(
+        self, trained: TrainingResult, *, timings: StageTimings | None = None
+    ) -> EvaluationResult:
+        """Open and score the test split only after the selected checkpoint is approved."""
+        if not self.params.use_official_split or self.random_seed != 42:
+            raise ValueError(
+                "Held-out mT5 test requires the official split and random seed 42"
+            )
+        self.evaluation_step.check_test_approval(trained)
+        timings = timings or StageTimings(
+            self.artifacts.output_dir / "held_out_timings.csv"
+        )
+        with timings.measure("held_out_load_source"):
+            metrics = self.artifacts.read_json(self.artifacts.validation_metrics_path)
+            split = self.source.load_approved_split(
+                self.random_seed, validation_ids=metrics["validation_document_ids"]
+            )
+            self._verify_overlap(split.train, split.val)
+        with timings.measure("held_out_preprocess"):
+            prepared = self.preprocess_step.run(split)
+        with timings.measure("held_out_build_loader"):
+            loader = self.loader_step.create_loader(
+                prepared.records.test, training=False
+            )
+        return self.evaluation_step.eval(trained, {"test": loader}, timings=timings)
+
+    def run_validation(
+        self, *, timings: StageTimings | None = None
+    ) -> EvaluationResult:
         """Train and score validation without touching held-out test payloads."""
         if self.is_overfit:
             raise ValueError("--validation-only requires a disjoint validation split")
-        timings = StageTimings(self.artifacts.output_dir / "stage_timings.csv")
+        timings = timings or StageTimings(
+            self.artifacts.output_dir / "stage_timings.csv"
+        )
         set_seed(self.random_seed)
         with timings.measure("load_source"):
-            split = self.source.load_development(
-                self.random_seed,
-                use_official_split=self.params.use_official_split,
-            )
-            self._verify_overlap(split.train, split.val)
+            split = self.load_development_split()
             _ = self.device
         with timings.measure("prepare_run"):
             self.prepare_run()
         with timings.measure("preprocess"):
             prepared = self.preprocess_step.run_development(split)
         with timings.measure("build_loaders"):
-            loaders = {
-                "train": self.loader_step.create_loader(
-                    prepared.records.train, training=True
-                ),
-                "val": self.loader_step.create_loader(
-                    prepared.records.val, training=False
-                ),
-            }
+            loaders = self.build_development_loaders(prepared)
         with timings.measure("train"):
             trained = self.train_prepared(loaders, prepared, split)
+        return self.complete_validation(trained, loaders, timings=timings)
+
+    def build_development_loaders(
+        self, prepared: PreprocessResult
+    ) -> dict[str, DataLoader]:
+        """Build loaders for development partitions only."""
+        return {
+            name: self.loader_step.create_loader(
+                getattr(prepared.records, name), training=name == "train"
+            )
+            for name in ("train", "val")
+        }
+
+    def complete_validation(
+        self,
+        trained: TrainingResult,
+        loaders: dict[str, DataLoader],
+        *,
+        timings: StageTimings | None = None,
+    ) -> EvaluationResult:
+        """Finalize validation evidence for the selected checkpoint."""
+        saved = self._saved_validation(trained)
+        if saved is not None:
+            return saved
         return self.evaluation_step.eval_validation(trained, loaders, timings=timings)
+
+    def _saved_validation(self, trained: TrainingResult) -> EvaluationResult | None:
+        """Reuse validation artifacts only when they describe the best checkpoint."""
+        epoch = self.training_step.best_validation_epoch
+        metrics_path = self.artifacts.validation_metrics_path
+        if epoch is None or not metrics_path.is_file():
+            return None
+        self.artifacts.validate_checkpoint_reference(trained.checkpoint_path)
+        metrics = self.artifacts.read_json(metrics_path)
+        if (
+            metrics.get("selected_epoch") != epoch
+            or metrics.get("split") != "validation"
+        ):
+            return None
+        if self.artifacts.diagnostics_dir is not None:
+            directory = self.artifacts.diagnostics_dir / "validation"
+            if not all(
+                (directory / name).is_file()
+                for name in (
+                    "document_fields.csv",
+                    "document_metrics.jsonl",
+                    "entity_errors.csv",
+                    "per_entity.csv",
+                    "prediction_contract.json",
+                )
+            ):
+                return None
+            with (directory / "document_metrics.jsonl").open(
+                encoding="utf-8"
+            ) as stream:
+                diagnostic = json.loads(stream.readline())
+            if (
+                diagnostic.get("epoch") != epoch
+                or diagnostic.get("split") != "validation"
+            ):
+                return None
+        return EvaluationResult(trained.checkpoint_path, metrics_path)

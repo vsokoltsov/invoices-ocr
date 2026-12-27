@@ -36,7 +36,7 @@ from app.extraction.order import OCRReadingOrder
 from app.extraction.xy_cut import XYCut
 from app.pipelines.device import DeviceSelector
 
-PREDICTION_CONTRACT = "mt5-inference-v1"
+PREDICTION_CONTRACT = "mt5-inference-v2"
 
 _ORIGINAL_CACHE_RENDER = PdfPageCache.render
 _ORIGINAL_DETECT_RENDERED = PaddleOCRDetector.detect_rendered

@@ -24,7 +24,9 @@ from app.config import (
 from app.datasets.docile.preprocess import DocileSource
 from app.extraction.mt5 import artifacts as artifacts_module
 from app.extraction.mt5 import checkpoint as checkpoint_module
+from app.extraction.mt5 import comparison as comparison_module
 from app.extraction.mt5.artifacts import MT5Artifacts
+from app.extraction.mt5.checkpoint import checkpoint_identity
 from app.extraction.mt5.preprocess import InvoicePreprocessor
 from app.extraction.prepared import ModelPreparation
 from app.extraction.results import EvaluationResult
@@ -178,7 +180,10 @@ def test_train_mt5_validates_values_before_pipeline(settings, monkeypatch):
     factory.assert_not_called()
 
 
-def test_evaluate_mt5_guards_and_validation_dispatch(settings, tmp_path, monkeypatch):
+@pytest.mark.parametrize("custom_comparison_path", [False, True])
+def test_evaluate_mt5_guards_and_validation_dispatch(
+    settings, tmp_path, monkeypatch, custom_comparison_path
+):
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     source_dir = tmp_path / "source"
     source_dir.mkdir()
@@ -188,6 +193,7 @@ def test_evaluate_mt5_guards_and_validation_dispatch(settings, tmp_path, monkeyp
     for argv in (
         ["--validation-only", "--publish-clearml"],
         ["--validation-only", "--overfit"],
+        ["--compare-validation", "baseline"],
     ):
         with pytest.raises(ValueError, match="validation-only"):
             cli.main(
@@ -210,13 +216,18 @@ def test_evaluate_mt5_guards_and_validation_dispatch(settings, tmp_path, monkeyp
         lambda self, path=None: {},
     )
     evaluation = Mock()
-    evaluation.eval_validation.return_value = EvaluationResult(
-        tmp_path / "out" / "best.pt", tmp_path / "out" / "validation_metrics.json"
-    )
+
+    def evaluate(*args, **kwargs):
+        metrics_path = tmp_path / "out" / "validation_metrics.json"
+        metrics_path.write_text('{"split": "validation"}', encoding="utf-8")
+        return EvaluationResult(tmp_path / "out" / "best.pt", metrics_path)
+
+    evaluation.eval_validation.side_effect = evaluate
 
     class FakePipeline:
-        def __init__(self, params):
+        def __init__(self, params, processor_dir):
             self.params = params
+            self.processor_dir = processor_dir
             self.artifacts = MT5Artifacts.from_params(params)
             self.preprocess_step = Mock()
             self.preprocess_step.prepare_partition.return_value = (
@@ -230,7 +241,22 @@ def test_evaluate_mt5_guards_and_validation_dispatch(settings, tmp_path, monkeyp
         def load_validation_source(self):
             return pd.DataFrame({"document_id": ["doc"]})
 
-    monkeypatch.setattr(mt5_pipeline_module, "MT5TrainingPipeline", FakePipeline)
+    factory = Mock(side_effect=FakePipeline)
+    monkeypatch.setattr(mt5_pipeline_module, "MT5TrainingPipeline", factory)
+    report = {"selection_status": "approved", "paired_ci_95": [0.01, 0.02]}
+    compare = Mock(return_value=report)
+    monkeypatch.setattr(comparison_module, "compare_mt5_validation_runs", compare)
+    baseline = tmp_path / "baseline"
+    fields = baseline / "diagnostics" / "validation" / "document_fields.csv"
+    fields.parent.mkdir(parents=True)
+    fields.touch()
+    (baseline / "validation_metrics.json").write_text('{"split": "validation"}')
+    output = tmp_path / "out"
+    report_path = (
+        tmp_path / "reports" / "validation.json"
+        if custom_comparison_path
+        else output / "validation_comparison.json"
+    )
     cli.main(
         [
             "evaluate",
@@ -247,11 +273,80 @@ def test_evaluate_mt5_guards_and_validation_dispatch(settings, tmp_path, monkeyp
             "--num-beams",
             "2",
             "--constrain-decoding",
+            "--compare-validation",
+            str(baseline),
+            *(
+                ["--comparison-output", str(report_path)]
+                if custom_comparison_path
+                else []
+            ),
         ]
     )
     evaluation.eval_validation.assert_called_once()
+    assert factory.call_args.kwargs["processor_dir"] == (output / "processor").resolve()
+    compare.assert_called_once_with(output.resolve(), baseline)
+    assert json.loads(report_path.read_text(encoding="utf-8")) == report
+    metrics = json.loads(
+        (output / "validation_metrics.json").read_text(encoding="utf-8")
+    )
+    assert metrics["comparison_path"] == "validation_comparison.json"
+    bundled_report = output / metrics["comparison_path"]
+    assert json.loads(bundled_report.read_text(encoding="utf-8")) == report
     assert (tmp_path / "out" / "best.pt").is_file()
     assert (tmp_path / "out" / "processor").is_dir()
+
+
+@pytest.mark.parametrize(
+    "options", [["--no-use-official-split"], ["--random-seed", "7"]]
+)
+def test_evaluate_mt5_rejects_split_overrides_before_loading_held_out_data(
+    settings, tmp_path, monkeypatch, options
+):
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    source = MT5Artifacts(tmp_path / "source")
+    checkpoint = {
+        "epoch": 2,
+        "spatial_mode": "none",
+        "multi_page_mode": "head_tail",
+        "max_target_length": 192,
+        "model_state_dict": {},
+    }
+    source.save_validation_metrics(
+        {
+            **checkpoint_identity(checkpoint),
+            "split": "validation",
+            "generation_evaluated": True,
+            "selected_epoch": checkpoint["epoch"],
+            "spatial_mode": checkpoint["spatial_mode"],
+            "multi_page_mode": checkpoint["multi_page_mode"],
+            "max_target_length": checkpoint["max_target_length"],
+            "num_beams": 1,
+            "constrain_decoding": False,
+            "use_official_split": True,
+            "split_random_seed": 42,
+            "validation_document_ids": [f"{index:04}" for index in range(494)],
+            "schema_validity_rate": 1.0,
+            "normalized_document_accuracy": 0.2,
+        }
+    )
+    monkeypatch.setattr(
+        checkpoint_module.MT5CheckpointLoader, "read", Mock(return_value=checkpoint)
+    )
+    pipeline = Mock()
+    monkeypatch.setattr(mt5_pipeline_module, "MT5TrainingPipeline", pipeline)
+
+    with pytest.raises(ValueError, match="official 494-document validation cohort"):
+        cli.main(
+            [
+                "evaluate",
+                "mt5",
+                "--checkpoint-path",
+                str(source.checkpoint_path),
+                *options,
+            ]
+        )
+
+    pipeline.assert_not_called()
 
 
 def test_pipeline_mt5_dispatch(settings, monkeypatch, capsys):

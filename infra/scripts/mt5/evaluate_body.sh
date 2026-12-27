@@ -10,15 +10,18 @@ DIAGNOSTIC_DIR="${DIAGNOSTIC_DIR:-${RUN_DIR}/diagnostics}"
 VALIDATION_ONLY="${VALIDATION_ONLY:-0}"
 PUBLISH_CLEARML="${PUBLISH_CLEARML:-0}"
 DEVICE="${DEVICE:-auto}"
-NUM_BEAMS="${NUM_BEAMS:-1}"
-CONSTRAIN_DECODING="${CONSTRAIN_DECODING:-false}"
-mkdir -p "${OUTPUT_DIR}" "$(dirname "${CHECKPOINT_PATH}")"
-
+PRECISION="${PRECISION:-auto}"
+EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-32}"
+COMPARE_VALIDATION="${COMPARE_VALIDATION:-}"
+COMPARISON_OUTPUT="${COMPARISON_OUTPUT:-}"
+NUM_BEAMS="${NUM_BEAMS:-}"
+CONSTRAIN_DECODING="${CONSTRAIN_DECODING:-}"
 if [[ ! -f "${CHECKPOINT_PATH}" ]]; then
-    uv run --env-file .env python -m commands.cli models download \
-        --name "${MODEL_NAME:-mt5-body-best}" \
-        --destination-path "$(dirname "${CHECKPOINT_PATH}")"
+    printf 'mT5 checkpoint not found: %s\n' "${CHECKPOINT_PATH}" >&2
+    echo 'Set CHECKPOINT_PATH to the local validation checkpoint.' >&2
+    exit 1
 fi
+mkdir -p "${OUTPUT_DIR}"
 
 ARGS=()
 if [[ "${VALIDATION_ONLY}" == "1" ]]; then
@@ -27,8 +30,18 @@ fi
 if [[ "${PUBLISH_CLEARML}" == "1" ]]; then
     ARGS+=(--publish-clearml)
 fi
+if [[ -n "${COMPARE_VALIDATION}" ]]; then
+    ARGS+=(--compare-validation "${COMPARE_VALIDATION}")
+fi
+if [[ -n "${COMPARISON_OUTPUT}" ]]; then
+    ARGS+=(--comparison-output "${COMPARISON_OUTPUT}")
+fi
+if [[ -n "${NUM_BEAMS}" ]]; then
+    ARGS+=(--num-beams "${NUM_BEAMS}")
+fi
 case "${CONSTRAIN_DECODING}" in
     true|1|yes) ARGS+=(--constrain-decoding) ;;
+    "") ;;
     *) ARGS+=(--no-constrain-decoding) ;;
 esac
 
@@ -38,6 +51,7 @@ uv run --env-file .env python -m commands.cli evaluate mt5 \
     --output-dir "${OUTPUT_DIR}" \
     --diagnostic-dir "${DIAGNOSTIC_DIR}" \
     --device "${DEVICE}" \
-    --num-beams "${NUM_BEAMS}" \
+    --precision "${PRECISION}" \
+    --eval-batch-size "${EVAL_BATCH_SIZE}" \
     "${ARGS[@]}" \
     2>&1 | tee "${OUTPUT_DIR}/../evaluate.log"

@@ -148,16 +148,18 @@ def test_inference_service_extracts_fields_blank_and_benchmarks(
     assert result["payment_instructions"]["account_number"] == "GB12"
     assert result["subtotal"]["total"] == "100.00"
     assert result["subtotal"]["currency"] == "$"
-    assert result["metadata"]["prediction_contract"] == "mt5-inference-v1"
+    assert result["metadata"]["prediction_contract"] == "mt5-inference-v2"
     assert result["metadata"]["schema_valid"] is True
     trace_payload = json.loads(trace.read_text())
+    assert trace_payload["prediction_contract"] == "mt5-inference-v2"
     assert trace_payload["ocr"]["source"] == "paddleocr"
     assert trace_payload["prompts"]
     assert trace_payload["raw_generated"][0]["text"]
     assert trace_payload["schema_valid"] is True
     assert "confidence" in trace_payload
 
-    blank_result = service.predict_pdf(blank_pdf)
+    blank_trace = tmp_path / "blank-trace.json"
+    blank_result = service.predict_pdf(blank_pdf, trace_output=blank_trace)
     assert blank_result["invoice"] == {
         "client_address": None,
         "client_name": None,
@@ -170,8 +172,12 @@ def test_inference_service_extracts_fields_blank_and_benchmarks(
     assert blank_result["subtotal"]["tax"] is None
     assert blank_result["subtotal"]["total"] is None
     assert blank_result["subtotal"]["currency"] is None
+    assert blank_result["metadata"]["prediction_contract"] == "mt5-inference-v2"
     assert blank_result["metadata"]["schema_valid"] is True
     assert blank_result["metadata"]["confidence"] == 0.0
+    assert (
+        json.loads(blank_trace.read_text())["prediction_contract"] == "mt5-inference-v2"
+    )
     observer.close()
     records = [json.loads(line) for line in benchmark.read_text().splitlines()]
     assert records[0]["record_type"] == "startup"

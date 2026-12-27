@@ -2,6 +2,7 @@
 
 import importlib.util
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,13 @@ def load_mt5_tokenizer(source: str | Path):
     return tokenizer
 
 
+def disable_mt5_embedding_tying(config: HFMT5Config) -> None:
+    """Keep the mT5 output projection independent of the shared embeddings."""
+    config.tie_word_embeddings = False
+    if hasattr(config, "get_text_config"):
+        config.get_text_config().tie_word_embeddings = False
+
+
 @dataclass
 class GeneratedMT5Output:
     """Store decoded texts, token ids, and confidence for one batch."""
@@ -102,10 +110,25 @@ class MT5FieldGenerator(nn.Module):
         self.field_to_entity = dict(field_to_entity or {})
         if backbone is None:
             if config is not None:
+                disable_mt5_embedding_tying(config)
                 backbone = MT5ForConditionalGeneration(config)
+                backbone.set_input_embeddings(backbone.get_input_embeddings())
             else:
+                # Pretrained loading shares missing input embeddings and preserves a distinct head.
                 backbone = MT5ForConditionalGeneration.from_pretrained(model_name)
         self.backbone = backbone
+        disable_mt5_embedding_tying(self.backbone.config)
+        shared = getattr(backbone, "shared", None)
+        lm_head = getattr(backbone, "lm_head", None)
+        if (
+            shared is not None
+            and lm_head is not None
+            and lm_head.weight is shared.weight
+        ):
+            lm_head.weight = nn.Parameter(
+                shared.weight.detach().clone(),
+                requires_grad=shared.weight.requires_grad,
+            )
         if tokenizer is not None:
             self.backbone.resize_token_embeddings(len(tokenizer))
         self.generation_config = self.backbone.generation_config
@@ -161,8 +184,22 @@ class MT5FieldGenerator(nn.Module):
             labels=labels,
         )
 
-    def build_prefix_allowed_tokens_fn(self, tokenizer):
-        """Build a state-machine constraint for canonical slot decoding."""
+    def build_prefix_allowed_tokens_fn(
+        self,
+        tokenizer: Any,
+        max_value_tokens: int = 64,
+        *,
+        max_new_tokens: int | None = None,
+    ) -> Callable[[int, torch.Tensor], list[int]]:
+        """Build a slot constraint that leaves space to finish the record.
+
+        Args:
+            max_new_tokens: The token budget after the decoder start, including EOS.
+                If not set, only the per-field limit applies.
+
+        Raises:
+            ValueError: The token budget cannot fit the shortest record.
+        """
         codec = MT5TargetCodec()
         tag_ids = [
             tokenizer.convert_tokens_to_ids(codec.field_token(field))
@@ -171,6 +208,12 @@ class MT5FieldGenerator(nn.Module):
         end_id = tokenizer.convert_tokens_to_ids(codec.RECORD_END_TOKEN)
         null_id = tokenizer.convert_tokens_to_ids(codec.NULL_TOKEN)
         eos_id = tokenizer.eos_token_id
+        closing_tokens = 1 + int(eos_id is not None)
+        minimum_tokens = 2 * len(tag_ids) + closing_tokens
+        if max_new_tokens is not None and max_new_tokens < minimum_tokens:
+            raise ValueError(
+                f"Constrained decoding requires at least {minimum_tokens} new tokens"
+            )
         special_excluded = set(tag_ids) | {end_id}
         if eos_id is not None:
             special_excluded.add(eos_id)
@@ -181,9 +224,9 @@ class MT5FieldGenerator(nn.Module):
             for token_id in range(len(tokenizer))
             if token_id not in special_excluded and token_id != null_id
         ]
-        max_value_tokens = 24
 
         def allowed(_batch_id: int, input_ids: torch.Tensor) -> list[int]:
+            """Return the allowed next tokens for the current slot state."""
             produced = input_ids.tolist()
             start_token = self.generation_config.decoder_start_token_id
             if produced and produced[0] == start_token:
@@ -207,9 +250,16 @@ class MT5FieldGenerator(nn.Module):
                     value_length = position - first_value_position
                     if value_length == 0:
                         return [null_id, *value_ids]
+                    # Each later field needs its tag and at least one value token.
+                    fields_left = len(tag_ids) - field_index - 1
+                    required_tokens = 2 * fields_left + closing_tokens
                     if (
                         produced[first_value_position] == null_id
                         or value_length >= max_value_tokens
+                        or (
+                            max_new_tokens is not None
+                            and max_new_tokens - len(produced) <= required_tokens
+                        )
                     ):
                         return [next_tag]
                     return [next_tag, *value_ids]
@@ -230,10 +280,14 @@ class MT5FieldGenerator(nn.Module):
         num_beams: int = 1,
         max_new_tokens: int = 256,
         constrain_decoding: bool = False,
+        return_scores: bool = True,
+        max_value_tokens: int = 64,
     ) -> GeneratedMT5Output:
-        """Generate canonical target texts with per-sequence confidence."""
+        """Generate target texts with optional token-based confidence."""
         prefix_fn = (
-            self.build_prefix_allowed_tokens_fn(tokenizer)
+            self.build_prefix_allowed_tokens_fn(
+                tokenizer, max_value_tokens, max_new_tokens=max_new_tokens
+            )
             if constrain_decoding
             else None
         )
@@ -245,11 +299,10 @@ class MT5FieldGenerator(nn.Module):
                 num_beams=num_beams,
                 max_new_tokens=max_new_tokens,
                 return_dict_in_generate=True,
-                output_scores=True,
+                output_scores=return_scores,
                 prefix_allowed_tokens_fn=prefix_fn,
             )
         sequences = result.sequences
-        scores = self._sequence_confidences(result)
         ignored_ids = {
             tokenizer.pad_token_id,
             tokenizer.eos_token_id,
@@ -266,6 +319,11 @@ class MT5FieldGenerator(nn.Module):
             ]
             for sequence in sequences
         ]
+        if not return_scores:
+            return GeneratedMT5Output(
+                texts, token_ids, [1.0] * len(sequences), [{} for _ in sequences]
+            )
+        scores = self._sequence_confidences(result)
         codec = MT5TargetCodec()
         field_scores = []
         for text, confidence in zip(texts, scores, strict=True):
@@ -283,14 +341,37 @@ class MT5FieldGenerator(nn.Module):
 
     def _sequence_confidences(self, result) -> list[float]:
         """Estimate a bounded mean token probability for each generated sequence."""
+        scores = getattr(result, "scores", None)
+        sequences = result.sequences
+        compute_transition_scores = getattr(
+            self.backbone, "compute_transition_scores", None
+        )
+        if scores and callable(compute_transition_scores):
+            beam_indices = getattr(result, "beam_indices", None)
+            beam_args = {} if beam_indices is None else {"beam_indices": beam_indices}
+            log_probs = compute_transition_scores(
+                sequences, scores, normalize_logits=True, **beam_args
+            )
+            length = log_probs.shape[1]
+            if beam_indices is None:
+                tokens = sequences[:, sequences.shape[1] - length :]
+                pad_token_id = self.generation_config.pad_token_id
+                valid = (
+                    torch.ones_like(tokens, dtype=torch.bool)
+                    if pad_token_id is None
+                    else tokens.ne(pad_token_id)
+                )
+            else:
+                valid = beam_indices[:, :length].ge(0)
+            probabilities = log_probs.float().exp().clamp(max=1).masked_fill(~valid, 0)
+            mean = probabilities.sum(dim=1) / valid.sum(dim=1).clamp(min=1)
+            return mean.tolist()
         sequence_scores = getattr(result, "sequences_scores", None)
         if sequence_scores is not None:
             return [
                 max(0.0, min(1.0, math.exp(float(score))))
                 for score in sequence_scores.tolist()
             ]
-        scores = getattr(result, "scores", None)
-        sequences = result.sequences
         if not scores:
             return [1.0] * len(sequences)
         batch = sequences.shape[0]

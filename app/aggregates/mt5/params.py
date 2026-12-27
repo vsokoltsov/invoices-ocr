@@ -47,7 +47,7 @@ class MT5TrainingParams:
     output_dir: str
     checkpoint_path: str
     max_source_length: int = 1024
-    max_target_length: int = 256
+    max_target_length: int = 192
     multi_page_mode: MT5MultiPageMode = MT5MultiPageMode.HEAD_TAIL
     spatial_mode: MT5SpatialMode = MT5SpatialMode.NONE
     precision: MT5Precision = MT5Precision.AUTO
@@ -55,13 +55,16 @@ class MT5TrainingParams:
     constrain_decoding: bool = False
     num_epoch: int = 15
     batch_size: int = 8
+    eval_batch_size: int = 32
     gradient_accumulation_steps: int = 2
-    learning_rate: float = 1e-4
+    learning_rate: float = 3e-4
     weight_decay: float = 0.01
     warmup_ratio: float = 0.1
     max_grad_norm: float = 1.0
     lr_scheduler: LayoutLMScheduler = LayoutLMScheduler.COSINE
     early_stopping_patience: int = 4
+    val_generation_start_epoch: int = 1
+    val_generation_interval: int = 1
     checkpoint_metric: MT5CheckpointMetric = MT5CheckpointMetric.MT5_BODY_HYBRID
     min_word_coverage: float = 0.5
     dataloader_num_workers: int = 0
@@ -92,6 +95,13 @@ class MT5TrainingParams:
             raise ValueError("num_epoch must be positive")
         if self.batch_size < 1:
             raise ValueError("batch_size must be positive")
+        for name, value in (
+            ("eval_batch_size", self.eval_batch_size),
+            ("val_generation_start_epoch", self.val_generation_start_epoch),
+            ("val_generation_interval", self.val_generation_interval),
+        ):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
         if self.gradient_accumulation_steps < 1:
             raise ValueError("gradient_accumulation_steps must be positive")
         if not math.isfinite(self.learning_rate) or self.learning_rate <= 0:
