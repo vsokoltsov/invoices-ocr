@@ -26,6 +26,7 @@ from app.datasets.docile.downloader import DocileDataset, DocileDatasetDownloade
 from app.datasets.docile.enums import DocileSplit
 from app.datasets.docile.loader import DocileDatasetLoader
 from app.datasets.docile.preprocess import DocileSource
+from app.detection.paddleocr import PdfTextMode
 from app.extraction.bert.debug import BertPytorchDebugPipeline
 from app.extraction.bert.item_preprocess import ItemPreprocessor
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
@@ -955,6 +956,9 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
             "MODELS_CACHE_DIR": str(models_cache),
             "CACHE_DIR": str(cache),
             "RENDER_DPI": args.render_dpi,
+            "PDF_TEXT_MODE": args.pdf_text_mode,
+            "DIGITAL_RENDER_DPI": args.digital_render_dpi,
+            "DIGITAL_MIN_WORDS": args.digital_min_words,
             "BATCH_SIZE": args.batch_size,
             "DEVICE": args.device,
             "CACHE_IMAGES": args.cache_images,
@@ -970,6 +974,9 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
         "DET_MODEL_NAME": args.ocr_det_model_name,
         "REC_MODEL_NAME": args.ocr_rec_model_name,
         "ENABLE_HPI": args.ocr_enable_hpi,
+        "REC_BATCH_SIZE": args.ocr_rec_batch_size,
+        "DET_LIMIT_SIDE_LEN": args.ocr_det_limit_side_len,
+        "PRECISION": args.ocr_precision,
     }
     if args.ocr_device is not None:
         ocr_values["DEVICE"] = args.ocr_device
@@ -1103,6 +1110,9 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
             "MODELS_CACHE_DIR": str(models_cache),
             "CACHE_DIR": str(cache),
             "RENDER_DPI": args.render_dpi,
+            "PDF_TEXT_MODE": args.pdf_text_mode,
+            "DIGITAL_RENDER_DPI": args.digital_render_dpi,
+            "DIGITAL_MIN_WORDS": args.digital_min_words,
             "BATCH_SIZE": args.batch_size,
             "DEVICE": args.device,
             "CACHE_IMAGES": args.cache_images,
@@ -1117,6 +1127,9 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
         "DET_MODEL_NAME": args.ocr_det_model_name,
         "REC_MODEL_NAME": args.ocr_rec_model_name,
         "ENABLE_HPI": args.ocr_enable_hpi,
+        "REC_BATCH_SIZE": args.ocr_rec_batch_size,
+        "DET_LIMIT_SIDE_LEN": args.ocr_det_limit_side_len,
+        "PRECISION": args.ocr_precision,
     }
     if args.ocr_device is not None:
         ocr_values["DEVICE"] = args.ocr_device
@@ -1248,6 +1261,22 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layoutlm.add_argument("--refresh-ocr", action="store_true")
     layoutlm.add_argument("--render-dpi", type=int, default=inference.RENDER_DPI)
     layoutlm.add_argument(
+        "--pdf-text-mode",
+        type=PdfTextMode,
+        choices=list(PdfTextMode),
+        default=inference.PDF_TEXT_MODE,
+    )
+    layoutlm.add_argument(
+        "--digital-render-dpi",
+        type=int,
+        default=inference.DIGITAL_RENDER_DPI,
+    )
+    layoutlm.add_argument(
+        "--digital-min-words",
+        type=int,
+        default=inference.DIGITAL_MIN_WORDS,
+    )
+    layoutlm.add_argument(
         "--cache-images",
         action=argparse.BooleanOptionalAction,
         default=inference.CACHE_IMAGES,
@@ -1287,6 +1316,21 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--ocr-enable-hpi",
         action=argparse.BooleanOptionalAction,
         default=settings.PADDLEOCR.ENABLE_HPI,
+    )
+    layoutlm.add_argument(
+        "--ocr-rec-batch-size",
+        type=int,
+        default=settings.PADDLEOCR.REC_BATCH_SIZE,
+    )
+    layoutlm.add_argument(
+        "--ocr-det-limit-side-len",
+        type=int,
+        default=settings.PADDLEOCR.DET_LIMIT_SIDE_LEN,
+    )
+    layoutlm.add_argument(
+        "--ocr-precision",
+        choices=("fp16", "fp32"),
+        default=settings.PADDLEOCR.PRECISION,
     )
     layoutlm.add_argument(
         "--docile-raw", type=Path, help="Use OCR from a local DocILE bundle"
@@ -1332,6 +1376,22 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     mt5_predict.add_argument("--refresh-ocr", action="store_true")
     mt5_predict.add_argument("--render-dpi", type=int, default=inference.RENDER_DPI)
     mt5_predict.add_argument(
+        "--pdf-text-mode",
+        type=PdfTextMode,
+        choices=list(PdfTextMode),
+        default=inference.PDF_TEXT_MODE,
+    )
+    mt5_predict.add_argument(
+        "--digital-render-dpi",
+        type=int,
+        default=inference.DIGITAL_RENDER_DPI,
+    )
+    mt5_predict.add_argument(
+        "--digital-min-words",
+        type=int,
+        default=inference.DIGITAL_MIN_WORDS,
+    )
+    mt5_predict.add_argument(
         "--cache-images",
         action=argparse.BooleanOptionalAction,
         default=inference.CACHE_IMAGES,
@@ -1372,6 +1432,21 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--ocr-enable-hpi",
         action=argparse.BooleanOptionalAction,
         default=settings.PADDLEOCR.ENABLE_HPI,
+    )
+    mt5_predict.add_argument(
+        "--ocr-rec-batch-size",
+        type=int,
+        default=settings.PADDLEOCR.REC_BATCH_SIZE,
+    )
+    mt5_predict.add_argument(
+        "--ocr-det-limit-side-len",
+        type=int,
+        default=settings.PADDLEOCR.DET_LIMIT_SIDE_LEN,
+    )
+    mt5_predict.add_argument(
+        "--ocr-precision",
+        choices=("fp16", "fp32"),
+        default=settings.PADDLEOCR.PRECISION,
     )
     mt5_predict.add_argument(
         "--docile-raw", type=Path, help="Use OCR from a local DocILE bundle"

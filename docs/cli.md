@@ -501,6 +501,34 @@ CUDA FP16 autocast. OCR options include `--ocr-textline-orientation` /
 `--no-ocr-textline-orientation`, `--ocr-det-model-name`,
 `--ocr-rec-model-name`, and `--ocr-enable-hpi` / `--no-ocr-enable-hpi`.
 
+PDF text extraction has two tiers. In the default `auto` mode,
+`PdfDigitalTextExtractor` reads vector words directly with PyMuPDF when a page
+is eligible. A page is eligible when it has at least 10 words, its largest
+clipped raster image covers less than 25% of the page, its summed clipped
+raster images cover less than 35% of the page, and at most 2% of its tokens
+contain U+FFFD or ASCII control characters. These guards reject scanned pages
+with legacy OCR overlays. Eligible pages report `source="pymupdf"`.
+Ineligible pages use `PaddleOCRDetector` and report `source="paddleocr"`.
+Hybrid PDFs merge both sources in page order and report
+`ocr_source="hybrid"`; all-digital and all-OCR documents report `"pymupdf"`
+and `"paddleocr"`. Rotated pages use upright normalized boxes that align with
+rendered images. `--pdf-text-mode` selects `auto` (default), `ocr_only`
+(disable the fast path), or `digital_only` (bypass the word-count and raster
+guards but keep the garbled-token guard and skip startup OCR warmup).
+`--digital-render-dpi` (default `150`) sets the LayoutLM render resolution for
+digital pages, and `--digital-min-words` (default `10`) sets the minimum
+vector word count. The coverage limits use
+`INFERENCE_DIGITAL_MAX_SINGLE_IMAGE_COVERAGE` (`0.25`) and
+`INFERENCE_DIGITAL_MAX_TOTAL_IMAGE_COVERAGE` (`0.35`).
+
+PaddleOCR batching and fallback settings include `--ocr-rec-batch-size`
+(default `32`), `--ocr-det-limit-side-len` (default `960`), and
+`--ocr-precision` (`fp16` default or `fp32`). `PADDLEOCR_PRECISION` applies
+only on CUDA. `PaddleWordSplitter` regroups sub-word `return_word_box` pieces
+into whitespace-delimited `rec_texts` tokens with union bounding boxes, so
+amounts such as `$3,966.00` and `1,586.40` stay intact. Missing or divergent
+sub-word characters fall back to the existing box behavior.
+
 For warm multi-PDF runs, pass repeated `--pdf` options or `--pdf-dir DIR` and
 write one result per invoice with `--output-dir DIR`. Use `--trace-dir DIR`
 for matching trace files. The service loads its models once for the whole
@@ -508,8 +536,11 @@ batch. Add `--benchmark-output timings.jsonl` to create a new JSONL file with
 `record_type="startup"`, one `record_type="invoice"` record per PDF, and a
 final `record_type="summary"` record when the batch closes. Invoice records
 include `steps_ms` and per-step `steps` with component names, roles, and
-elapsed milliseconds. The summary includes `p50_invoice_ms`,
-`p95_invoice_ms`, and `mean_steps_ms`.
+elapsed milliseconds. The summary includes `mean_invoice_ms`,
+`p50_invoice_ms`, `p95_invoice_ms`, `mean_steps_ms`, `source_counts`, and
+`source_mean_invoice_ms`. The source fields group document counts and mean
+latency by `ocr_source` (`pymupdf`, `paddleocr`, and `hybrid`) and default
+to `{}` on an empty run.
 
 To send the same timing hooks to Prometheus in a consumer service, pass an
 `InferenceObserver` to `LayoutLMInferenceService.from_settings`.
@@ -534,8 +565,15 @@ or `INFERENCE_ITEMS_MODEL_NAME` to use different models.
 `predict_items.sh` defaults to `layoutlmv3-items-best` and accepts a model
 name as its second argument. Set `MODEL_DIR` to use a local checkpoint
 directory. `predict.sh` also forwards `INFERENCE_CACHE_IMAGES`,
-`INFERENCE_WARMUP_OCR`, and `INFERENCE_USE_FP16` as the matching CLI flags
-when they are set. The scripts save JSON as `<document_id>.json` or
+`INFERENCE_WARMUP_OCR`, `INFERENCE_USE_FP16`,
+`INFERENCE_PDF_TEXT_MODE`, `INFERENCE_DIGITAL_RENDER_DPI`,
+`INFERENCE_DIGITAL_MIN_WORDS`, `PADDLEOCR_USE_TEXTLINE_ORIENTATION`,
+`PADDLEOCR_DET_MODEL_NAME`, `PADDLEOCR_REC_MODEL_NAME`,
+`PADDLEOCR_REC_BATCH_SIZE`, `PADDLEOCR_DET_LIMIT_SIDE_LEN`,
+`PADDLEOCR_PRECISION`, and `PADDLEOCR_ENABLE_HPI` as the matching CLI flags
+when they are set. When `INFERENCE_PDF_TEXT_MODE=digital_only`, `predict.sh`
+skips the PaddleOCR import pre-check. The scripts save JSON as
+`<document_id>.json` or
 `<document_id>_items.json`, then print the saved file. Set `OUTPUT_PATH`
 to change the output path and `TRACE_OUTPUT` to save diagnostics. Set
 `BENCHMARK_OUTPUT` to write a new JSONL benchmark file. When the first
@@ -548,8 +586,9 @@ different version. `DOCILE_TEST_DATA_DIR` selects the local bundle directory.
 Set `OCR_SOURCE=docile` with a DocILE ID or its PDF name, or pass
 `--docile-raw` to the Python command, to use dataset OCR for a parity check.
 
-PaddleOCR uses the shared `300` DPI RGB pages by default. Install
-PaddleOCR and the CPU or CUDA PaddlePaddle package for your runtime.
+`INFERENCE_RENDER_DPI=300` controls the shared OCR render by default.
+Born-digital pages use `INFERENCE_DIGITAL_RENDER_DPI=150` in LayoutLM.
+Install PaddleOCR and the CPU or CUDA PaddlePaddle package when OCR runs.
 The saved checkpoint controls the model image size, `224 x 224` for the
 frozen checkpoints.
 
@@ -559,6 +598,11 @@ frozen checkpoints.
 | `INFERENCE_BODY_MODEL_NAME` | Empty | Select the body model for dual inference. |
 | `INFERENCE_ITEMS_MODEL_NAME` | Empty | Select the line-item model for dual inference. |
 | `INFERENCE_RENDER_DPI` | `300` | Set PDF render resolution from 150 to 600 DPI. |
+| `INFERENCE_PDF_TEXT_MODE` | `auto` | Select `auto`, `ocr_only`, or `digital_only` PDF text extraction. |
+| `INFERENCE_DIGITAL_RENDER_DPI` | `150` | Set LayoutLM render resolution for born-digital pages from 72 to 600 DPI. |
+| `INFERENCE_DIGITAL_MIN_WORDS` | `10` | Set the minimum vector word count for digital pages. |
+| `INFERENCE_DIGITAL_MAX_SINGLE_IMAGE_COVERAGE` | `0.25` | Reject pages when the largest clipped raster image reaches this coverage. |
+| `INFERENCE_DIGITAL_MAX_TOTAL_IMAGE_COVERAGE` | `0.35` | Reject pages when summed clipped raster coverage reaches this value. |
 | `INFERENCE_PROJECT` | `ocr` | Select the ClearML project. |
 | `INFERENCE_MODELS_CACHE_DIR` | `./data/interim/models_cache` | Store published checkpoints and processors. |
 | `INFERENCE_CACHE_DIR` | `./data/interim/inference_cache` | Store rendered pages and OCR results. |
@@ -576,9 +620,38 @@ frozen checkpoints.
 | `PADDLEOCR_DET_MODEL_NAME` | Empty | Select a PaddleOCR detection model name. |
 | `PADDLEOCR_REC_MODEL_NAME` | Empty | Select a PaddleOCR recognition model name. |
 | `PADDLEOCR_ENABLE_HPI` | `false` | Enable PaddleOCR high-performance inference. |
+| `PADDLEOCR_REC_BATCH_SIZE` | `32` | Set the PaddleOCR recognition batch size. |
+| `PADDLEOCR_DET_LIMIT_SIDE_LEN` | `960` | Set the PaddleOCR detection side length from 320 to 4096. |
+| `PADDLEOCR_PRECISION` | `fp16` | Set CUDA PaddleOCR precision to `fp16` or `fp32`. |
 
 Set both model names for dual inference. The service uses one attachment
-preparation for both models. See the [Python service example](models/layoutlm.md#invoice-inference).
+preparation for both models. The PDF text and PaddleOCR settings apply to
+both `predict layoutlm` and `predict mt5`. See the
+[Python service example](models/layoutlm.md#invoice-inference).
+
+Recommended Kubernetes pod environment settings:
+
+```text
+PADDLE_PDX_CACHE_HOME=/opt/models/paddlex
+PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+INFERENCE_WARMUP_OCR=true
+INFERENCE_CACHE_IMAGES=false
+INFERENCE_USE_FP16=true
+INFERENCE_DEVICE=cuda
+INFERENCE_PDF_TEXT_MODE=auto
+INFERENCE_RENDER_DPI=200
+INFERENCE_DIGITAL_RENDER_DPI=150
+PADDLEOCR_DEVICE=cuda
+PADDLEOCR_USE_TEXTLINE_ORIENTATION=false
+PADDLEOCR_DET_MODEL_NAME=PP-OCRv5_mobile_det
+PADDLEOCR_REC_MODEL_NAME=PP-OCRv5_mobile_rec
+PADDLEOCR_REC_BATCH_SIZE=32
+PADDLEOCR_PRECISION=fp16
+PADDLEOCR_ENABLE_HPI=true
+```
+
+Keep `INFERENCE_RENDER_DPI=300` as the default unless validation accepts
+`200` with the mobile OCR profile.
 
 ### Evaluate line items
 
@@ -1010,6 +1083,17 @@ Use `--pdf-dir` with `--output-dir` (and optional `--trace-dir`) for a warm
 multi-PDF batch. `--benchmark-output` writes startup, invoice, and summary JSONL
 latency records. `--docile-raw` uses a local DocILE bundle for OCR parity.
 Blank PDFs return null body fields without generation.
+
+`predict mt5` uses the same two-tier PDF text extraction settings and CLI
+options as `predict layoutlm`: `--pdf-text-mode`, `--digital-render-dpi`,
+`--digital-min-words`, `--ocr-rec-batch-size`, `--ocr-det-limit-side-len`,
+and `--ocr-precision`. Because mT5 consumes text only, born-digital pages skip
+page rendering and PaddleOCR calls, and hybrid PDFs render and run OCR only
+for ineligible pages. Trace `ocr.source` reports `pymupdf`, `paddleocr`, or
+`hybrid`, and each trace page includes its `source`. The same
+`PaddleWordSplitter` sub-word regrouping and PaddleOCR batching, HPI, and
+precision settings apply. See [Predict with LayoutLM](#predict-with-layoutlm)
+for the pipeline, guard defaults, and Kubernetes pod environment settings.
 
 ## ClearML training pipelines
 
