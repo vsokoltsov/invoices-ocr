@@ -478,6 +478,24 @@ uv run python -m commands.cli predict layoutlm --pdf invoice.pdf \
 ./infra/scripts/layoutlm/predict_items.sh invoice.pdf
 ```
 
+On Debian or Ubuntu with an x86-64 NVIDIA CUDA runtime, install the project
+with the CUDA 12.6 PaddleOCR extra. Set `INSTALL_LINUX_PACKAGES=1` on the
+first prediction run to install `libgl1`, `libgomp1`, and the GLib runtime
+with APT. The script needs root or `sudo` for this step. It does not install
+`uv` or NVIDIA drivers. Set up ClearML credentials before the first run with
+published models.
+
+```sh
+uv sync --extra ocr-gpu
+INSTALL_LINUX_PACKAGES=1 UV_NO_SYNC=1 DEVICE=cuda \
+  ./infra/scripts/layoutlm/predict.sh invoice.pdf
+```
+
+Omit `INSTALL_LINUX_PACKAGES=1` after system setup. For CPU instead of CUDA,
+run `uv sync` and `uv pip install 'paddlepaddle>=3.0.0' 'paddleocr>=2.9.1'`
+in a project environment without the GPU extra. Use `UV_NO_SYNC=1 DEVICE=cpu`
+when you run the wrapper with that environment.
+
 The Python command prints JSON to stdout by default. Use `--output` to
 write a file atomically. Result metadata includes the model IDs, render DPI,
 and the `layoutlm-inference-v2` prediction contract. Monetary amounts in
@@ -572,7 +590,8 @@ directory. `predict.sh` also forwards `INFERENCE_CACHE_IMAGES`,
 `PADDLEOCR_REC_BATCH_SIZE`, `PADDLEOCR_DET_LIMIT_SIDE_LEN`,
 `PADDLEOCR_PRECISION`, and `PADDLEOCR_ENABLE_HPI` as the matching CLI flags
 when they are set. When `INFERENCE_PDF_TEXT_MODE=digital_only`, `predict.sh`
-skips the PaddleOCR import pre-check. The scripts save JSON as
+skips the PaddleOCR import pre-check. Pages that fail the garbled-token guard
+can still require PaddleOCR. The scripts save JSON as
 `<document_id>.json` or
 `<document_id>_items.json`, then print the saved file. Set `OUTPUT_PATH`
 to change the output path and `TRACE_OUTPUT` to save diagnostics. Set

@@ -64,6 +64,7 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "DOCILE_TEST_DATASET_ID",
         "LAYOUTLM_ITEMS_ONLY",
         "LAYOUTLM_OUTPUT_SUFFIX",
+        "INSTALL_LINUX_PACKAGES",
         "MODEL_DIR",
         "INFERENCE_MODEL_NAME",
         "INFERENCE_BODY_MODEL_NAME",
@@ -167,6 +168,50 @@ def test_prediction_scripts_forward_options(
         assert args[args.index("--model-name") + 1] == model
     else:
         assert "--model-name" not in args
+
+
+@pytest.mark.parametrize(
+    ("install", "glib"),
+    [("0", ""), ("1", "libglib2.0-0"), ("1", "libglib2.0-0t64")],
+)
+def test_predict_script_installs_linux_libraries_only_on_request(
+    scripts: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    install: str,
+    glib: str,
+) -> None:
+    commands = {
+        "uname": "echo Linux",
+        "sudo": 'exec "$@"',
+        "apt-get": 'echo "apt-get $*"',
+        "apt-cache": f"exit {int(glib != 'libglib2.0-0t64')}",
+    }
+    for name, command in commands.items():
+        executable = tmp_path / name
+        executable.write_text(f"#!/bin/sh\n{command}\n")
+        executable.chmod(0o755)
+    monkeypatch.setenv("INSTALL_LINUX_PACKAGES", install)
+
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+
+    assert result.returncode == 0, result.stderr
+    setup = (
+        [
+            "apt-get update",
+            f"apt-get install -y --no-install-recommends libgl1 libgomp1 {glib}",
+        ]
+        if glib
+        else []
+    )
+    assert result.stderr.splitlines() == [
+        *setup,
+        "download body",
+        "download items",
+        "check PaddleOCR",
+        "inference log",
+    ]
+    assert json.loads(result.stdout)[:2] == ["predict", "layoutlm"]
 
 
 def test_predict_script_skips_paddle_check_for_digital_only(

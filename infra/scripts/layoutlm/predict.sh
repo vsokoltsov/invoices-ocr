@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../../.."
 
 if (( $# != 1 )); then
     printf 'Usage: %s <pdf_path_or_docile_id[.pdf]|pdf_dir>\n' "$0" >&2
+    printf 'Set INSTALL_LINUX_PACKAGES=1 to install system libraries.\n' >&2
     exit 2
 fi
 
@@ -38,6 +39,27 @@ if [[ "${is_directory}" == 0 ]] &&
         printf 'DocILE OCR requires a DocILE document ID or PDF name.\n' >&2
         exit 2
     fi
+fi
+
+if [[ "${INSTALL_LINUX_PACKAGES:-0}" == 1 ]]; then
+    if [[ "$(uname -s)" != Linux ]] || ! command -v apt-get >/dev/null; then
+        printf 'System package setup requires Debian or Ubuntu with APT.\n' >&2
+        exit 1
+    fi
+    apt=(env DEBIAN_FRONTEND=noninteractive apt-get)
+    if (( EUID != 0 )); then
+        if ! command -v sudo >/dev/null; then
+            printf 'System package setup requires root or sudo.\n' >&2
+            exit 1
+        fi
+        apt=(sudo "${apt[@]}")
+    fi
+    "${apt[@]}" update >&2
+    glib=libglib2.0-0
+    if apt-cache show libglib2.0-0t64 >/dev/null 2>&1; then
+        glib=libglib2.0-0t64
+    fi
+    "${apt[@]}" install -y --no-install-recommends libgl1 libgomp1 "$glib" >&2
 fi
 
 raw="${dataset_dir}/raw.parquet"
