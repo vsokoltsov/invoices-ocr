@@ -2,7 +2,7 @@
 
 import math
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -101,11 +101,74 @@ class PaddleWordSplitter:
             if index < len(word_boxes) and len(word_boxes[index]):
                 tokens = word_texts[index] if index < len(word_texts) else text.split()
                 if len(tokens) == len(word_boxes[index]):
+                    grouped = PaddleWordSplitter._regroup_word_boxes(
+                        str(text), tokens, word_boxes[index]
+                    )
+                    if grouped is not None:
+                        for token, box in grouped:
+                            yield token, score, box
+                        continue
                     for token, box in zip(tokens, word_boxes[index], strict=True):
                         yield token, score, box
                     continue
             if index < len(polygons):
                 yield text, score, polygons[index]
+
+    @staticmethod
+    def _regroup_word_boxes(
+        text: str,
+        tokens: Any,
+        boxes: Any,
+    ) -> list[tuple[str, list[float]]] | None:
+        """Merge sub-word boxes into the whitespace tokens of one line."""
+        targets = [match.group() for match in re.finditer(r"\S+", text)]
+        pieces = [
+            ("".join(str(token).split()), box)
+            for token, box in zip(tokens, boxes, strict=True)
+            if str(token).strip()
+        ]
+        if not targets or "".join(piece for piece, _ in pieces) != "".join(targets):
+            return None
+        starts: list[int] = []
+        offset = 0
+        for piece, _ in pieces:
+            starts.append(offset)
+            offset += len(piece)
+        grouped: list[tuple[str, list[float]]] = []
+        cursor = 0
+        for target in targets:
+            end = cursor + len(target)
+            constituent = [
+                box
+                for (piece, box), start in zip(pieces, starts, strict=True)
+                if start < end and start + len(piece) > cursor
+            ]
+            union = PaddleWordSplitter._union_box(constituent)
+            if union is None:
+                return None
+            grouped.append((target, union))
+            cursor = end
+        return grouped
+
+    @staticmethod
+    def _union_box(boxes: Sequence[Any]) -> list[float] | None:
+        """Return the axis-aligned union of constituent sub-word boxes."""
+        if not boxes:
+            return None
+        x0 = y0 = math.inf
+        x1 = y1 = -math.inf
+        for box in boxes:
+            try:
+                points = np.asarray(box, dtype=float).reshape(-1, 2)
+            except (TypeError, ValueError):
+                return None
+            if not len(points) or not np.isfinite(points).all():
+                return None
+            x0 = min(x0, float(points[:, 0].min()))
+            y0 = min(y0, float(points[:, 1].min()))
+            x1 = max(x1, float(points[:, 0].max()))
+            y1 = max(y1, float(points[:, 1].max()))
+        return [x0, y0, x1, y1]
 
     @staticmethod
     def _normalize(polygon: Any, width: int, height: int) -> WordBox | None:

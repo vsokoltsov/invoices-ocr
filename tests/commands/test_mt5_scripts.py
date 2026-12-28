@@ -345,6 +345,16 @@ def test_predict_script_forwards_single_pdf_options(tmp_path, stub_uv):
             "CACHE_IMAGES": "false",
             "WARMUP_OCR": "true",
             "DEVICE": "cpu",
+            "INFERENCE_PDF_TEXT_MODE": "digital_only",
+            "INFERENCE_DIGITAL_RENDER_DPI": "200",
+            "INFERENCE_DIGITAL_MIN_WORDS": "15",
+            "PADDLEOCR_USE_TEXTLINE_ORIENTATION": "false",
+            "PADDLEOCR_DET_MODEL_NAME": "PP-OCRv5_mobile_det",
+            "PADDLEOCR_REC_MODEL_NAME": "PP-OCRv5_mobile_rec",
+            "PADDLEOCR_REC_BATCH_SIZE": "48",
+            "PADDLEOCR_DET_LIMIT_SIDE_LEN": "1280",
+            "PADDLEOCR_PRECISION": "fp32",
+            "PADDLEOCR_ENABLE_HPI": "true",
             "REFRESH_MODEL": "1",
             "REFRESH_OCR": "1",
         },
@@ -364,6 +374,16 @@ def test_predict_script_forwards_single_pdf_options(tmp_path, stub_uv):
     assert "--no-cache-images" in args
     assert "--warmup-ocr" in args
     assert args[args.index("--device") + 1] == "cpu"
+    assert args[args.index("--pdf-text-mode") + 1] == "digital_only"
+    assert args[args.index("--digital-render-dpi") + 1] == "200"
+    assert args[args.index("--digital-min-words") + 1] == "15"
+    assert "--no-ocr-textline-orientation" in args
+    assert args[args.index("--ocr-det-model-name") + 1] == "PP-OCRv5_mobile_det"
+    assert args[args.index("--ocr-rec-model-name") + 1] == "PP-OCRv5_mobile_rec"
+    assert args[args.index("--ocr-rec-batch-size") + 1] == "48"
+    assert args[args.index("--ocr-det-limit-side-len") + 1] == "1280"
+    assert args[args.index("--ocr-precision") + 1] == "fp32"
+    assert "--ocr-enable-hpi" in args
     assert "--refresh-model" in args
     assert "--refresh-ocr" in args
 

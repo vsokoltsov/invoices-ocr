@@ -94,6 +94,15 @@ fi
 if [[ -n "${INFERENCE_RENDER_DPI:-}" ]]; then
     options+=(--render-dpi "${INFERENCE_RENDER_DPI}")
 fi
+if [[ -n "${INFERENCE_PDF_TEXT_MODE:-}" ]]; then
+    options+=(--pdf-text-mode "${INFERENCE_PDF_TEXT_MODE}")
+fi
+if [[ -n "${INFERENCE_DIGITAL_RENDER_DPI:-}" ]]; then
+    options+=(--digital-render-dpi "${INFERENCE_DIGITAL_RENDER_DPI}")
+fi
+if [[ -n "${INFERENCE_DIGITAL_MIN_WORDS:-}" ]]; then
+    options+=(--digital-min-words "${INFERENCE_DIGITAL_MIN_WORDS}")
+fi
 if [[ -n "${INFERENCE_MODELS_CACHE_DIR:-}" ]]; then
     options+=(--models-cache-dir "${INFERENCE_MODELS_CACHE_DIR}")
 fi
@@ -121,6 +130,36 @@ if [[ -n "${INFERENCE_USE_FP16:-}" ]]; then
         false|FALSE|False|0|no|NO) options+=(--no-fp16) ;;
     esac
 fi
+if [[ -n "${PADDLEOCR_USE_TEXTLINE_ORIENTATION:-}" ]]; then
+    case "${PADDLEOCR_USE_TEXTLINE_ORIENTATION}" in
+        true|TRUE|True|1|yes|YES)
+            options+=(--ocr-textline-orientation) ;;
+        false|FALSE|False|0|no|NO)
+            options+=(--no-ocr-textline-orientation) ;;
+    esac
+fi
+if [[ -n "${PADDLEOCR_DET_MODEL_NAME:-}" ]]; then
+    options+=(--ocr-det-model-name "${PADDLEOCR_DET_MODEL_NAME}")
+fi
+if [[ -n "${PADDLEOCR_REC_MODEL_NAME:-}" ]]; then
+    options+=(--ocr-rec-model-name "${PADDLEOCR_REC_MODEL_NAME}")
+fi
+if [[ -n "${PADDLEOCR_REC_BATCH_SIZE:-}" ]]; then
+    options+=(--ocr-rec-batch-size "${PADDLEOCR_REC_BATCH_SIZE}")
+fi
+if [[ -n "${PADDLEOCR_DET_LIMIT_SIDE_LEN:-}" ]]; then
+    options+=(--ocr-det-limit-side-len "${PADDLEOCR_DET_LIMIT_SIDE_LEN}")
+fi
+if [[ -n "${PADDLEOCR_PRECISION:-}" ]]; then
+    options+=(--ocr-precision "${PADDLEOCR_PRECISION}")
+fi
+if [[ -n "${PADDLEOCR_ENABLE_HPI:-}" ]]; then
+    case "${PADDLEOCR_ENABLE_HPI}" in
+        true|TRUE|True|1|yes|YES) options+=(--ocr-enable-hpi) ;;
+        false|FALSE|False|0|no|NO)
+            options+=(--no-ocr-enable-hpi) ;;
+    esac
+fi
 if [[ -n "${TRACE_OUTPUT:-}" && "${is_directory}" == 0 ]]; then
     options+=(--trace-output "${TRACE_OUTPUT}")
 fi
@@ -130,7 +169,7 @@ fi
 
 if [[ "${ocr_source}" == docile ]]; then
     options+=(--docile-raw "${raw}")
-else
+elif [[ "${INFERENCE_PDF_TEXT_MODE:-}" != digital_only ]]; then
     check='import importlib.util as u
 missing = any(u.find_spec(n) is None for n in ("paddle", "paddleocr"))
 raise SystemExit(missing)'

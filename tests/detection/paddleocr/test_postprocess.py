@@ -77,3 +77,34 @@ def test_native_word_boxes_override_proportional_boxes(key: str, boxes: list) ->
         (0.2, 0.2, 0.3, 0.5),
         (0.35, 0.2, 0.85, 0.5),
     ]
+
+
+def test_native_word_boxes_regroup_punctuation_into_whitespace_tokens() -> None:
+    raw = SimpleNamespace(
+        json={
+            "res": {
+                "rec_texts": ["Total: $3,966.00"],
+                "rec_scores": [0.9],
+                "rec_polys": [QUAD],
+                "text_word": [["Total", ":", "$", "3", ",", "966.00"]],
+                "text_word_boxes": [
+                    [
+                        [10, 10, 35, 25],
+                        [35, 10, 40, 25],
+                        [45, 10, 55, 25],
+                        [55, 10, 60, 25],
+                        [60, 10, 65, 25],
+                        [65, 10, 95, 25],
+                    ]
+                ],
+            }
+        }
+    )
+
+    words = PaddleWordSplitter().split([raw], width=100, height=50, page=0)
+
+    assert [word.text for word in words] == ["Total:", "$3,966.00"]
+    assert [word.bbox for word in words] == [
+        (0.10, 0.20, 0.40, 0.50),
+        (0.45, 0.20, 0.95, 0.50),
+    ]

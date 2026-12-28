@@ -32,7 +32,7 @@ class MonetaryNormalizer:
         amount = FieldValueNormalizer.canonical_amount(cleaned)
         if amount is not None:
             return cls._format_decimal(amount)
-        return cleaned.strip()
+        return cleaned.strip() or None
 
     @staticmethod
     def _format_decimal(amount: Decimal) -> str:

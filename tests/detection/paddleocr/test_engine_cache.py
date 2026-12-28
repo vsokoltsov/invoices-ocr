@@ -73,6 +73,17 @@ def _make_pdf(path: Path, text: str) -> Path:
     return path
 
 
+def _make_multipage_pdf(path: Path, page_count: int = 3) -> Path:
+    """Save a small PDF with several pages."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pymupdf.open() as document:
+        for index in range(page_count):
+            page = document.new_page(width=144, height=72)
+            page.insert_text((10, 25), f"Page {index}")
+        document.save(path)
+    return path
+
+
 def test_render_caches_rgb_pngs_by_content_and_dpi(tmp_path: Path) -> None:
     first = _make_pdf(tmp_path / "first/invoice.pdf", "First")
     second = _make_pdf(tmp_path / "second/invoice.pdf", "Second")
@@ -214,6 +225,39 @@ def test_render_pages_matches_persisted_pixels_without_png_writes(
     np.testing.assert_array_equal(cached_page.rgb, persisted_page.rgb)
     assert list(persisted.cache_dir.rglob("*.png"))
     assert not list(memory.cache_dir.rglob("*.png"))
+
+
+def test_render_pages_selects_indices_and_applies_per_page_dpi(
+    tmp_path: Path,
+) -> None:
+    pdf = _make_multipage_pdf(tmp_path / "invoice.pdf")
+    cache = PdfPageCache(tmp_path / "cache")
+
+    pages = cache.render_pages(pdf, 300, page_indices=(0, 2), page_dpis={0: 150})
+
+    assert [(page.page, page.dpi) for page in pages] == [(0, 150), (2, 300)]
+    assert [(page.width, page.height) for page in pages] == [(300, 150), (600, 300)]
+    assert [
+        (page.path.parent.name, page.path.name)
+        for page in pages
+        if page.path is not None
+    ] == [("dpi_150", "page_0000.png"), ("dpi_300", "page_0002.png")]
+    assert not list(cache.cache_dir.rglob("page_0001.png"))
+
+
+def test_render_pages_empty_indices_returns_without_opening_pdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = tmp_path / "missing.pdf"
+    cache = PdfPageCache(tmp_path / "cache")
+
+    def fail_open(*args: object, **kwargs: object) -> object:
+        raise AssertionError("render_pages must not open the PDF")
+
+    monkeypatch.setattr(pymupdf, "open", fail_open)
+
+    assert cache.render_pages(pdf, 300, page_indices=()) == ()
+    assert not cache.cache_dir.exists()
 
 
 def _install_modern_backend(monkeypatch: pytest.MonkeyPatch):
@@ -358,3 +402,173 @@ def test_legacy_backend_auto_cuda_enables_gpu(
 
     assert detector.detect_pdf(pdf)[0].words[0].text == "Widget"
     assert setups == [True]
+
+
+def test_modern_backend_receives_batch_limit_and_precision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setups: list[dict[str, object]] = []
+
+    class Backend:
+        def __init__(
+            self,
+            *,
+            lang: str,
+            use_doc_unwarping: bool,
+            use_doc_orientation_classify: bool,
+            use_textline_orientation: bool,
+            device: str,
+            text_recognition_batch_size: int,
+            text_det_limit_side_len: int,
+            text_det_limit_type: str,
+            precision: str,
+        ) -> None:
+            setups.append(
+                {
+                    "lang": lang,
+                    "text_recognition_batch_size": text_recognition_batch_size,
+                    "text_det_limit_side_len": text_det_limit_side_len,
+                    "text_det_limit_type": text_det_limit_type,
+                    "precision": precision,
+                }
+            )
+
+        def predict(self, path: str, *, return_word_box: bool) -> list[dict]:
+            return [
+                {
+                    "rec_texts": ["Widget"],
+                    "rec_scores": [0.9],
+                    "rec_polys": [[[1, 1], [41, 1], [41, 10], [1, 10]]],
+                }
+            ]
+
+    monkeypatch.setattr(
+        "app.detection.paddleocr.engine.importlib.import_module",
+        lambda name: SimpleNamespace(PaddleOCR=Backend),
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    pdf = _make_pdf(tmp_path / "invoice.pdf", "Invoice")
+    config = PaddleOCRConfig(
+        REC_BATCH_SIZE=48,
+        DET_LIMIT_SIDE_LEN=1280,
+        PRECISION="fp32",
+    )
+    detector = PaddleOCRDetector(config, PdfPageCache(tmp_path / "cache"))
+
+    assert detector.detect_pdf(pdf)[0].words[0].text == "Widget"
+    assert setups == [
+        {
+            "lang": "en",
+            "text_recognition_batch_size": 48,
+            "text_det_limit_side_len": 1280,
+            "text_det_limit_type": "max",
+            "precision": "fp32",
+        }
+    ]
+
+
+def test_legacy_backend_receives_batch_limit_and_precision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setups: list[dict[str, object]] = []
+
+    class Backend:
+        def __init__(
+            self,
+            *,
+            lang: str,
+            use_angle_cls: bool,
+            use_gpu: bool,
+            rec_batch_num: int,
+            det_limit_side_len: int,
+            det_limit_type: str,
+            precision: str,
+        ) -> None:
+            setups.append(
+                {
+                    "lang": lang,
+                    "use_gpu": use_gpu,
+                    "rec_batch_num": rec_batch_num,
+                    "det_limit_side_len": det_limit_side_len,
+                    "det_limit_type": det_limit_type,
+                    "precision": precision,
+                }
+            )
+
+        def ocr(self, path: str, *, cls: bool) -> list:
+            return [[[[[0, 0], [20, 0], [20, 10], [0, 10]], ("Widget", 0.9)]]]
+
+    monkeypatch.setattr(
+        "app.detection.paddleocr.engine.importlib.import_module",
+        lambda name: SimpleNamespace(PaddleOCR=Backend),
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    pdf = _make_pdf(tmp_path / "invoice.pdf", "Invoice")
+    config = PaddleOCRConfig(
+        REC_BATCH_SIZE=48,
+        DET_LIMIT_SIDE_LEN=1280,
+        PRECISION="fp32",
+    )
+    detector = PaddleOCRDetector(config, PdfPageCache(tmp_path / "cache"))
+
+    assert detector.detect_pdf(pdf)[0].words[0].text == "Widget"
+    assert setups == [
+        {
+            "lang": "en",
+            "use_gpu": True,
+            "rec_batch_num": 48,
+            "det_limit_side_len": 1280,
+            "det_limit_type": "max",
+            "precision": "fp32",
+        }
+    ]
+
+
+def test_detect_pages_with_status_isolates_partial_page_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, predictions = _install_modern_backend(monkeypatch)
+    config = PaddleOCRConfig(
+        DET_MODEL_NAME="det",
+        REC_MODEL_NAME="rec",
+        ENABLE_HPI=True,
+    )
+    detector = PaddleOCRDetector(config, PdfPageCache(tmp_path / "cache"))
+    pages = (
+        RenderedPage(0, 144, 72, 300, np.zeros((72, 144, 3), dtype=np.uint8)),
+        RenderedPage(1, 144, 72, 300, np.ones((72, 144, 3), dtype=np.uint8)),
+        RenderedPage(2, 144, 72, 300, np.zeros((72, 144, 3), dtype=np.uint8)),
+    )
+    cache_dir = tmp_path / "ocr"
+
+    full, full_path, full_hit = detector.detect_pages_with_status(
+        pages, cache_dir=cache_dir
+    )
+    partial, partial_path, partial_hit = detector.detect_pages_with_status(
+        pages[1:], cache_dir=cache_dir
+    )
+
+    assert [page.page for page in full] == [0, 1, 2]
+    assert [page.page for page in partial] == [1, 2]
+    assert full_path is not None and partial_path is not None
+    assert full_path != partial_path
+    assert full_path.is_file() and partial_path.is_file()
+    assert not full_hit and not partial_hit
+    assert len(predictions) == 2
+
+    cached_partial, cached_partial_path, cached_partial_hit = (
+        detector.detect_pages_with_status(pages[1:], cache_dir=cache_dir)
+    )
+    assert cached_partial == partial
+    assert cached_partial_path == partial_path
+    assert cached_partial_hit is True
+
+    cached_full, cached_full_path, cached_full_hit = detector.detect_pages_with_status(
+        pages, cache_dir=cache_dir
+    )
+    assert cached_full == full
+    assert cached_full_path == full_path
+    assert cached_full_hit is True
+    assert len(predictions) == 2

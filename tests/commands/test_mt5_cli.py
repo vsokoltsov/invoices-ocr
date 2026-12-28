@@ -22,6 +22,7 @@ from app.config import (
     Settings,
 )
 from app.datasets.docile.preprocess import DocileSource
+from app.detection.paddleocr import PdfTextMode
 from app.extraction.mt5 import artifacts as artifacts_module
 from app.extraction.mt5 import checkpoint as checkpoint_module
 from app.extraction.mt5 import comparison as comparison_module
@@ -535,6 +536,63 @@ def test_predict_mt5_single_and_path_guards(tmp_path, monkeypatch):
             ]
         )
     factory.assert_not_called()
+
+
+def test_predict_mt5_pdf_text_and_ocr_flags_wire_into_config(tmp_path, monkeypatch):
+    for option in (
+        "INFERENCE_PDF_TEXT_MODE",
+        "INFERENCE_DIGITAL_RENDER_DPI",
+        "INFERENCE_DIGITAL_MIN_WORDS",
+        "PADDLEOCR_REC_BATCH_SIZE",
+        "PADDLEOCR_DET_LIMIT_SIDE_LEN",
+        "PADDLEOCR_PRECISION",
+    ):
+        monkeypatch.delenv(option, raising=False)
+    settings = Settings(
+        _env_file=None,
+        INFERENCE=InferenceConfig(
+            _env_file=None,
+            MT5_MODEL_NAME="mt5-custom",
+            MODELS_CACHE_DIR=str(tmp_path / "models"),
+            CACHE_DIR=str(tmp_path / "cache"),
+        ),
+        PADDLEOCR=PaddleOCRConfig(_env_file=None, DEVICE=LayoutLMDevice.AUTO),
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    from app.extraction.mt5 import inference as mt5_inference
+
+    factory = Mock()
+    factory.return_value.predict_pdf.return_value = {"invoice": {"seller_name": "Acme"}}
+    monkeypatch.setattr(mt5_inference.MT5InferenceService, "from_settings", factory)
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+    cli.main(
+        [
+            "predict",
+            "mt5",
+            "--pdf",
+            str(pdf),
+            "--pdf-text-mode",
+            "ocr_only",
+            "--digital-render-dpi",
+            "200",
+            "--digital-min-words",
+            "15",
+            "--ocr-rec-batch-size",
+            "48",
+            "--ocr-det-limit-side-len",
+            "1280",
+            "--ocr-precision",
+            "fp32",
+        ]
+    )
+    active = factory.call_args.args[0]
+    assert active.INFERENCE.PDF_TEXT_MODE == PdfTextMode.OCR_ONLY
+    assert active.INFERENCE.DIGITAL_RENDER_DPI == 200
+    assert active.INFERENCE.DIGITAL_MIN_WORDS == 15
+    assert active.PADDLEOCR.REC_BATCH_SIZE == 48
+    assert active.PADDLEOCR.DET_LIMIT_SIDE_LEN == 1280
+    assert active.PADDLEOCR.PRECISION == "fp32"
 
 
 def test_predict_mt5_batch_writes_outputs_and_benchmark(tmp_path, monkeypatch):

@@ -107,3 +107,49 @@ def test_jsonl_observer_writes_startup_invoice_and_summary(tmp_path: Path) -> No
     assert lines[-1]["mean_steps_ms"] == {"body.Model.forward": 10.0}
     with pytest.raises(FileExistsError):
         JsonlBenchmarkObserver(output)
+
+
+def _invoice_record(source: str, total_ms: float) -> InvoiceBenchmarkRecord:
+    return InvoiceBenchmarkRecord(
+        record_type="invoice",
+        document_id=source,
+        pdf_path=f"{source}.pdf",
+        mode="body",
+        device="cpu",
+        page_count=1,
+        word_count=10,
+        ocr_source=source,
+        ocr_cache_hit=False,
+        window_counts={"chunks": 1},
+        steps_ms={"Model.forward": 1.0},
+        steps=(),
+        total_ms=total_ms,
+    )
+
+
+def test_jsonl_observer_summarizes_invoice_latencies_by_ocr_source(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "timings.jsonl"
+    with JsonlBenchmarkObserver(output) as observer:
+        observer.on_invoice(_invoice_record("pymupdf", 10.0))
+        observer.on_invoice(_invoice_record("pymupdf", 30.0))
+        observer.on_invoice(_invoice_record("paddleocr", 50.0))
+        observer.on_invoice(_invoice_record("hybrid", 90.0))
+
+    summary = json.loads(output.read_text(encoding="utf-8").splitlines()[-1])
+    assert summary["record_type"] == "summary"
+    assert summary["source_counts"] == {"hybrid": 1, "paddleocr": 1, "pymupdf": 2}
+    assert summary["source_mean_invoice_ms"] == {
+        "hybrid": 90.0,
+        "paddleocr": 50.0,
+        "pymupdf": 20.0,
+    }
+    assert summary["mean_invoice_ms"] == 45.0
+
+    empty = tmp_path / "empty.jsonl"
+    with JsonlBenchmarkObserver(empty):
+        pass
+    empty_summary = json.loads(empty.read_text(encoding="utf-8").splitlines()[-1])
+    assert empty_summary["source_counts"] == {}
+    assert empty_summary["source_mean_invoice_ms"] == {}

@@ -47,6 +47,44 @@ fi
 if [[ -n "${DEVICE:-}" ]]; then
     CLI+=(--device "${DEVICE}")
 fi
+if [[ -n "${INFERENCE_PDF_TEXT_MODE:-}" ]]; then
+    CLI+=(--pdf-text-mode "${INFERENCE_PDF_TEXT_MODE}")
+fi
+if [[ -n "${INFERENCE_DIGITAL_RENDER_DPI:-}" ]]; then
+    CLI+=(--digital-render-dpi "${INFERENCE_DIGITAL_RENDER_DPI}")
+fi
+if [[ -n "${INFERENCE_DIGITAL_MIN_WORDS:-}" ]]; then
+    CLI+=(--digital-min-words "${INFERENCE_DIGITAL_MIN_WORDS}")
+fi
+if [[ -n "${PADDLEOCR_USE_TEXTLINE_ORIENTATION:-}" ]]; then
+    case "${PADDLEOCR_USE_TEXTLINE_ORIENTATION}" in
+        true|TRUE|True|1|yes|YES)
+            CLI+=(--ocr-textline-orientation) ;;
+        false|FALSE|False|0|no|NO)
+            CLI+=(--no-ocr-textline-orientation) ;;
+    esac
+fi
+if [[ -n "${PADDLEOCR_DET_MODEL_NAME:-}" ]]; then
+    CLI+=(--ocr-det-model-name "${PADDLEOCR_DET_MODEL_NAME}")
+fi
+if [[ -n "${PADDLEOCR_REC_MODEL_NAME:-}" ]]; then
+    CLI+=(--ocr-rec-model-name "${PADDLEOCR_REC_MODEL_NAME}")
+fi
+if [[ -n "${PADDLEOCR_REC_BATCH_SIZE:-}" ]]; then
+    CLI+=(--ocr-rec-batch-size "${PADDLEOCR_REC_BATCH_SIZE}")
+fi
+if [[ -n "${PADDLEOCR_DET_LIMIT_SIDE_LEN:-}" ]]; then
+    CLI+=(--ocr-det-limit-side-len "${PADDLEOCR_DET_LIMIT_SIDE_LEN}")
+fi
+if [[ -n "${PADDLEOCR_PRECISION:-}" ]]; then
+    CLI+=(--ocr-precision "${PADDLEOCR_PRECISION}")
+fi
+if [[ -n "${PADDLEOCR_ENABLE_HPI:-}" ]]; then
+    case "${PADDLEOCR_ENABLE_HPI}" in
+        true|TRUE|True|1|yes|YES) CLI+=(--ocr-enable-hpi) ;;
+        false|FALSE|False|0|no|NO) CLI+=(--no-ocr-enable-hpi) ;;
+    esac
+fi
 if [[ -n "${CACHE_IMAGES:-}" ]]; then
     case "${CACHE_IMAGES}" in
         true|1|yes) CLI+=(--cache-images) ;;

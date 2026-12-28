@@ -1,5 +1,6 @@
 import math
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,6 +14,7 @@ from app.aggregates.mt5.params import (
 )
 from app.aggregates.pipeline import BertRunMode, PipelineExecution
 from app.datasets.docile.enums import DocileSplit
+from app.detection.paddleocr.models import PdfTextMode
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.metrics import CheckpointMetric
 
@@ -514,6 +516,9 @@ class PaddleOCRConfig(BaseSettings):
     DET_MODEL_NAME: str = ""
     REC_MODEL_NAME: str = ""
     ENABLE_HPI: bool = False
+    REC_BATCH_SIZE: int = Field(default=32, gt=0)
+    DET_LIMIT_SIDE_LEN: int = Field(default=960, ge=320, le=4096)
+    PRECISION: Literal["fp16", "fp32"] = "fp16"
 
 
 class InferenceConfig(BaseSettings):
@@ -536,6 +541,11 @@ class InferenceConfig(BaseSettings):
     CACHE_IMAGES: bool = True
     WARMUP_OCR: bool = False
     USE_FP16: bool = True
+    PDF_TEXT_MODE: PdfTextMode = PdfTextMode.AUTO
+    DIGITAL_RENDER_DPI: int = Field(default=150, ge=72, le=600)
+    DIGITAL_MIN_WORDS: int = Field(default=10, ge=1)
+    DIGITAL_MAX_SINGLE_IMAGE_COVERAGE: float = Field(default=0.25, ge=0.0, le=1.0)
+    DIGITAL_MAX_TOTAL_IMAGE_COVERAGE: float = Field(default=0.35, ge=0.0, le=2.0)
 
 
 class Settings(BaseSettings):

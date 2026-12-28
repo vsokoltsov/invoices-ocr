@@ -1,11 +1,20 @@
 """Store the words and source image geometry for each page."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
 
 type WordBox = tuple[float, float, float, float]
+
+
+class PdfTextMode(StrEnum):
+    """Select how PDF pages choose between vector text and OCR."""
+
+    AUTO = "auto"
+    OCR_ONLY = "ocr_only"
+    DIGITAL_ONLY = "digital_only"
 
 
 @dataclass(frozen=True)
@@ -39,3 +48,4 @@ class DetectedPage:
     height: int
     dpi: int
     words: tuple[DetectedWord, ...]
+    source: str = "paddleocr"

@@ -4,7 +4,7 @@ import fcntl
 import json
 import re
 import shutil
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +19,13 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from app.config import Settings
 from app.datasets.docile.models import OCRWord
-from app.detection.paddleocr import PaddleOCRDetector, PdfPageCache
+from app.detection.paddleocr import (
+    DetectedPage,
+    PaddleOCRDetector,
+    PdfDigitalTextExtractor,
+    PdfPageCache,
+    PdfTextMode,
+)
 from app.extraction.enums import ITEM_FIELD_TO_ENTITY
 from app.extraction.layoutlm.artifacts import LayoutLMArtifacts
 from app.extraction.layoutlm.benchmark import (
@@ -56,6 +62,53 @@ def _is_original_method(method: object, original: object) -> bool:
     """Report whether a bound method still uses the class implementation."""
     bound = getattr(method, "__func__", None)
     return (bound if bound is not None else method) is original
+
+
+def _source_words(
+    detections: Sequence[DetectedPage],
+) -> dict[int, list[OCRWord]]:
+    """Convert detected pages into OCR words for reading order."""
+    return {
+        page.page: [
+            OCRWord(
+                word.text,
+                word.bbox,
+                page.page,
+                0,
+                0,
+                word.confidence,
+                0,
+                0,
+                index,
+            )
+            for index, word in enumerate(page.words)
+        ]
+        for page in detections
+    }
+
+
+def _detection_records(
+    detections: Sequence[DetectedPage],
+) -> dict[int, dict]:
+    """Build trace page records with the OCR source of each page."""
+    return {
+        page.page: {
+            "page": page.page,
+            "width": page.width,
+            "height": page.height,
+            "dpi": page.dpi,
+            "source": page.source,
+            "words": [
+                {
+                    "text": word.text,
+                    "bbox": list(word.bbox),
+                    "confidence": word.confidence,
+                }
+                for word in page.words
+            ],
+        }
+        for page in detections
+    }
 
 
 class ClearMLModelCache:
@@ -305,6 +358,11 @@ class InvoiceAttachmentPreprocessor:
         image_processors: dict[int, LayoutLMv3ImageProcessor],
         *,
         render_dpi: int = 300,
+        digital_render_dpi: int = 150,
+        pdf_text_mode: PdfTextMode = PdfTextMode.AUTO,
+        digital_min_words: int = 10,
+        digital_max_single_image_coverage: float = 0.25,
+        digital_max_total_image_coverage: float = 0.35,
         docile_raw: Path | None = None,
         refresh_ocr: bool = False,
         persist_images: bool = True,
@@ -314,6 +372,13 @@ class InvoiceAttachmentPreprocessor:
         self.detector = detector
         self.image_processors = image_processors
         self.render_dpi = render_dpi
+        self.digital_render_dpi = digital_render_dpi
+        self.pdf_text_mode = pdf_text_mode
+        self.digital_extractor = PdfDigitalTextExtractor(
+            min_words=digital_min_words,
+            max_single_image_coverage=digital_max_single_image_coverage,
+            max_total_image_coverage=digital_max_total_image_coverage,
+        )
         self.docile_raw = docile_raw
         self.refresh_ocr = refresh_ocr
         self.persist_images = persist_images
@@ -339,83 +404,118 @@ class InvoiceAttachmentPreprocessor:
         )
         entry_dir: Path | None = None
         rendered_pages = None
-        if legacy:
-            with render_context:
-                image_paths = self.cache.render(pdf_path, self.render_dpi)
-        else:
-            with render_context:
-                entry_dir = self.cache.cache_entry_dir(pdf_path, self.render_dpi)
-                rendered_pages = self.cache.render_pages(
-                    pdf_path,
-                    self.render_dpi,
-                    persist_images=self.persist_images,
-                )
-            image_paths = tuple(
-                page.path for page in rendered_pages if page.path is not None
-            )
+        cache_path: Path | None = None
+        cache_hit = False
         detections_by_page: dict[int, dict] = {}
         if self.docile_raw is None:
-            detect_context = (
-                timing.measure("PaddleOCRDetector", "detect_rendered")
-                if timing is not None
-                else nullcontext()
-            )
-            self.detector.timing_tracker = timing
-            with detect_context:
-                if legacy:
+            if legacy:
+                with render_context:
+                    image_paths = self.cache.render(pdf_path, self.render_dpi)
+                detect_context = (
+                    timing.measure("PaddleOCRDetector", "detect_rendered")
+                    if timing is not None
+                    else nullcontext()
+                )
+                self.detector.timing_tracker = timing
+                with detect_context:
                     detections, cache_path, cache_hit = (
                         self.detector.detect_rendered_with_status(
                             image_paths, self.render_dpi, refresh=self.refresh_ocr
                         )
                     )
-                else:
-                    assert rendered_pages is not None
-                    detections, cache_path, cache_hit = (
-                        self.detector.detect_pages_with_status(
-                            rendered_pages,
-                            cache_dir=entry_dir,
-                            refresh=self.refresh_ocr,
+                ocr_source = "paddleocr"
+                source_words = _source_words(detections)
+                detections_by_page = _detection_records(detections)
+            else:
+                digital_attempts = ()
+                if self.pdf_text_mode != PdfTextMode.OCR_ONLY:
+                    extract_context = (
+                        timing.measure("PdfDigitalTextExtractor", "extract")
+                        if timing is not None
+                        else nullcontext()
+                    )
+                    with extract_context:
+                        digital_attempts = self.digital_extractor.extract(
+                            pdf_path,
+                            mode=self.pdf_text_mode,
+                            virtual_dpi=self.digital_render_dpi,
                         )
-                    )
-            ocr_source = "paddleocr"
-            source_words = {
-                page.page: [
-                    OCRWord(
-                        word.text,
-                        word.bbox,
-                        page.page,
-                        0,
-                        0,
-                        word.confidence,
-                        0,
-                        0,
-                        index,
-                    )
-                    for index, word in enumerate(page.words)
-                ]
-                for page in detections
-            }
-            detections_by_page = {
-                page.page: {
-                    "page": page.page,
-                    "width": page.width,
-                    "height": page.height,
-                    "dpi": page.dpi,
-                    "words": [
-                        {
-                            "text": word.text,
-                            "bbox": list(word.bbox),
-                            "confidence": word.confidence,
-                        }
-                        for word in page.words
-                    ],
+                digital_detections = tuple(
+                    detected
+                    for attempt in digital_attempts
+                    if attempt.eligible
+                    and (detected := attempt.to_detected_page()) is not None
+                )
+                ocr_indices = tuple(
+                    attempt.page for attempt in digital_attempts if not attempt.eligible
+                )
+                page_dpis = {
+                    page.page: self.digital_render_dpi for page in digital_detections
                 }
-                for page in detections
-            }
+                with render_context:
+                    rendered_pages = self.cache.render_pages(
+                        pdf_path,
+                        self.render_dpi,
+                        persist_images=self.persist_images,
+                        page_dpis=page_dpis or None,
+                    )
+                image_paths = tuple(
+                    page.path for page in rendered_pages if page.path is not None
+                )
+                if self.pdf_text_mode == PdfTextMode.OCR_ONLY:
+                    ocr_pages = rendered_pages
+                else:
+                    ocr_index_set = set(ocr_indices)
+                    ocr_pages = tuple(
+                        page for page in rendered_pages if page.page in ocr_index_set
+                    )
+                ocr_detections: tuple[DetectedPage, ...] = ()
+                if ocr_pages:
+                    entry_dir = self.cache.cache_entry_dir(pdf_path, self.render_dpi)
+                    detect_context = (
+                        timing.measure("PaddleOCRDetector", "detect_rendered")
+                        if timing is not None
+                        else nullcontext()
+                    )
+                    self.detector.timing_tracker = timing
+                    with detect_context:
+                        ocr_detections, cache_path, cache_hit = (
+                            self.detector.detect_pages_with_status(
+                                ocr_pages,
+                                cache_dir=entry_dir,
+                                refresh=self.refresh_ocr,
+                            )
+                        )
+                detections = tuple(
+                    sorted(
+                        (*digital_detections, *ocr_detections),
+                        key=lambda page: page.page,
+                    )
+                )
+                if digital_detections and ocr_detections:
+                    ocr_source = "hybrid"
+                elif digital_detections:
+                    ocr_source = "pymupdf"
+                else:
+                    ocr_source = "paddleocr"
+                source_words = _source_words(detections)
+                detections_by_page = _detection_records(detections)
         else:
+            if legacy:
+                with render_context:
+                    image_paths = self.cache.render(pdf_path, self.render_dpi)
+            else:
+                with render_context:
+                    entry_dir = self.cache.cache_entry_dir(pdf_path, self.render_dpi)
+                    rendered_pages = self.cache.render_pages(
+                        pdf_path,
+                        self.render_dpi,
+                        persist_images=self.persist_images,
+                    )
+                image_paths = tuple(
+                    page.path for page in rendered_pages if page.path is not None
+                )
             ocr_source = "docile"
-            cache_path = None
-            cache_hit = False
             docile_context = (
                 timing.measure("DocileInvoicePages", "load")
                 if timing is not None
@@ -491,6 +591,7 @@ class InvoiceAttachmentPreprocessor:
                     "width": width,
                     "height": height,
                     "dpi": self.render_dpi,
+                    "source": "docile",
                     "words": [
                         {
                             "text": word.text,
@@ -683,6 +784,11 @@ class LayoutLMInferenceService:
                 detector,
                 processors,
                 render_dpi=cfg.RENDER_DPI,
+                digital_render_dpi=cfg.DIGITAL_RENDER_DPI,
+                pdf_text_mode=cfg.PDF_TEXT_MODE,
+                digital_min_words=cfg.DIGITAL_MIN_WORDS,
+                digital_max_single_image_coverage=cfg.DIGITAL_MAX_SINGLE_IMAGE_COVERAGE,
+                digital_max_total_image_coverage=cfg.DIGITAL_MAX_TOTAL_IMAGE_COVERAGE,
                 docile_raw=docile_raw,
                 refresh_ocr=refresh_ocr,
                 persist_images=cfg.CACHE_IMAGES,
@@ -691,7 +797,11 @@ class LayoutLMInferenceService:
             observer=active_observer,
             use_fp16=cfg.USE_FP16,
         )
-        if docile_raw is None and (warmup_ocr or cfg.WARMUP_OCR):
+        if (
+            docile_raw is None
+            and cfg.PDF_TEXT_MODE != PdfTextMode.DIGITAL_ONLY
+            and (warmup_ocr or cfg.WARMUP_OCR)
+        ):
             warmup_started = perf_counter()
             service.warmup()
             startup_steps.append(

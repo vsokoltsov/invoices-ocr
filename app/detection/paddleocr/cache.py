@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -68,14 +69,32 @@ class PdfPageCache:
         render_dpi: int = 300,
         *,
         persist_images: bool = True,
+        page_indices: Sequence[int] | None = None,
+        page_dpis: Mapping[int, int] | None = None,
     ) -> tuple[RenderedPage, ...]:
-        """Render RGB pages in memory, optionally writing cached PNG files."""
+        """Render selected RGB pages in memory, optionally writing cached PNGs."""
+        if page_indices is not None:
+            indices: tuple[int, ...] | None = tuple(page_indices)
+            if not indices:
+                return ()
+        else:
+            indices = None
         data = pdf_path.read_bytes()
-        directory = self.cache_entry_dir(pdf_path, render_dpi, data=data)
         with pymupdf.open(stream=data, filetype="pdf") as document:
+            selected = range(len(document)) if indices is None else indices
+            directories: dict[int, Path] = {}
             pages: list[RenderedPage] = []
-            for index in range(len(document)):
-                path = directory / f"page_{index:04d}.png"
+            for index in selected:
+                page_dpi = (
+                    render_dpi
+                    if page_dpis is None
+                    else page_dpis.get(index, render_dpi)
+                )
+                if page_dpi not in directories:
+                    directories[page_dpi] = self.cache_entry_dir(
+                        pdf_path, page_dpi, data=data
+                    )
+                path = directories[page_dpi] / f"page_{index:04d}.png"
                 if persist_images and path.is_file():
                     with Image.open(path) as image:
                         rgb = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
@@ -84,14 +103,14 @@ class PdfPageCache:
                             index,
                             int(rgb.shape[1]),
                             int(rgb.shape[0]),
-                            render_dpi,
+                            page_dpi,
                             rgb,
                             path,
                         )
                     )
                     continue
                 pixmap = document[index].get_pixmap(
-                    dpi=render_dpi, colorspace=pymupdf.csRGB, alpha=False
+                    dpi=page_dpi, colorspace=pymupdf.csRGB, alpha=False
                 )
                 rgb = (
                     np.frombuffer(pixmap.samples, dtype=np.uint8)
@@ -105,7 +124,7 @@ class PdfPageCache:
                         index,
                         int(pixmap.width),
                         int(pixmap.height),
-                        render_dpi,
+                        page_dpi,
                         rgb,
                         path if persist_images else None,
                     )
@@ -137,6 +156,7 @@ class PdfPageCache:
                     )
                     for word in record["words"]
                 ),
+                source=record.get("source", "paddleocr"),
             )
             for record in records
         )

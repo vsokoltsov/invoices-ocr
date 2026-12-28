@@ -2,9 +2,10 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 from threading import Event
-from typing import cast
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pandas as pd
@@ -683,3 +684,192 @@ def test_from_settings_warmup_records_startup_and_skips_first_invoice_load(
     assert len(setups) == 1
     assert len(predictions) == 2
     assert not list((tmp_path / "cache").rglob("*.png"))
+
+
+def _fixture_pdf_bytes() -> bytes:
+    """Return a small raster image used by scanned page fixtures."""
+    buffer = BytesIO()
+    Image.new("RGB", (10, 10), "white").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _write_fixture_pdf(path: Path, *kinds: str) -> Path:
+    """Save a PDF with digital and scanned pages in the requested order."""
+    with pymupdf.open() as document:
+        for kind in kinds:
+            if kind == "digital":
+                page = document.new_page(width=288, height=144)
+            else:
+                page = document.new_page(width=200, height=200)
+                page.insert_image(
+                    pymupdf.Rect(0, 0, 200, 200), stream=_fixture_pdf_bytes()
+                )
+            page.insert_text((10, 30), "a b c d e f g h i j k l", fontsize=8)
+        document.save(path)
+    return path
+
+
+def _attachment_service(tmp_path: Path) -> inference.LayoutLMInferenceService:
+    """Build a service whose preparation uses real page rendering and cache."""
+    cache = PdfPageCache(tmp_path / "cache")
+    detector = inference.PaddleOCRDetector(PaddleOCRConfig(DEVICE="cpu"), cache)
+    processor = LayoutLMv3ImageProcessor(
+        apply_ocr=False, size={"height": 16, "width": 16}
+    )
+    preprocessor = inference.InvoiceAttachmentPreprocessor(
+        cache, detector, {16: processor}
+    )
+    return inference.LayoutLMInferenceService(
+        (Mock(line_items_only=False),), preprocessor, batch_size=1
+    )
+
+
+def _spy_digital_extract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[Path, Any, int]]:
+    calls: list[tuple[Path, Any, int]] = []
+    original = inference.PdfDigitalTextExtractor.extract
+
+    def extract(
+        extractor: inference.PdfDigitalTextExtractor,
+        pdf_path: Path,
+        mode: Any = inference.PdfTextMode.AUTO,
+        virtual_dpi: int = 300,
+    ) -> Any:
+        calls.append((pdf_path, mode, virtual_dpi))
+        return original(extractor, pdf_path, mode, virtual_dpi)
+
+    monkeypatch.setattr(inference.PdfDigitalTextExtractor, "extract", extract)
+    return calls
+
+
+def _spy_render_pages(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+    original = inference.PdfPageCache.render_pages
+
+    def render_pages(
+        cache: inference.PdfPageCache,
+        pdf_path: Path,
+        render_dpi: int = 300,
+        *,
+        persist_images: bool = True,
+        page_indices: Any = None,
+        page_dpis: Any = None,
+    ) -> Any:
+        calls.append({"page_indices": page_indices, "page_dpis": page_dpis})
+        return original(
+            cache,
+            pdf_path,
+            render_dpi,
+            persist_images=persist_images,
+            page_indices=page_indices,
+            page_dpis=page_dpis,
+        )
+
+    monkeypatch.setattr(inference.PdfPageCache, "render_pages", render_pages)
+    return calls
+
+
+def _install_fake_detector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[list[int]]:
+    calls: list[list[int]] = []
+
+    def detect_pages(
+        detector: inference.PaddleOCRDetector,
+        pages: Any,
+        *,
+        cache_dir: Path | None = None,
+        refresh: bool = False,
+    ) -> tuple[tuple[DetectedPage, ...], Path | None, bool]:
+        calls.append([page.page for page in pages])
+        detections = tuple(
+            DetectedPage(
+                page.page,
+                page.width,
+                page.height,
+                page.dpi,
+                (
+                    DetectedWord(
+                        f"OCR{page.page}",
+                        (0.1, 0.1, 0.2, 0.2),
+                        page.page,
+                        0.9,
+                    ),
+                ),
+            )
+            for page in pages
+        )
+        return detections, None, False
+
+    monkeypatch.setattr(
+        inference.PaddleOCRDetector, "detect_pages_with_status", detect_pages
+    )
+    return calls
+
+
+def test_service_digital_pdf_renders_at_digital_dpi_without_ocr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _write_fixture_pdf(tmp_path / "digital.pdf", "digital")
+    extract_calls = _spy_digital_extract(monkeypatch)
+    render_calls = _spy_render_pages(monkeypatch)
+    detector_calls = _install_fake_detector(monkeypatch)
+    service = _attachment_service(tmp_path)
+
+    prepared = service.prepare_attachment(pdf)
+
+    assert prepared.ocr_source == "pymupdf"
+    assert extract_calls == [(pdf, inference.PdfTextMode.AUTO, 150)]
+    assert detector_calls == []
+    assert len(render_calls) == 1
+    assert render_calls[0]["page_dpis"] == {0: 150}
+    assert prepared.ocr_pages[0]["source"] == "pymupdf"
+    assert prepared.ocr_pages[0]["dpi"] == 150
+    assert prepared.row_pages[0]["words"] == list("abcdefghijkl")
+    (image_path,) = prepared.image_paths
+    assert image_path.parent.name == "dpi_150"
+    with Image.open(image_path) as image:
+        assert image.size == (600, 300)
+
+
+def test_service_scanned_pdf_routes_to_paddleocr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _write_fixture_pdf(tmp_path / "scan.pdf", "scanned")
+    detector_calls = _install_fake_detector(monkeypatch)
+    service = _attachment_service(tmp_path)
+
+    prepared = service.prepare_attachment(pdf)
+
+    assert detector_calls == [[0]]
+    assert prepared.ocr_source == "paddleocr"
+    assert prepared.ocr_pages[0]["source"] == "paddleocr"
+    assert prepared.row_pages[0]["words"] == ["OCR0"]
+
+
+def test_service_hybrid_pdf_routes_only_scanned_page_and_merges_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _write_fixture_pdf(tmp_path / "hybrid.pdf", "digital", "scanned")
+    render_calls = _spy_render_pages(monkeypatch)
+    detector_calls = _install_fake_detector(monkeypatch)
+    service = _attachment_service(tmp_path)
+
+    prepared = service.prepare_attachment(pdf)
+
+    assert prepared.ocr_source == "hybrid"
+    assert detector_calls == [[1]]
+    assert render_calls[0]["page_dpis"] == {0: 150}
+    assert [page["page"] for page in prepared.ocr_pages] == [0, 1]
+    assert [page["source"] for page in prepared.ocr_pages] == [
+        "pymupdf",
+        "paddleocr",
+    ]
+    assert [page["page"] for page in prepared.row_pages] == [0, 1]
+    assert len(prepared.row_pages[0]["words"]) >= 10
+    assert prepared.row_pages[1]["words"] == ["OCR1"]
+    assert [path.parent.name for path in prepared.image_paths] == [
+        "dpi_150",
+        "dpi_300",
+    ]

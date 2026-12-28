@@ -768,8 +768,9 @@ Full report and diagnostic plots: [layoutlmv3-base_2026-12-07.md](../reports/lay
 ### Invoice inference
 
 Use `predict layoutlm` for body fields, line items, or both.
-`INFERENCE_RENDER_DPI=300` controls the shared PDF render used by PaddleOCR
-and the image processor. The frozen checkpoints use a `224 x 224` model
+`INFERENCE_RENDER_DPI=300` controls the shared PDF render for OCR pages.
+`INFERENCE_DIGITAL_RENDER_DPI=150` sets the separate render resolution for
+eligible born-digital pages. The frozen checkpoints use a `224 x 224` model
 input. The service validates the image processor size when it loads the
 checkpoint. Predictions use the `layoutlm-inference-v2` contract. Monetary
 fields use canonical two-decimal strings, and `subtotal.currency` reports an
@@ -777,6 +778,57 @@ ISO-4217 code, a detected currency symbol, or `null`. Traces include an
 `ocr` block with raw OCR word confidence scores and cache provenance. See the
 [inference settings and CLI examples](../cli.md#predict-with-layoutlm)
 and the [operator runbook](../plans/layoutlm-paddleocr-inference-v2.md#5-operator-runbook).
+
+#### PDF text extraction pipeline
+
+`InvoiceAttachmentPreprocessor` uses two extraction tiers for each page when
+`docile_raw` is unset and `PdfPageCache.render` and
+`PaddleOCRDetector.detect_rendered` are not patched:
+
+1. `PdfDigitalTextExtractor` reads vector words with PyMuPDF.
+2. `PaddleOCRDetector` reads raster pages with PaddleOCR.
+
+In `INFERENCE_PDF_TEXT_MODE=auto` (default), a page uses PyMuPDF only when
+all four guards pass:
+
+* The page has at least `INFERENCE_DIGITAL_MIN_WORDS` (`10`) non-whitespace
+  words.
+* Its largest clipped raster image covers less than
+  `INFERENCE_DIGITAL_MAX_SINGLE_IMAGE_COVERAGE` (`0.25`) of the page.
+* Its summed clipped raster images cover less than
+  `INFERENCE_DIGITAL_MAX_TOTAL_IMAGE_COVERAGE` (`0.35`) of the page.
+* At most `0.02` of its tokens contain U+FFFD or ASCII control characters.
+
+The raster guards reject scanned pages with legacy OCR overlays. Rotated pages
+use `page.rotation_matrix` and upright page dimensions so their boxes align
+with rendered images. Eligible pages report `source="pymupdf"`. Ineligible
+pages report `source="paddleocr"` and use PaddleOCR. A hybrid PDF merges both
+sources in page order: LayoutLM renders digital pages at `150` DPI for its
+`224 x 224` image inputs and renders OCR pages at `300` DPI. The document
+reports `ocr_source` as `"pymupdf"`, `"paddleocr"`, or `"hybrid"`, and each
+`ocr_pages` record includes `"source"`.
+
+Set `INFERENCE_PDF_TEXT_MODE=ocr_only` to disable the vector fast path. Set
+`INFERENCE_PDF_TEXT_MODE=digital_only` to bypass the word-count and raster
+guards, keep the garbled-token guard, and skip startup OCR warmup. When
+`--docile-raw` or `docile_raw` is set, the service uses dataset OCR and skips
+both extraction tiers.
+
+PaddleOCR uses batched recognition with `PADDLEOCR_REC_BATCH_SIZE=32`, a
+maximum detection side length of `PADDLEOCR_DET_LIMIT_SIDE_LEN=960`, and
+CUDA precision `PADDLEOCR_PRECISION=fp16` by default. `PaddleWordSplitter`
+regroups `return_word_box` sub-word pieces into whitespace-delimited
+`rec_texts` tokens with union bounding boxes, so values such as `$3,966.00`
+and `1,586.40` stay intact. If sub-word characters diverge from `rec_texts`,
+the splitter falls back to its existing box behavior.
+
+Use `PADDLEOCR_ENABLE_HPI=true`, `PADDLEOCR_USE_TEXTLINE_ORIENTATION=false`,
+and the mobile `PADDLEOCR_DET_MODEL_NAME` and `PADDLEOCR_REC_MODEL_NAME` for
+high-performance inference on upright pages. The CLI exposes the same settings
+as `--pdf-text-mode`, `--digital-render-dpi`, `--digital-min-words`,
+`--ocr-rec-batch-size`, `--ocr-det-limit-side-len`, `--ocr-precision`,
+`--ocr-det-model-name`, `--ocr-rec-model-name`, `--ocr-enable-hpi`, and
+`--ocr-textline-orientation`.
 
 Warm batches accept repeated `--pdf` options or `--pdf-dir`, write per-invoice
 results under `--output-dir`, and can record startup, invoice, and summary
@@ -818,12 +870,30 @@ Bake PaddleOCR weights into the container image and set
 Set `PADDLEOCR_DEVICE=auto` or `cuda` so `--device` propagation selects CUDA
 when available.
 
-Use `PADDLEOCR_DET_MODEL_NAME`, `PADDLEOCR_REC_MODEL_NAME`, and
-`PADDLEOCR_ENABLE_HPI=true` to select lightweight mobile OCR models and
-high-performance inference. Set `PADDLEOCR_USE_TEXTLINE_ORIENTATION=false`
-for upright digital PDFs. The CLI exposes the same options as
-`--ocr-det-model-name`, `--ocr-rec-model-name`, `--ocr-enable-hpi`, and
-`--no-ocr-textline-orientation`.
+Recommended Kubernetes pod environment settings:
+
+```text
+PADDLE_PDX_CACHE_HOME=/opt/models/paddlex
+PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+INFERENCE_WARMUP_OCR=true
+INFERENCE_CACHE_IMAGES=false
+INFERENCE_USE_FP16=true
+INFERENCE_DEVICE=cuda
+INFERENCE_PDF_TEXT_MODE=auto
+INFERENCE_RENDER_DPI=200
+INFERENCE_DIGITAL_RENDER_DPI=150
+PADDLEOCR_DEVICE=cuda
+PADDLEOCR_USE_TEXTLINE_ORIENTATION=false
+PADDLEOCR_DET_MODEL_NAME=PP-OCRv5_mobile_det
+PADDLEOCR_REC_MODEL_NAME=PP-OCRv5_mobile_rec
+PADDLEOCR_REC_BATCH_SIZE=32
+PADDLEOCR_PRECISION=fp16
+PADDLEOCR_ENABLE_HPI=true
+```
+
+Keep `INFERENCE_RENDER_DPI=300` as the default unless validation accepts
+`200` with the mobile OCR profile. For `INFERENCE_PDF_TEXT_MODE=digital_only`,
+the service skips startup OCR warmup.
 
 ### Frozen line-item results
 

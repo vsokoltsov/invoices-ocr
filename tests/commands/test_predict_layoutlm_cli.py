@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.config import InferenceConfig, PaddleOCRConfig, Settings
+from app.detection.paddleocr import PdfTextMode
 from app.extraction.layoutlm import inference
 from commands import cli
 
@@ -313,10 +314,16 @@ def test_runtime_and_ocr_flags_wire_into_config(
         "INFERENCE_CACHE_IMAGES",
         "INFERENCE_WARMUP_OCR",
         "INFERENCE_USE_FP16",
+        "INFERENCE_PDF_TEXT_MODE",
+        "INFERENCE_DIGITAL_RENDER_DPI",
+        "INFERENCE_DIGITAL_MIN_WORDS",
         "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
         "PADDLEOCR_DET_MODEL_NAME",
         "PADDLEOCR_REC_MODEL_NAME",
         "PADDLEOCR_ENABLE_HPI",
+        "PADDLEOCR_REC_BATCH_SIZE",
+        "PADDLEOCR_DET_LIMIT_SIDE_LEN",
+        "PADDLEOCR_PRECISION",
     ):
         monkeypatch.delenv(option, raising=False)
     cli.main(
@@ -334,6 +341,18 @@ def test_runtime_and_ocr_flags_wire_into_config(
             "--ocr-rec-model-name",
             "PP-OCRv5_mobile_rec",
             "--ocr-enable-hpi",
+            "--pdf-text-mode",
+            "ocr_only",
+            "--digital-render-dpi",
+            "200",
+            "--digital-min-words",
+            "15",
+            "--ocr-rec-batch-size",
+            "48",
+            "--ocr-det-limit-side-len",
+            "1280",
+            "--ocr-precision",
+            "fp32",
         ]
     )
 
@@ -341,7 +360,13 @@ def test_runtime_and_ocr_flags_wire_into_config(
     assert config.INFERENCE.CACHE_IMAGES is False
     assert config.INFERENCE.WARMUP_OCR is True
     assert config.INFERENCE.USE_FP16 is False
+    assert config.INFERENCE.PDF_TEXT_MODE == PdfTextMode.OCR_ONLY
+    assert config.INFERENCE.DIGITAL_RENDER_DPI == 200
+    assert config.INFERENCE.DIGITAL_MIN_WORDS == 15
     assert config.PADDLEOCR.USE_TEXTLINE_ORIENTATION is False
     assert config.PADDLEOCR.DET_MODEL_NAME == "PP-OCRv5_mobile_det"
     assert config.PADDLEOCR.REC_MODEL_NAME == "PP-OCRv5_mobile_rec"
     assert config.PADDLEOCR.ENABLE_HPI is True
+    assert config.PADDLEOCR.REC_BATCH_SIZE == 48
+    assert config.PADDLEOCR.DET_LIMIT_SIDE_LEN == 1280
+    assert config.PADDLEOCR.PRECISION == "fp32"

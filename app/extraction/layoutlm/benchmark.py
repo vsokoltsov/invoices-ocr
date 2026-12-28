@@ -64,6 +64,8 @@ class BenchmarkSummaryRecord:
     p50_invoice_ms: float
     p95_invoice_ms: float
     mean_steps_ms: dict[str, float]
+    source_counts: dict[str, int] = field(default_factory=dict)
+    source_mean_invoice_ms: dict[str, float] = field(default_factory=dict)
 
 
 class InferenceObserver(Protocol):
@@ -232,6 +234,13 @@ class JsonlBenchmarkObserver:
         }
         if not durations:
             return BenchmarkSummaryRecord("summary", 0, 0, 0.0, 0.0, 0.0, {})
+        by_source: dict[str, list[float]] = {}
+        for record in self._invoices:
+            by_source.setdefault(record.ocr_source, []).append(record.total_ms)
+        source_counts = {source: len(by_source[source]) for source in sorted(by_source)}
+        source_mean_invoice_ms = {
+            source: mean(by_source[source]) for source in sorted(by_source)
+        }
         ordered = sorted(durations)
         position = min(
             len(ordered) - 1, max(0, int(0.95 * len(ordered) + 0.999999) - 1)
@@ -244,4 +253,6 @@ class JsonlBenchmarkObserver:
             median(durations),
             ordered[position],
             mean_steps,
+            source_counts,
+            source_mean_invoice_ms,
         )

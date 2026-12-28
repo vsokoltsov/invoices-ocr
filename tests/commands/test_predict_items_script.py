@@ -69,6 +69,16 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "INFERENCE_BODY_MODEL_NAME",
         "INFERENCE_ITEMS_MODEL_NAME",
         "INFERENCE_RENDER_DPI",
+        "INFERENCE_PDF_TEXT_MODE",
+        "INFERENCE_DIGITAL_RENDER_DPI",
+        "INFERENCE_DIGITAL_MIN_WORDS",
+        "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
+        "PADDLEOCR_DET_MODEL_NAME",
+        "PADDLEOCR_REC_MODEL_NAME",
+        "PADDLEOCR_REC_BATCH_SIZE",
+        "PADDLEOCR_DET_LIMIT_SIDE_LEN",
+        "PADDLEOCR_PRECISION",
+        "PADDLEOCR_ENABLE_HPI",
         "INFERENCE_CACHE_DIR",
         "INFERENCE_MODELS_CACHE_DIR",
         "OUTPUT_PATH",
@@ -111,16 +121,36 @@ def test_prediction_scripts_forward_options(
 ) -> None:
     script = scripts / name
     subprocess.run(["bash", "-n", str(script)], check=True)
+    assert all(len(line) <= 80 for line in script.read_text().splitlines())
     model_dir = tmp_path / "local model"
     (model_dir / "processor").mkdir(parents=True)
     (model_dir / "best.pt").touch()
     options = {
         "MODEL_DIR": (str(model_dir), "--checkpoint-dir"),
         "INFERENCE_RENDER_DPI": ("450", "--render-dpi"),
+        "INFERENCE_PDF_TEXT_MODE": ("ocr_only", "--pdf-text-mode"),
+        "INFERENCE_DIGITAL_RENDER_DPI": ("200", "--digital-render-dpi"),
+        "INFERENCE_DIGITAL_MIN_WORDS": ("15", "--digital-min-words"),
+        "PADDLEOCR_DET_MODEL_NAME": (
+            "PP-OCRv5_mobile_det",
+            "--ocr-det-model-name",
+        ),
+        "PADDLEOCR_REC_MODEL_NAME": (
+            "PP-OCRv5_mobile_rec",
+            "--ocr-rec-model-name",
+        ),
+        "PADDLEOCR_REC_BATCH_SIZE": ("48", "--ocr-rec-batch-size"),
+        "PADDLEOCR_DET_LIMIT_SIDE_LEN": (
+            "1280",
+            "--ocr-det-limit-side-len",
+        ),
+        "PADDLEOCR_PRECISION": ("fp32", "--ocr-precision"),
         "INFERENCE_MODELS_CACHE_DIR": ("model cache", "--models-cache-dir"),
         "INFERENCE_CACHE_DIR": ("page cache", "--cache-dir"),
         "TRACE_OUTPUT": ("word trace.json", "--trace-output"),
     }
+    monkeypatch.setenv("PADDLEOCR_USE_TEXTLINE_ORIENTATION", "false")
+    monkeypatch.setenv("PADDLEOCR_ENABLE_HPI", "true")
     for env, (value, _) in options.items():
         monkeypatch.setenv(env, value)
     result = _run(script, "May 1.final.pdf")
@@ -131,10 +161,23 @@ def test_prediction_scripts_forward_options(
     assert args[:4] == ["predict", "layoutlm", "--pdf", "May 1.final.pdf"]
     for value, flag in options.values():
         assert args[args.index(flag) + 1] == value
+    assert "--no-ocr-textline-orientation" in args
+    assert "--ocr-enable-hpi" in args
     if model is not None:
         assert args[args.index("--model-name") + 1] == model
     else:
         assert "--model-name" not in args
+
+
+def test_predict_script_skips_paddle_check_for_digital_only(
+    scripts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INFERENCE_PDF_TEXT_MODE", "digital_only")
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+    assert result.returncode == 0, result.stderr
+    assert "check PaddleOCR" not in result.stderr
+    args = json.loads(result.stdout)
+    assert args[args.index("--pdf-text-mode") + 1] == "digital_only"
 
 
 def test_predict_script_directory_batch_forwards_benchmark(
