@@ -1,0 +1,250 @@
+{
+  "schema_version": 2,
+  "comparison": {
+    "eligible": false,
+    "reasons": [
+      "checkpoint_unverified",
+      "cohort_mismatch_or_missing",
+      "metric_contract_mismatch_or_missing",
+      "missing_f1",
+      "prediction_contract_mismatch_or_missing"
+    ],
+    "delta": null
+  },
+  "metric_contract": "mt5_body_v1",
+  "prediction_contract": "mt5-body-v2",
+  "plateau": {
+    "eligible": false,
+    "triggered": null,
+    "reason": "unverified_architectural_pair"
+  },
+  "rejected": {},
+  "diagnostics": "/Users/vadim.sokoltsov/learning/ocr/data/interim/mt5_body_v2_none/diagnostics/validation",
+  "epoch": 8,
+  "issues": [],
+  "samples": [],
+  "run_dir": "/Users/vadim.sokoltsov/learning/ocr/data/interim/mt5_body_v2_none/output",
+  "baseline_name": "mt5_body_20261226_142137",
+  "track": {
+    "family": "mt5",
+    "task": "invoice_body"
+  },
+  "splits": {
+    "train": 4421,
+    "val": 494
+  },
+  "history": {
+    "epochs_logged": 12,
+    "first_epoch": 1,
+    "last_epoch": 12,
+    "best_val_f1_epoch": 8,
+    "best_val_entity_f1": 0.75,
+    "min_val_loss_epoch": 6,
+    "min_val_loss": 0.2795918183401227,
+    "final_train_loss": 0.07063650884993954,
+    "final_val_loss": 0.30623430386185646
+  },
+  "observed_metrics": {
+    "use_official_split": 1.0,
+    "random_seed": 42.0,
+    "train_val_vendor_overlap": 0.0,
+    "reference_leakage_in_inference": 0.0
+  },
+  "baseline_test_entity_f1_delta": null,
+  "plateau_triggered_vs_baseline": null,
+  "dod_gates": [
+    {
+      "metric": "use_official_split",
+      "actual": true,
+      "target": 1.0,
+      "comparator": "==",
+      "passed": true,
+      "status": "PASS",
+      "deficit": 0
+    },
+    {
+      "metric": "random_seed",
+      "actual": 42,
+      "target": 42.0,
+      "comparator": "==",
+      "passed": true,
+      "status": "PASS",
+      "deficit": 0
+    },
+    {
+      "metric": "train_val_vendor_overlap",
+      "actual": 0.0,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": true,
+      "status": "PASS",
+      "deficit": 0
+    },
+    {
+      "metric": "reference_leakage_in_inference",
+      "actual": 0,
+      "target": 0.0,
+      "comparator": "==",
+      "passed": true,
+      "status": "PASS",
+      "deficit": 0
+    },
+    {
+      "metric": "max_tuning_iterations_after_plateau",
+      "actual": null,
+      "target": 1.0,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "schema_validity_rate",
+      "actual": null,
+      "target": 0.995,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "whitespace_document_accuracy",
+      "actual": null,
+      "target": 0.15,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "normalized_document_accuracy",
+      "actual": null,
+      "target": 0.2,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "scalar_fields_normalized_accuracy",
+      "actual": null,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "party_fields_mean_anls",
+      "actual": null,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "ungrounded_digit_hallucination_rate",
+      "actual": null,
+      "target": 0.02,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "missing_field_rate_mean",
+      "actual": null,
+      "target": 0.05,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    }
+  ],
+  "open_dod_deficits": [
+    {
+      "metric": "max_tuning_iterations_after_plateau",
+      "actual": null,
+      "target": 1.0,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "schema_validity_rate",
+      "actual": null,
+      "target": 0.995,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "whitespace_document_accuracy",
+      "actual": null,
+      "target": 0.15,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "normalized_document_accuracy",
+      "actual": null,
+      "target": 0.2,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "scalar_fields_normalized_accuracy",
+      "actual": null,
+      "target": 0.83,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "party_fields_mean_anls",
+      "actual": null,
+      "target": 0.85,
+      "comparator": ">=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "ungrounded_digit_hallucination_rate",
+      "actual": null,
+      "target": 0.02,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    },
+    {
+      "metric": "missing_field_rate_mean",
+      "actual": null,
+      "target": 0.05,
+      "comparator": "<=",
+      "passed": null,
+      "status": "UNMEASURED",
+      "deficit": null
+    }
+  ],
+  "entity_error_counts": {},
+  "line_item_error_decomposition": {},
+  "body_field_decomposition": [],
+  "planning_constraints": {
+    "exclude_agents_dir": true,
+    "require_validation_replay_before_retraining": true,
+    "zero_reference_leakage_in_inference": true,
+    "max_tuning_iterations_after_plateau": 1
+  },
+  "run_name": "mt5_body_v2_none",
+  "report_path": "/Users/vadim.sokoltsov/learning/ocr/docs/reports/mt5-base_2026-12-28.md"
+}
