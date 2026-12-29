@@ -599,9 +599,25 @@ to change the output path and `TRACE_OUTPUT` to save diagnostics. Set
 argument is a directory, `predict.sh` runs a warm batch with `--pdf-dir`
 and writes under `OUTPUT_DIR` (default `./predictions`).
 
+To benchmark the full DocILE test bundle, pass `--docile-test`. The wrapper
+also accepts the configured bundle's `pdfs/` path, even before it exists.
+It downloads the bundle from ClearML on the first run and reuses it on later
+runs. Use a new benchmark output file and an empty cache for each comparison:
+
+```sh
+mkdir -p data/interim
+run=$(mktemp -d data/interim/layoutlm-v4.XXXXXX)
+UV_NO_SYNC=1 DEVICE=cuda INFERENCE_WARMUP_OCR=true \
+  INFERENCE_CACHE_IMAGES=false INFERENCE_CACHE_DIR="$run/cache" \
+  OUTPUT_DIR="$run/predictions" BENCHMARK_OUTPUT="$run/timings.jsonl" \
+  ./infra/scripts/layoutlm/predict.sh --docile-test
+```
+
 The default dataset is `ocr/docile-test-raw`, with ID
 `171adfc338fc42b5bc89d03c5f2b1b1a`. `DOCILE_TEST_DATASET_ID` selects a
 different version. `DOCILE_TEST_DATA_DIR` selects the local bundle directory.
+If a download leaves an incomplete bundle, select a new or empty directory
+with `DOCILE_TEST_DATA_DIR` and rerun. The downloader does not overwrite files.
 Set `OCR_SOURCE=docile` with a DocILE ID or its PDF name, or pass
 `--docile-raw` to the Python command, to use dataset OCR for a parity check.
 

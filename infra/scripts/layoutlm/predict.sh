@@ -4,20 +4,36 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 if (( $# != 1 )); then
-    printf 'Usage: %s <pdf_path_or_docile_id[.pdf]|pdf_dir>\n' "$0" >&2
+    printf 'Usage: %s <pdf|docile_id[.pdf]|pdf_dir|--docile-test>\n' "$0" >&2
     printf 'Set INSTALL_LINUX_PACKAGES=1 to install system libraries.\n' >&2
     exit 2
 fi
 
 input="$1"
-is_directory=0
-if [[ -d "${input}" ]]; then
-    is_directory=1
-fi
 pdf="${input}"
 dataset_id="${DOCILE_TEST_DATASET_ID:-171adfc338fc42b5bc89d03c5f2b1b1a}"
 default_dir="data/interim/docile-clearml/${dataset_id}"
 dataset_dir="${DOCILE_TEST_DATA_DIR:-${default_dir}}"
+bundle_pdfs="${dataset_dir%/}/pdfs"
+
+input_path="${input%/}"
+bundle_path="${bundle_pdfs}"
+if [[ "${input_path}" != /* ]]; then
+    input_path="${PWD}/${input_path#./}"
+fi
+if [[ "${bundle_path}" != /* ]]; then
+    bundle_path="${PWD}/${bundle_path#./}"
+fi
+is_directory=0
+use_docile_bundle=0
+if [[ "${input}" == --docile-test ]] ||
+   [[ "${input_path}" == "${bundle_path}" ]]; then
+    use_docile_bundle=1
+    is_directory=1
+    pdf="${bundle_pdfs}"
+elif [[ -d "${input}" ]]; then
+    is_directory=1
+fi
 ocr_source="${OCR_SOURCE:-pdf}"
 cli=(uv run)
 if [[ -f .env ]]; then
@@ -29,12 +45,11 @@ if [[ "${ocr_source}" != pdf && "${ocr_source}" != docile ]]; then
     exit 2
 fi
 
-docile_id=
 if [[ "${is_directory}" == 0 ]] &&
    [[ "${ocr_source}" == docile || ! -f "${pdf}" ]]; then
     if [[ "${pdf}" =~ ^([[:alnum:]_-]+)(\.pdf)?$ ]]; then
-        docile_id="${BASH_REMATCH[1]}"
-        pdf="${dataset_dir}/pdfs/${docile_id}.pdf"
+        use_docile_bundle=1
+        pdf="${bundle_pdfs}/${BASH_REMATCH[1]}.pdf"
     elif [[ "${ocr_source}" == docile ]]; then
         printf 'DocILE OCR requires a DocILE document ID or PDF name.\n' >&2
         exit 2
@@ -63,8 +78,8 @@ if [[ "${INSTALL_LINUX_PACKAGES:-0}" == 1 ]]; then
 fi
 
 raw="${dataset_dir}/raw.parquet"
-if [[ -n "${docile_id}" ]] &&
-   [[ ! -d "${dataset_dir}/pdfs" || ! -f "${raw}" ]]; then
+if [[ "${use_docile_bundle}" == 1 ]] &&
+   [[ ! -d "${bundle_pdfs}" || ! -f "${raw}" ]]; then
     "${cli[@]}" python -m commands.cli datasets download clearml \
         --dataset-id "${dataset_id}" --destination-path "${dataset_dir}" >&2
 fi
@@ -73,8 +88,8 @@ if [[ -z "${MODEL_DIR:-}" && "${LAYOUTLM_ITEMS_ONLY:-0}" != 1 ]]; then
     "${cli[@]}" python -m commands.cli models download-layoutlm items >&2
 fi
 
-if [[ -n "${docile_id}" ]] &&
-   [[ ! -d "${dataset_dir}/pdfs" || ! -f "${raw}" ||
+if [[ "${use_docile_bundle}" == 1 ]] &&
+   [[ ! -d "${bundle_pdfs}" || ! -f "${raw}" ||
       ! -r "${raw}" || ! -s "${raw}" ]]; then
     printf 'Invalid DocILE bundle; need pdfs/ and readable raw.parquet: %s\n' \
         "${dataset_dir}" >&2

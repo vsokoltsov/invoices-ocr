@@ -243,6 +243,58 @@ def test_predict_script_directory_batch_forwards_benchmark(
     assert "--full-invoice" in args
 
 
+@pytest.mark.parametrize("input_kind", ["flag", "relative", "absolute"])
+def test_predict_script_downloads_and_reuses_docile_benchmark_bundle(
+    scripts: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    input_kind: str,
+) -> None:
+    dataset_id = "171adfc338fc42b5bc89d03c5f2b1b1a"
+    bundle = f"data/interim/docile-clearml/{dataset_id}"
+    if input_kind == "flag":
+        bundle = str(tmp_path / "docile bundle")
+        source = "--docile-test"
+    else:
+        monkeypatch.delenv("DOCILE_TEST_DATA_DIR")
+        source = f"./{bundle}/pdfs/"
+        if input_kind == "absolute":
+            source = str(tmp_path / bundle / "pdfs")
+    monkeypatch.setenv("BENCHMARK_OUTPUT", "batch timings.jsonl")
+    script = scripts / "predict.sh"
+
+    first = _run(script, source)
+
+    assert first.returncode == 0, first.stderr
+    assert first.stderr.splitlines() == [
+        f"dataset download {dataset_id}",
+        "download body",
+        "download items",
+        "check PaddleOCR",
+        "inference log",
+    ]
+    args = json.loads((tmp_path / "predictions/args.json").read_text())
+    assert args[:4] == ["predict", "layoutlm", "--pdf-dir", f"{bundle}/pdfs"]
+    assert args[args.index("--benchmark-output") + 1] == "batch timings.jsonl"
+    assert "--docile-raw" not in args
+    monkeypatch.setenv("BENCHMARK_OUTPUT", "second timings.jsonl")
+
+    cached = _run(script, source)
+
+    assert cached.returncode == 0, cached.stderr
+    assert "dataset download" not in cached.stderr
+
+
+def test_predict_script_does_not_download_for_missing_local_directory(
+    scripts: Path,
+) -> None:
+    result = _run(scripts / "predict.sh", "local/missing/pdfs")
+
+    assert result.returncode == 1
+    assert "dataset download" not in result.stderr
+    assert "Invoice PDF not found: local/missing/pdfs" in result.stderr
+
+
 @pytest.mark.parametrize("document", ["first", "first.pdf"])
 @pytest.mark.parametrize("ocr_source", ["pdf", "docile"])
 def test_docile_download_and_dual_model_forwarding(
