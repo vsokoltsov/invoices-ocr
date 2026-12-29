@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
+from transformers import PreTrainedTokenizerFast
 
 from app.extraction.enums import FIELD_TO_ENTITY
 from app.extraction.layoutlm.head_layout import ClassifierMode
@@ -118,6 +120,24 @@ def test_preparation_serializes_mt5_v2_and_rejects_stale_v1(tmp_path: Path) -> N
     stale = exported.assign(prepared_records=[json.dumps(payload)])
     with pytest.raises(ValueError, match="run preprocess mt5 again"):
         preparation.load(stale)
+
+
+def test_mt5_invoice_dataset_preserves_last_page_subwords(
+    mt5_subword_tokenizer: PreTrainedTokenizerFast, mt5_long_pages: list[dict[str, Any]]
+) -> None:
+    tokenizer = mt5_subword_tokenizer
+    dataset = MT5InvoiceDataset(
+        [{"document_id": "long", "pages": mt5_long_pages}], tokenizer
+    )
+    sample = dataset[0]
+
+    assert len(dataset) == 1
+    assert len(sample["prompt"].split()) < 1024
+    assert sample["input_ids"][0] == tokenizer.convert_tokens_to_ids("<page:0>")
+    assert sample["input_ids"][-3:] == tokenizer("TOTAL 100.00").input_ids
+    assert sample["input_ids"][-1] == tokenizer.eos_token_id
+    assert dataset.source_lengths == [1024]
+    assert sample["attention_mask"] == [1] * 1024
 
 
 def test_dataset_and_collator_mask_target_padding(mt5_tokenizer):

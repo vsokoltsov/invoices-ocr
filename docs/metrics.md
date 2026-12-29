@@ -406,7 +406,10 @@ mT5 generates structured text, so it uses field-value metrics instead of BIO
 word labels. The atomic slot codec counts output as valid only when all nine
 canonical field tags appear once in order and `</record>` terminates the output.
 Parsing uses exact delimiters and never repairs malformed output with regular
-expressions.
+expressions. Evaluation uses the same subword `head_tail` budget as training
+and PDF inference. Visual line segmentation preserves XYCut order and splits
+horizontal gaps greater than `column_gap = 0.12` of the page width. See the
+[mT5 input format](models/mt5.md#multi-page-coverage).
 
 | Metric | Definition |
 | --- | --- |
@@ -415,8 +418,17 @@ expressions.
 | `normalized_document_accuracy` | Fraction of documents where all nine fields pass normalized value comparison. |
 | `scalar_fields_normalized_accuracy` | Mean normalized accuracy for `invoice_date`, `invoice_number`, `subtotal.total`, and `subtotal.tax`. |
 | `party_fields_mean_anls` | Mean normalized Levenshtein similarity for client and seller names and addresses. |
-| `ungrounded_digit_hallucination_rate` | Fraction of predicted non-null fields with digit sequences absent from document OCR words. |
-| `missing_field_rate_mean` | Mean per-field fraction of expected values that were not returned. |
+| `ungrounded_digit_hallucination_rate` | Fraction of returned fields with at least one whitespace-delimited token whose digit sequence does not occur in the document OCR digit string. |
+| `missing_field_rate_mean` | Unweighted mean over the nine field types of the fraction of expected values that were not returned. A field type with no expected values contributes zero. |
+| `missing_field_rate_micro` | Total missing expected field occurrences divided by all expected field occurrences, or zero when there are none. This is diagnostic only. |
+
+Under `metric_contract = "mt5_body_v2"`, the evaluator removes non-digit
+characters from the document OCR text to make the OCR digit string. It splits
+each prediction at whitespace and checks each token's digit sequence
+separately. Tokens without digits do not affect the rate. This prevents digit
+sequences on different address lines from being joined before the check. The
+micro missing rate does not replace `missing_field_rate_mean` or change its
+DoD target of `<= 0.05`.
 
 The composite selection score is `mt5_body_hybrid = 0.30 *
 normalized_document_accuracy + 0.20 * whitespace_document_accuracy + 0.20 *
@@ -439,11 +451,12 @@ alphabetical order so the result does not depend on batch order.
 ### Paired validation gate
 
 Use `evaluate mt5 --validation-only --compare-validation BASELINE` to compare a
-spatial encoding or decoding policy with the 1D control. The comparison pairs
-the same 494 accepted validation document IDs, draws 10,000 paired document
-samples with seed `42`, and reports a 95% confidence interval for the hybrid
-gain. Each draw recalculates the hallucination rate from its predicted and
-ungrounded field counts.
+spatial encoding or decoding policy with the 1D control. Both runs must use
+`metric_contract = "mt5_body_v2"`. The comparison pairs the same 494 accepted
+validation document IDs, draws 10,000 paired document samples with seed `42`,
+and reports a 95% confidence interval for the hybrid gain. Each draw
+recalculates the hallucination rate from its predicted and ungrounded field
+counts.
 
 The candidate is approved only if the interval's lower bound is above zero,
 the mean gain is at least `0.010`, each of the five positive score components
@@ -461,7 +474,11 @@ Run outputs contain `test_metrics.json`, `history.csv`, `config.json`,
 `document_fields.csv`, `document_metrics.jsonl`, `per_entity.csv`,
 `entity_errors.csv`, and `prediction_contract.json`. Validation-only runs
 write `validation_metrics.json` and diagnostics under `diagnostics/validation/`,
-not `test_metrics.json`.
+not `test_metrics.json`. By default, `train_body.sh` uses
+`VAL_GENERATION_START_EPOCH=1` and `VAL_GENERATION_INTERVAL=1`, so `history.csv`
+contains generation metrics for every epoch. If a custom schedule skips
+generation on an epoch, that epoch has a validation loss but no generation
+metrics.
 
 ## Implementation and figure sources
 

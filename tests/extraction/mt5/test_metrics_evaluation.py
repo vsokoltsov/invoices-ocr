@@ -132,6 +132,8 @@ def test_sorted_evaluation_aligns_document_ids_and_keeps_page_tie_order(
 
     assert not loss_only.generation_evaluated
     assert loss_only.loss == pytest.approx(0.5)
+    assert loss_only.metric_contract == "mt5_body_v2"
+    assert loss_only.scalars["missing_field_rate_micro"] == 0.0
     model.generate.assert_not_called()
     assert path.read_bytes() == before
 
@@ -224,6 +226,7 @@ def test_mt5_body_metrics_exact_dod_and_diagnostics():
         "invoice.client_name": "Other Seller",
         "invoice.seller_name": "Other Buyer",
         "invoice.invoice_number": None,
+        "payment_instructions.account_number": None,
         "subtotal.total": "99999.99",
         "invoice.client_address": "Other Addr",
         "invoice.seller_address": "Other Side",
@@ -232,6 +235,7 @@ def test_mt5_body_metrics_exact_dod_and_diagnostics():
         **truthful,
         "invoice.client_address": "Other Addr",
         "invoice.seller_address": "Other Side",
+        "payment_instructions.account_number": None,
     }
     records["doc-2"]["reference_json"] = _reference(
         **{
@@ -259,8 +263,12 @@ def test_mt5_body_metrics_exact_dod_and_diagnostics():
     assert result.normalized_document_accuracy == pytest.approx(0.5)
     assert result.scalar_fields_normalized_accuracy == pytest.approx(0.75)
     assert 0.0 < result.party_fields_mean_anls < 1.0
-    assert result.ungrounded_digit_hallucination_rate == pytest.approx(1 / 17)
+    assert result.ungrounded_digit_hallucination_rate == pytest.approx(1 / 16)
+    assert result.metric_contract == "mt5_body_v2"
     assert result.missing_field_rate_mean == pytest.approx(1 / 18)
+    assert result.missing_field_rate_micro == pytest.approx(1 / 17)
+    assert result.scalars["missing_field_rate_mean"] == pytest.approx(1 / 18)
+    assert result.scalars["missing_field_rate_micro"] == pytest.approx(1 / 17)
     assert result.ocr_repair_vs_hallucination == {
         "frozen_ocr_mismatch_fields": 2,
         "repaired_to_exact_gold": 2,
@@ -282,6 +290,49 @@ def test_mt5_body_metrics_exact_dod_and_diagnostics():
     for key in ("micro avg", "macro avg", "weighted avg"):
         assert key in result.entity_report
     assert any(row["status"] != "correct" for row in diagnostics["document_fields"])
+
+
+@pytest.mark.parametrize(
+    ("field", "prediction", "page_words", "ungrounded"),
+    [
+        pytest.param(
+            "invoice.seller_address",
+            "BSMG Worldwide\n625 N. Michigan Ave., Ste. 2500\nChicago, IL 60611-3110",
+            "BSMG Worldwide 625 N. Michigan Ave., Ste. 2500 "
+            "2-09-00 Chicago, IL 60611-3110",
+            False,
+            id="address-with-interleaved-date",
+        ),
+        pytest.param(
+            "subtotal.total",
+            "$48,500.00",
+            "48 500 10.00",
+            True,
+            id="amount-with-unrelated-digits",
+        ),
+        pytest.param(
+            "invoice.invoice_number",
+            "625 59709",
+            "625 597 109",
+            True,
+            id="ungrounded-id-with-grounded-token",
+        ),
+    ],
+)
+def test_compute_mt5_body_metrics_grounds_digits_per_prediction_token(
+    field: str, prediction: str, page_words: str, ungrounded: bool
+) -> None:
+    result, diagnostics = compute_mt5_body_metrics(
+        {"doc": _fields({field: prediction})},
+        {"doc": {"pages": [{"words": page_words.split()}]}},
+        epoch=1,
+        split="validation",
+    )
+
+    row = next(row for row in diagnostics["document_fields"] if row["field"] == field)
+    assert row["ungrounded_digits"] is ungrounded
+    assert result.ungrounded_digit_hallucination_rate == float(ungrounded)
+    assert result.missing_field_rate_micro == 0.0
 
 
 def test_page_chunk_merge_recovers_last_page_total_without_reference():

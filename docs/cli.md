@@ -1072,9 +1072,10 @@ uv run --env-file .env python -m commands.cli train mt5 \
 Use `--validation-only` for validation tuning without reading held-out test
 payloads. Use `--save-last-checkpoint` and `--save-epoch-checkpoints` for
 extra snapshots. Use `--document-ids` with `--overfit` for memorization tests.
-The CLI defaults to generation every epoch, starting at epoch `1`.
-`train_body.sh` starts generation at epoch `3` unless you set
-`VAL_GENERATION_START_EPOCH`. Validation calculates loss on every epoch.
+The CLI and `train_body.sh` default to generation every epoch, starting at
+epoch `1`. The example sets a later start with `--val-generation-start-epoch 3`.
+Set `VAL_GENERATION_START_EPOCH` to change the start in `train_body.sh`.
+Validation calculates loss on every epoch.
 
 ### Evaluate mT5
 

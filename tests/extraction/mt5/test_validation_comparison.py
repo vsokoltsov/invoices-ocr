@@ -121,6 +121,39 @@ def test_validation_comparison_enforces_guardrails(
         assert report["paired_ci_95"] == [0.0, 0.0]
 
 
+@pytest.mark.parametrize(
+    ("candidate_contract", "baseline_contract"),
+    [
+        ("mt5_body_v1", "mt5_body_v2"),
+        ("mt5_body_v2", "mt5_body_v1"),
+        ("mt5_body_v1", "mt5_body_v1"),
+        pytest.param(None, None, id="no-contract"),
+    ],
+)
+def test_compare_mt5_validation_runs_requires_both_metric_contracts_v2(
+    tmp_path: Path, candidate_contract: str | None, baseline_contract: str | None
+) -> None:
+    candidate = _validation_run(tmp_path / "candidate", "gain")
+    baseline = _validation_run(tmp_path / "baseline", "baseline")
+    for output, contract in (
+        (candidate, candidate_contract),
+        (baseline, baseline_contract),
+    ):
+        artifacts = MT5Artifacts(output)
+        metrics = artifacts.read_json(artifacts.validation_metrics_path)
+        if contract is None:
+            del metrics["metric_contract"]
+        else:
+            metrics["metric_contract"] = contract
+        artifacts.save_validation_metrics(metrics)
+
+    report = compare_mt5_validation_runs(candidate, baseline, resamples=10)
+
+    assert report["selection_status"] == "rejected"
+    assert report["guardrails"]["matching_metric_contract"] is False
+    assert report["guardrails"]["positive_ci_lower_bound"] is None
+
+
 def test_validation_comparison_rejects_stale_diagnostics(tmp_path):
     baseline = _validation_run(tmp_path / "baseline", "baseline")
     candidate = _validation_run(tmp_path / "candidate", "gain")
@@ -162,6 +195,9 @@ def comparison_evidence(
         ("noncanonical_report", "requires an approved comparison"),
         ("weakened_threshold", "requires an approved comparison"),
         ("false_guardrail", "requires an approved comparison"),
+        ("missing_metric_contract_guardrail", "requires an approved comparison"),
+        ("swapped_candidate_metric_contract", "requires an approved comparison"),
+        ("swapped_baseline_metric_contract", "requires an approved comparison"),
         ("approved", None),
     ],
 )
@@ -180,6 +216,9 @@ def test_held_out_gate_requires_approval_of_selected_checkpoint(
         "noncanonical_report",
         "weakened_threshold",
         "false_guardrail",
+        "missing_metric_contract_guardrail",
+        "swapped_candidate_metric_contract",
+        "swapped_baseline_metric_contract",
         "approved",
     }
     metrics["constrain_decoding"] = constrained
@@ -212,6 +251,12 @@ def test_held_out_gate_requires_approval_of_selected_checkpoint(
         report["thresholds"]["min_primary_gain"] = 0.0
     elif case == "false_guardrail":
         report["guardrails"]["maximum_hallucination_rate"] = False
+    elif case == "missing_metric_contract_guardrail":
+        del report["guardrails"]["matching_metric_contract"]
+    elif case == "swapped_candidate_metric_contract":
+        metrics["metric_contract"] = "mt5_body_v1"
+    elif case == "swapped_baseline_metric_contract":
+        report["baseline_provenance"]["metric_contract"] = "mt5_body_v1"
     if constrained and case != "candidate":
         metrics["comparison_path"] = artifacts.save_validation_comparison(report).name
     artifacts.save_validation_metrics(metrics)

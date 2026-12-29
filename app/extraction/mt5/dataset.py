@@ -42,25 +42,16 @@ class MT5InvoiceDataset(Dataset):
         self.codec = MT5TargetCodec()
         self.samples: list[dict[str, Any]] = []
         for record in records:
-            prompts = self.formatter.format(record.get("pages", []))
+            pages = record.get("pages", [])
+            sources = self.formatter.encode_pages(pages, tokenizer)
             reference = record.get("reference_json")
             target = self.codec.encode(reference) if reference is not None else None
-            for chunk_index, prompt in enumerate(prompts):
-                source = tokenizer(
-                    prompt,
-                    add_special_tokens=True,
-                    truncation=True,
-                    max_length=max_source_length,
-                    padding=False,
-                    return_attention_mask=True,
-                )
-                sample: dict[str, Any] = {
-                    "input_ids": list(source["input_ids"]),
-                    "attention_mask": list(source["attention_mask"]),
+            for chunk_index, source in enumerate(sources):
+                sample = {
+                    **source,
                     "document_id": record.get("document_id", ""),
                     "chunk_index": chunk_index,
-                    "page_count": len(record.get("pages", [])),
-                    "prompt": prompt,
+                    "page_count": len(pages),
                 }
                 if target is not None:
                     encoded = tokenizer(

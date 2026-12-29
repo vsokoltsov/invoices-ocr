@@ -106,7 +106,20 @@ def test_scripts_syntax_length_and_executable_bits():
         assert all(len(line) <= 80 for line in path.read_text().splitlines())
 
 
-def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
+@pytest.mark.parametrize(
+    "override_schedule", [False, True], ids=["default-schedule", "override-schedule"]
+)
+def test_train_body_forwards_preprocess_and_validation_only(
+    tmp_path: Path,
+    stub_uv: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    override_schedule: bool,
+) -> None:
+    monkeypatch.delenv("VAL_GENERATION_START_EPOCH", raising=False)
+    monkeypatch.delenv("VAL_GENERATION_INTERVAL", raising=False)
+    if override_schedule:
+        monkeypatch.setenv("VAL_GENERATION_START_EPOCH", "4")
+        monkeypatch.setenv("VAL_GENERATION_INTERVAL", "2")
     run_dir = tmp_path / "run"
     dataset = tmp_path / "data" / "docile-mt5.parquet"
     raw = tmp_path / "raw.parquet"
@@ -130,8 +143,6 @@ def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
             "LEARNING_RATE": "2e-4",
             "EVAL_BATCH_SIZE": "16",
             "DATALOADER_NUM_WORKERS": "1",
-            "VAL_GENERATION_START_EPOCH": "4",
-            "VAL_GENERATION_INTERVAL": "2",
         },
     )
     assert result.returncode == 0, result.stderr
@@ -161,8 +172,8 @@ def test_train_body_forwards_preprocess_and_validation_only(tmp_path, stub_uv):
         "--learning-rate": "2e-4",
         "--eval-batch-size": "16",
         "--dataloader-num-workers": "1",
-        "--val-generation-start-epoch": "4",
-        "--val-generation-interval": "2",
+        "--val-generation-start-epoch": "4" if override_schedule else "1",
+        "--val-generation-interval": "2" if override_schedule else "1",
     }.items():
         assert train[train.index(flag) + 1] == value
 

@@ -9,6 +9,7 @@ from typing import Any
 
 import pymupdf
 import torch
+from torch.nn.utils.rnn import pad_sequence
 
 from app.aggregates.mt5.params import MT5MultiPageMode, MT5Precision, MT5SpatialMode
 from app.config import Settings
@@ -493,18 +494,27 @@ class MT5InferenceService:
         word_count = sum(len(page["words"]) for page in prepared.pages)
         if word_count == 0:
             return self._predict_blank(prepared, loaded, tracker, trace_output)
-        with tracker.measure("EncoderPageFormatter", "format"):
-            prompts = loaded.formatter.format(prepared.pages)
-        with tracker.measure("MT5Tokenizer", "encode", device=loaded.device):
-            encoded = loaded.tokenizer(
-                prompts,
-                padding=True,
-                truncation=True,
-                max_length=loaded.max_source_length,
-                return_tensors="pt",
-            )
-            input_ids = encoded["input_ids"].to(loaded.device)
-            attention_mask = encoded["attention_mask"].to(loaded.device)
+        with tracker.measure("EncoderPageFormatter", "encode_pages"):
+            encoded = loaded.formatter.encode_pages(prepared.pages, loaded.tokenizer)
+        with tracker.measure(
+            "MT5InferenceService", "pad_encoder_batch", device=loaded.device
+        ):
+            input_ids = pad_sequence(
+                [
+                    torch.tensor(chunk["input_ids"], dtype=torch.long)
+                    for chunk in encoded
+                ],
+                batch_first=True,
+                padding_value=loaded.tokenizer.pad_token_id,
+            ).to(loaded.device)
+            attention_mask = pad_sequence(
+                [
+                    torch.tensor(chunk["attention_mask"], dtype=torch.long)
+                    for chunk in encoded
+                ],
+                batch_first=True,
+                padding_value=0,
+            ).to(loaded.device)
         with tracker.measure("MT5FieldGenerator", "generate", device=loaded.device):
             generated = loaded.model.generate(
                 loaded.tokenizer,
@@ -573,13 +583,13 @@ class MT5InferenceService:
                         "cache_hit": prepared.ocr_cache_hit,
                         "pages": prepared.ocr_pages,
                     },
-                    "prompts": prompts,
+                    "prompts": [chunk["prompt"] for chunk in encoded],
                     "raw_generated": raw_outputs,
                     "schema_valid": merged["schema_valid"],
                     "confidence": result["metadata"]["confidence"],
                 },
             )
-        self._finish_invoice(prepared, loaded, tracker, word_count, len(prompts))
+        self._finish_invoice(prepared, loaded, tracker, word_count, len(encoded))
         return result
 
     def _predict_blank(
@@ -592,12 +602,9 @@ class MT5InferenceService:
         """Return explicit nulls for a blank PDF without model generation."""
         with tracker.measure("EncoderPageFormatter", "format"):
             prompts = loaded.formatter.format(prepared.pages)
-        with tracker.measure("MT5Tokenizer", "encode", device=loaded.device):
-            loaded.tokenizer(prompts, padding=True, return_tensors="pt")
-        with tracker.measure("MT5FieldGenerator", "generate", device=loaded.device):
-            pass
+        blank_target = loaded.codec.encode({})
         with tracker.measure("MT5TargetCodec", "parse"):
-            parsed = loaded.codec.parse(loaded.codec.encode({}))
+            parsed = loaded.codec.parse(blank_target)
         merged = {
             "schema_valid": parsed.schema_valid,
             "values": parsed.values,

@@ -6,8 +6,11 @@ from unittest.mock import Mock
 
 import pymupdf
 import pytest
+import torch
 from PIL import Image
+from transformers import PreTrainedTokenizerFast
 
+from app.aggregates.mt5.params import MT5MultiPageMode
 from app.config import InferenceConfig, PaddleOCRConfig, Settings
 from app.detection.paddleocr import (
     DetectedPage,
@@ -16,11 +19,15 @@ from app.detection.paddleocr import (
     PdfPageCache,
 )
 from app.extraction.enums import FIELD_TO_ENTITY
-from app.extraction.layoutlm.benchmark import JsonlBenchmarkObserver
+from app.extraction.layoutlm.benchmark import (
+    DocumentTimingTracker,
+    JsonlBenchmarkObserver,
+)
 from app.extraction.mt5 import inference as inference_module
 from app.extraction.mt5.artifacts import MT5Artifacts
 from app.extraction.mt5.checkpoint import MT5CheckpointLoader
 from app.extraction.mt5.codec import MT5TargetCodec
+from app.extraction.mt5.dataset import MT5DataCollator, MT5InvoiceDataset
 from app.extraction.mt5.model import GeneratedMT5Output
 
 
@@ -32,7 +39,13 @@ def _pdf(path: Path, pages: int = 1) -> None:
         document.save(path)
 
 
-def _build_bundle(tmp_path, mt5_tokenizer):
+def _build_bundle(
+    tmp_path: Path,
+    mt5_tokenizer: PreTrainedTokenizerFast,
+    *,
+    max_source_length: int = 64,
+    multi_page_mode: MT5MultiPageMode = MT5MultiPageMode.HEAD_TAIL,
+) -> Path:
     from transformers import MT5Config, MT5ForConditionalGeneration
 
     from app.extraction.mt5 import model as mt5_model
@@ -66,9 +79,9 @@ def _build_bundle(tmp_path, mt5_tokenizer):
         generator,
         epoch=1,
         score=0.5,
-        max_source_length=64,
+        max_source_length=max_source_length,
         max_target_length=128,
-        multi_page_mode="head_tail",
+        multi_page_mode=multi_page_mode,
         spatial_mode="none",
         num_beams=1,
         constrain_decoding=False,
@@ -118,7 +131,12 @@ def test_inference_service_extracts_fields_blank_and_benchmarks(
     monkeypatch.setattr(inference_module.PaddleOCRDetector, "detect_rendered", detect)
     target = _prediction_text()
 
-    def fake_generate(self, tokenizer, input_ids, attention_mask, **kwargs):
+    def fake_generate(
+        tokenizer: PreTrainedTokenizerFast,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
+        **kwargs: Any,
+    ) -> GeneratedMT5Output:
         batch = input_ids.shape[0]
         field_scores = {field: 0.9 for field in FIELD_TO_ENTITY}
         return GeneratedMT5Output(
@@ -128,7 +146,8 @@ def test_inference_service_extracts_fields_blank_and_benchmarks(
             field_scores=[dict(field_scores) for _ in range(batch)],
         )
 
-    monkeypatch.setattr(inference_module.MT5FieldGenerator, "generate", fake_generate)
+    generate = Mock(side_effect=fake_generate)
+    monkeypatch.setattr(inference_module.MT5FieldGenerator, "generate", generate)
     benchmark = tmp_path / "timings.jsonl"
     observer = JsonlBenchmarkObserver(benchmark)
     settings = Settings(
@@ -183,9 +202,11 @@ def test_inference_service_extracts_fields_blank_and_benchmarks(
     assert blank_result["metadata"]["prediction_contract"] == "mt5-inference-v2"
     assert blank_result["metadata"]["schema_valid"] is True
     assert blank_result["metadata"]["confidence"] == 0.0
-    assert (
-        json.loads(blank_trace.read_text())["prediction_contract"] == "mt5-inference-v2"
-    )
+    blank_payload = json.loads(blank_trace.read_text())
+    assert blank_payload["prediction_contract"] == "mt5-inference-v2"
+    assert blank_payload["prompts"] == ["<page:0>"]
+    assert blank_payload["raw_generated"] == []
+    generate.assert_called_once()
     observer.close()
     records = [json.loads(line) for line in benchmark.read_text().splitlines()]
     assert records[0]["record_type"] == "startup"
@@ -193,18 +214,96 @@ def test_inference_service_extracts_fields_blank_and_benchmarks(
     invoice_records = [row for row in records if row["record_type"] == "invoice"]
     assert len(invoice_records) == 2
     assert invoice_records[-1]["word_count"] == 0
+    assert invoice_records[-1]["window_counts"] == {"chunks": 1}
+    blank_steps = set(invoice_records[-1]["steps_ms"])
+    assert "EncoderPageFormatter.format" in blank_steps
+    assert not blank_steps & {
+        "EncoderPageFormatter.encode_pages",
+        "MT5InferenceService.pad_encoder_batch",
+        "MT5FieldGenerator.generate",
+    }
     required_steps = {
         "PdfPageCache.render",
         "PaddleOCRDetector.detect_rendered",
         "OCRReadingOrder.build",
         "XYCut.reorder_words",
-        "EncoderPageFormatter.format",
-        "MT5Tokenizer.encode",
+        "EncoderPageFormatter.encode_pages",
+        "MT5InferenceService.pad_encoder_batch",
         "MT5FieldGenerator.generate",
         "MT5TargetCodec.parse",
         "MonetaryNormalizer.normalize",
     }
-    assert required_steps <= set(invoice_records[0]["steps_ms"])
+    normal_steps = set(invoice_records[0]["steps_ms"])
+    assert required_steps <= normal_steps
+    assert not normal_steps & {"EncoderPageFormatter.format", "MT5Tokenizer.encode"}
+
+
+@pytest.mark.parametrize("mode", list(MT5MultiPageMode))
+def test_predict_prepared_matches_dataset_subwords_and_masks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mt5_subword_tokenizer: PreTrainedTokenizerFast,
+    mt5_long_pages: list[dict[str, Any]],
+    mode: MT5MultiPageMode,
+) -> None:
+    tokenizer = mt5_subword_tokenizer
+    bundle = _build_bundle(
+        tmp_path, tokenizer, max_source_length=1024, multi_page_mode=mode
+    )
+    device = torch.device("cpu")
+    loaded = inference_module.LoadedMT5Model.load(bundle, device)
+    service = inference_module.MT5InferenceService(
+        (loaded,), _mt5_service(tmp_path).preprocessor
+    )
+    pages = mt5_long_pages[::-1]
+    prepared = inference_module.PreparedMT5Invoice(
+        pdf_path=tmp_path / "invoice.pdf",
+        pages=pages,
+        ocr_pages=[],
+        ocr_source="pymupdf",
+        ocr_cache_path=None,
+        ocr_cache_hit=False,
+        timing_tracker=DocumentTimingTracker(),
+    )
+    dataset = MT5InvoiceDataset(
+        [{"document_id": "invoice", "pages": pages}], tokenizer, multi_page_mode=mode
+    )
+    samples = [dataset[index] for index in range(len(dataset))]
+    expected = MT5DataCollator(pad_token_id=tokenizer.pad_token_id)(samples)
+    generate = Mock(
+        return_value=GeneratedMT5Output(
+            texts=[_prediction_text()] * len(samples),
+            token_ids=[[] for _ in samples],
+            sequence_scores=[0.9] * len(samples),
+        )
+    )
+    monkeypatch.setattr(loaded.model, "generate", generate)
+    trace = tmp_path / "trace.json"
+
+    result = service.predict_prepared(prepared, trace_output=trace)
+
+    generate.assert_called_once()
+    _, ids, mask = generate.call_args.args
+    assert ids.device == mask.device == device
+    assert torch.equal(ids, expected["input_ids"])
+    assert torch.equal(mask, expected["attention_mask"])
+    assert ids[0, 0].item() == tokenizer.convert_tokens_to_ids("<page:0>")
+    tail = tokenizer("TOTAL 100.00").input_ids
+    assert tail[-1] == tokenizer.eos_token_id
+    assert ids[-1, mask[-1].bool()].tolist()[-3:] == tail
+    if mode == MT5MultiPageMode.PAGE_CHUNK:
+        short_length = len(samples[1]["input_ids"])
+        assert 0 < short_length < ids.shape[1] == 1024
+        assert mask[0].tolist() == [1] * 1024
+        assert mask[1].tolist() == [1] * short_length + [0] * (1024 - short_length)
+        assert (ids[1, short_length:] == tokenizer.pad_token_id).all()
+    else:
+        assert ids.shape == (1, 1024)
+        assert mask[0].tolist() == [1] * 1024
+    payload = json.loads(trace.read_text())
+    assert payload["prompts"] == [sample["prompt"] for sample in samples]
+    assert len(payload["raw_generated"]) == len(samples)
+    assert result["subtotal"]["total"] == "100.00"
 
 
 def test_inference_rejects_existing_trace_path(mt5_tokenizer, tmp_path, monkeypatch):

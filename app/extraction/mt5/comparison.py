@@ -12,7 +12,12 @@ import numpy.typing as npt
 from app.aggregates.mt5.params import MT5MultiPageMode, MT5SpatialMode
 from app.extraction.mt5.artifacts import MT5Artifacts
 from app.extraction.mt5.checkpoint import checkpoint_identity
-from app.extraction.mt5.metrics import BODY_FIELDS, PARTY_FIELDS, SCALAR_FIELDS
+from app.extraction.mt5.metrics import (
+    BODY_FIELDS,
+    MT5_BODY_METRIC_CONTRACT,
+    PARTY_FIELDS,
+    SCALAR_FIELDS,
+)
 
 VALIDATION_DOCUMENTS = 494
 BOOTSTRAP_RESAMPLES = 10_000
@@ -32,6 +37,7 @@ HALLUCINATION = "ungrounded_digit_hallucination_rate"
 WEIGHTS = np.array([0.30, 0.20, 0.20, 0.20, 0.10])
 SCORE_NAMES = {*COMPANIONS, PRIMARY, HALLUCINATION}
 PROVENANCE_FIELDS = (
+    "metric_contract",
     "checkpoint_id",
     "checkpoint_weights_sha256",
     "selected_epoch",
@@ -45,6 +51,7 @@ PROVENANCE_FIELDS = (
     "validation_document_ids",
 )
 COHORT_GUARDRAILS = (
+    "matching_metric_contract",
     "baseline_is_1d_control",
     "official_validation_split",
     "identical_validation_document_ids",
@@ -154,7 +161,7 @@ def _is_control(provenance: dict[str, Any]) -> bool:
 
 
 def _validation_provenance(metrics: dict[str, Any]) -> dict[str, Any]:
-    """Select the fields that identify the scored checkpoint, policy, and cohort."""
+    """Select the metric contract, checkpoint, policy, and cohort evidence."""
     return {name: metrics.get(name) for name in PROVENANCE_FIELDS}
 
 
@@ -208,6 +215,8 @@ def _approves_selection(report: dict[str, Any], metrics: dict[str, Any]) -> bool
         or report.get("candidate_provenance") != candidate
         or not isinstance(baseline, dict)
         or baseline.keys() != candidate.keys()
+        or baseline["metric_contract"] != candidate["metric_contract"]
+        or candidate["metric_contract"] != MT5_BODY_METRIC_CONTRACT
         or baseline["selected_epoch"] != report.get("baseline_epoch")
         or baseline["validation_document_ids"] != candidate["validation_document_ids"]
         or not _has_checkpoint_identity(baseline)
@@ -427,6 +436,9 @@ def compare_mt5_validation_runs(
                 "Validation metrics cohort does not match the diagnostic rows"
             )
     guardrails: dict[str, bool | None] = {
+        "matching_metric_contract": candidate_metrics.get("metric_contract")
+        == baseline_metrics.get("metric_contract")
+        == MT5_BODY_METRIC_CONTRACT,
         "baseline_is_1d_control": _is_control(baseline_provenance),
         "official_validation_split": _is_official_split(candidate_provenance)
         and _is_official_split(baseline_provenance),

@@ -149,6 +149,7 @@ class MT5BodyEvaluator:
                 party_fields_mean_anls=0.0,
                 ungrounded_digit_hallucination_rate=0.0,
                 missing_field_rate_mean=0.0,
+                missing_field_rate_micro=0.0,
                 mt5_body_hybrid=0.0,
                 entity_precision=0.0,
                 entity_recall=0.0,

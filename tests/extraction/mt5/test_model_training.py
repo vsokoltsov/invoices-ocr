@@ -372,7 +372,14 @@ def test_trainer_selects_only_strict_generation_improvements(
     assert metrics["checkpoint_id"] == artifacts.load_checkpoint()["checkpoint_id"]
     assert len(metrics["checkpoint_weights_sha256"]) == 64
     assert metrics["schema_failure_counts"] == {"missing_record_end": 1}
-    assert metrics["metric_contract"] == "mt5_body_v1"
+    assert metrics["metric_contract"] == "mt5_body_v2"
+    for key, expected in {
+        "missing_field_rate_mean": 2 / 9,
+        "missing_field_rate_micro": 1.0,
+    }.items():
+        assert metrics[key] == pytest.approx(expected)
+        rates = history[f"validation_{key}"].dropna().tolist()
+        assert rates == pytest.approx([expected] * len(generation_epochs))
     assert metrics["spatial_mode"] == "none"
     assert metrics["num_beams"] == 2
     assert metrics["constrain_decoding"] is True

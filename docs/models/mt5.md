@@ -34,9 +34,13 @@ validation weights at the end of the run. Only a strictly better generation
 score resets early stopping. The trainer batches similar encoder lengths to
 reduce padding. Evaluation uses descending encoder lengths and preserves
 alignment by document ID. Set `--eval-batch-size` independently of training.
-Use `--val-generation-start-epoch` and `--val-generation-interval` to schedule
-generation. Other validation epochs calculate loss only. The final scheduled
-training epoch always runs generation.
+By default, the CLI and `train_body.sh` run validation generation on every epoch
+from epoch `1`. For the script, `VAL_GENERATION_START_EPOCH=1` and
+`VAL_GENERATION_INTERVAL=1` keep the generation metrics populated in
+`history.csv` on every epoch. Use `--val-generation-start-epoch` and
+`--val-generation-interval` to set a different schedule in the CLI. Unscheduled
+validation epochs calculate loss only. The final scheduled training epoch
+always runs generation.
 
 ## Output projection and numeric precision
 
@@ -66,21 +70,30 @@ sets `schema_valid = False`. Malformed output cannot silently increase
 
 `mT5` supports `MT5_MAX_SOURCE_LENGTH` up to `4096` and has two page modes:
 
-* `head_tail`: allocate the token budget evenly between the start of the input
-  and the final page tail. Last-page totals stay in the input when a multi-page
-  invoice exceeds the limit.
-* `page_chunk`: emit one encoder example per page and merge predictions by
-  document ID. The merge selects the highest-confidence non-null field value
-  across chunks and never reads reference annotations.
+* `head_tail`: tokenize the full document prompt into subwords. If the prompt
+  exceeds the source length limit, keep subwords from the beginning and the end
+  and reserve a place for a trailing end-of-sequence token, if present. This
+  keeps the final page tail within the source length limit.
+* `page_chunk`: emit one encoder example per page and apply the same subword
+  limit to each page. The merge selects the highest-confidence non-null field
+  value across chunks and never reads reference annotations.
+
+Training, evaluation, and PDF inference use the same subword budget. Inputs
+at or below the source length limit are unchanged.
 
 ## Spatial encodings
 
 `MT5_SPATIAL_MODE` selects the coordinate representation:
 
 * `none`: linearized text with `<page:i>` and `<line>` breaks.
-* `line_yx`: quantized `<x:XX><y:YY>` tokens at each visual row start.
+* `line_yx`: quantized `<x:XX><y:YY>` tokens at the start of each visual line
+  segment.
 * `word_bbox`: quantized `<x:X0><y:Y0><x:X1><y:Y1>` tokens before each word.
 
+The formatter preserves XYCut order. It starts a new visual line segment if a
+word wraps to the left, its vertical center is outside the segment tolerance,
+or the horizontal gap exceeds `column_gap = 0.12` of the page width. In
+`line_yx` mode, separate columns on the same row get their own coordinates.
 Coordinates use the integer `0..99` grid. Use validation runs to compare the
 spatial encodings before you evaluate on held-out test.
 
@@ -93,8 +106,12 @@ on the official vendor-disjoint test split (`random_seed = 42`,
 `train_val_vendor_overlap == 0.00`): `schema_validity_rate`,
 `whitespace_document_accuracy`, `normalized_document_accuracy`,
 `scalar_fields_normalized_accuracy`, `party_fields_mean_anls`,
-`ungrounded_digit_hallucination_rate`, and `missing_field_rate_mean`. It also
-computes the `mt5_body_hybrid` selection score, field-slot entity reports,
+`ungrounded_digit_hallucination_rate`, and `missing_field_rate_mean`. With
+`metric_contract = "mt5_body_v2"`, the evaluator checks digit grounding per
+whitespace-delimited token and reports `missing_field_rate_micro` as a
+diagnostic across all expected field occurrences. The unweighted nine-field
+`missing_field_rate_mean` gate is unchanged. The evaluator also computes the
+`mt5_body_hybrid` selection score, field-slot entity reports,
 `ocr_repair_vs_hallucination`, and `spatial_party_disambiguation`.
 
 The default workflow keeps held-out test closed:

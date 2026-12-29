@@ -24,6 +24,7 @@ PARTY_FIELDS = (
     "invoice.seller_address",
 )
 BODY_FIELDS = tuple(FIELD_TO_ENTITY)
+MT5_BODY_METRIC_CONTRACT = "mt5_body_v2"
 
 
 def whitespace(value: str | None) -> str:
@@ -111,9 +112,10 @@ class MT5EvaluationResult:
         default_factory=dict
     )
     per_field: dict[str, dict[str, float | int]] = dataclass_field(default_factory=dict)
-    metric_contract: str = "mt5_body_v1"
+    metric_contract: str = MT5_BODY_METRIC_CONTRACT
     generation_evaluated: bool = True
     schema_failure_counts: dict[str, int] = dataclass_field(default_factory=dict)
+    missing_field_rate_micro: float = 0.0
 
     @property
     def scalars(self) -> dict[str, float]:
@@ -133,6 +135,7 @@ class MT5EvaluationResult:
                 self.ungrounded_digit_hallucination_rate
             ),
             "missing_field_rate_mean": self.missing_field_rate_mean,
+            "missing_field_rate_micro": self.missing_field_rate_micro,
             "mt5_body_hybrid": self.mt5_body_hybrid,
         }
 
@@ -212,8 +215,11 @@ def _ocr_data_words(ocr_data: Any) -> list[str]:
 
 
 def _ungrounded(prediction: str | None, source_digits: str) -> bool:
-    predicted_digits = _digits(prediction)
-    return bool(predicted_digits) and predicted_digits not in source_digits
+    """Check if a prediction token has a digit sequence absent from the OCR."""
+    tokens = [
+        digits for token in (prediction or "").split() if (digits := _digits(token))
+    ]
+    return bool(tokens) and any(digits not in source_digits for digits in tokens)
 
 
 def _is_whitespace_match(
@@ -465,6 +471,10 @@ def compute_mt5_body_metrics(
             for field in BODY_FIELDS
         ]
     )
+    total_present = sum(present_counts.values())
+    missing_rate_micro = (
+        sum(missing_counts.values()) / total_present if total_present else 0.0
+    )
     hallucination_rate = (
         hallucinated_fields / anchored_prediction_fields
         if anchored_prediction_fields
@@ -589,6 +599,7 @@ def compute_mt5_body_metrics(
         party_fields_mean_anls=party_anls_mean,
         ungrounded_digit_hallucination_rate=hallucination_rate,
         missing_field_rate_mean=missing_rate,
+        missing_field_rate_micro=missing_rate_micro,
         mt5_body_hybrid=hybrid,
         entity_precision=micro_p,
         entity_recall=micro_r,
