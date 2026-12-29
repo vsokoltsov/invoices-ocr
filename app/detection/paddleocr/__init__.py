@@ -9,6 +9,7 @@ from app.detection.paddleocr.engine import PaddleOCRDetector
 from app.detection.paddleocr.models import (
     DetectedPage,
     DetectedWord,
+    OcrProfile,
     PdfTextMode,
     RenderedPage,
 )
@@ -18,6 +19,7 @@ __all__ = [
     "DetectedPage",
     "DetectedWord",
     "DigitalPageAttempt",
+    "OcrProfile",
     "PaddleOCRDetector",
     "PaddleWordSplitter",
     "PdfDigitalTextExtractor",

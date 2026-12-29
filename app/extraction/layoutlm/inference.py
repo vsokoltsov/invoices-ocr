@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import perf_counter
 from typing import cast
 
+import pymupdf
 import torch
 from PIL import Image
 from transformers import AutoTokenizer, LayoutLMv3ImageProcessor
@@ -21,6 +22,7 @@ from app.config import Settings
 from app.datasets.docile.models import OCRWord
 from app.detection.paddleocr import (
     DetectedPage,
+    OcrProfile,
     PaddleOCRDetector,
     PdfDigitalTextExtractor,
     PdfPageCache,
@@ -427,38 +429,47 @@ class InvoiceAttachmentPreprocessor:
                 source_words = _source_words(detections)
                 detections_by_page = _detection_records(detections)
             else:
+                pdf_bytes = pdf_path.read_bytes()
                 digital_attempts = ()
-                if self.pdf_text_mode != PdfTextMode.OCR_ONLY:
-                    extract_context = (
-                        timing.measure("PdfDigitalTextExtractor", "extract")
-                        if timing is not None
-                        else nullcontext()
-                    )
-                    with extract_context:
-                        digital_attempts = self.digital_extractor.extract(
-                            pdf_path,
-                            mode=self.pdf_text_mode,
-                            virtual_dpi=self.digital_render_dpi,
+                with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+                    if self.pdf_text_mode != PdfTextMode.OCR_ONLY:
+                        extract_context = (
+                            timing.measure("PdfDigitalTextExtractor", "extract")
+                            if timing is not None
+                            else nullcontext()
                         )
-                digital_detections = tuple(
-                    detected
-                    for attempt in digital_attempts
-                    if attempt.eligible
-                    and (detected := attempt.to_detected_page()) is not None
-                )
-                ocr_indices = tuple(
-                    attempt.page for attempt in digital_attempts if not attempt.eligible
-                )
-                page_dpis = {
-                    page.page: self.digital_render_dpi for page in digital_detections
-                }
-                with render_context:
-                    rendered_pages = self.cache.render_pages(
-                        pdf_path,
-                        self.render_dpi,
-                        persist_images=self.persist_images,
-                        page_dpis=page_dpis or None,
+                        with extract_context:
+                            digital_attempts = self.digital_extractor.extract(
+                                pdf_path,
+                                mode=self.pdf_text_mode,
+                                virtual_dpi=self.digital_render_dpi,
+                                data=pdf_bytes,
+                                document=document,
+                            )
+                    digital_detections = tuple(
+                        detected
+                        for attempt in digital_attempts
+                        if attempt.eligible
+                        and (detected := attempt.to_detected_page()) is not None
                     )
+                    ocr_indices = tuple(
+                        attempt.page
+                        for attempt in digital_attempts
+                        if not attempt.eligible
+                    )
+                    page_dpis = {
+                        page.page: self.digital_render_dpi
+                        for page in digital_detections
+                    }
+                    with render_context:
+                        rendered_pages = self.cache.render_pages(
+                            pdf_path,
+                            self.render_dpi,
+                            persist_images=self.persist_images,
+                            page_dpis=page_dpis or None,
+                            data=pdf_bytes,
+                            document=document,
+                        )
                 image_paths = tuple(
                     page.path for page in rendered_pages if page.path is not None
                 )
@@ -471,7 +482,9 @@ class InvoiceAttachmentPreprocessor:
                     )
                 ocr_detections: tuple[DetectedPage, ...] = ()
                 if ocr_pages:
-                    entry_dir = self.cache.cache_entry_dir(pdf_path, self.render_dpi)
+                    entry_dir = self.cache.cache_entry_dir(
+                        pdf_path, self.render_dpi, data=pdf_bytes
+                    )
                     detect_context = (
                         timing.measure("PaddleOCRDetector", "detect_rendered")
                         if timing is not None
@@ -772,6 +785,12 @@ class LayoutLMInferenceService:
                 raise ValueError(msg)
         cache = PdfPageCache(Path(cfg.CACHE_DIR).expanduser())
         detector = PaddleOCRDetector(settings.PADDLEOCR, cache)
+        render_dpi = (
+            200
+            if settings.PADDLEOCR.PROFILE == OcrProfile.MOBILE_FAST
+            and "RENDER_DPI" not in cfg.model_fields_set
+            else cfg.RENDER_DPI
+        )
         mode = (
             "full"
             if len(models) == 2
@@ -783,7 +802,7 @@ class LayoutLMInferenceService:
                 cache,
                 detector,
                 processors,
-                render_dpi=cfg.RENDER_DPI,
+                render_dpi=render_dpi,
                 digital_render_dpi=cfg.DIGITAL_RENDER_DPI,
                 pdf_text_mode=cfg.PDF_TEXT_MODE,
                 digital_min_words=cfg.DIGITAL_MIN_WORDS,

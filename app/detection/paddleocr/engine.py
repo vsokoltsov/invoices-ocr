@@ -2,6 +2,7 @@
 
 import importlib
 import inspect
+import logging
 from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
@@ -20,6 +21,8 @@ from app.pipelines.device import DeviceSelector
 if TYPE_CHECKING:
     from app.config import PaddleOCRConfig
     from app.extraction.layoutlm.benchmark import DocumentTimingTracker
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class PaddleOCRDetector:
@@ -133,6 +136,12 @@ class PaddleOCRDetector:
             self.cache.save_ocr(cache_path, detections)
         return detections, cache_path, False
 
+    def download_models(self) -> None:
+        """Initialize the backend so PaddleX downloads and caches model weights."""
+        with self._lock:
+            if self._backend is None:
+                self._backend = self._load_backend()
+
     def warmup(self) -> float:
         """Load the backend and run one dummy RGB inference pass."""
         started = perf_counter()
@@ -223,13 +232,33 @@ class PaddleOCRDetector:
             options["enable_hpi"] = True
         if "return_word_box" in parameters:
             options["return_word_box"] = True
-        return backend(
-            **{
-                key: value
-                for key, value in options.items()
-                if accepts_kwargs or key in parameters
-            }
-        )
+        filtered_options = {
+            key: value
+            for key, value in options.items()
+            if accepts_kwargs or key in parameters
+        }
+        if filtered_options.get("enable_hpi") is True:
+            try:
+                return backend(**filtered_options)
+            except (
+                RuntimeError,
+                ImportError,
+                ModuleNotFoundError,
+                ValueError,
+                OSError,
+            ) as error:
+                _LOGGER.warning(
+                    "PaddleOCR HPI enable_hpi initialization failed; retrying without it: %s",
+                    error,
+                )
+                return backend(
+                    **{
+                        key: value
+                        for key, value in filtered_options.items()
+                        if key != "enable_hpi"
+                    }
+                )
+        return backend(**filtered_options)
 
     @staticmethod
     def _predict_options(predict: Any) -> dict[str, bool]:

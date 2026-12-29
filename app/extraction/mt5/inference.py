@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 from time import perf_counter
 from typing import Any
 
+import pymupdf
 import torch
 
 from app.aggregates.mt5.params import MT5MultiPageMode, MT5Precision, MT5SpatialMode
@@ -14,6 +15,7 @@ from app.config import Settings
 from app.datasets.docile.models import OCRWord
 from app.detection.paddleocr import (
     DetectedPage,
+    OcrProfile,
     PaddleOCRDetector,
     PdfDigitalTextExtractor,
     PdfPageCache,
@@ -226,39 +228,47 @@ class MT5InvoicePreprocessor:
                 source_words = _source_words(detections)
                 detections_by_page = _detection_records(detections)
             else:
+                pdf_bytes = pdf_path.read_bytes()
                 digital_attempts = ()
-                if self.pdf_text_mode != PdfTextMode.OCR_ONLY:
-                    with timing.measure("PdfDigitalTextExtractor", "extract"):
-                        digital_attempts = self.digital_extractor.extract(
-                            pdf_path,
-                            mode=self.pdf_text_mode,
-                            virtual_dpi=self.digital_render_dpi,
-                        )
-                digital_detections = tuple(
-                    detected
-                    for attempt in digital_attempts
-                    if attempt.eligible
-                    and (detected := attempt.to_detected_page()) is not None
-                )
-                ocr_indices = tuple(
-                    attempt.page for attempt in digital_attempts if not attempt.eligible
-                )
-                ocr_pages = ()
-                if self.pdf_text_mode == PdfTextMode.OCR_ONLY or ocr_indices:
-                    with timing.measure("PdfPageCache", "render"):
-                        entry_dir = self.cache.cache_entry_dir(
-                            pdf_path, self.render_dpi
-                        )
-                        ocr_pages = self.cache.render_pages(
-                            pdf_path,
-                            self.render_dpi,
-                            persist_images=self.persist_images,
-                            page_indices=(
-                                None
-                                if self.pdf_text_mode == PdfTextMode.OCR_ONLY
-                                else ocr_indices
-                            ),
-                        )
+                with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+                    if self.pdf_text_mode != PdfTextMode.OCR_ONLY:
+                        with timing.measure("PdfDigitalTextExtractor", "extract"):
+                            digital_attempts = self.digital_extractor.extract(
+                                pdf_path,
+                                mode=self.pdf_text_mode,
+                                virtual_dpi=self.digital_render_dpi,
+                                data=pdf_bytes,
+                                document=document,
+                            )
+                    digital_detections = tuple(
+                        detected
+                        for attempt in digital_attempts
+                        if attempt.eligible
+                        and (detected := attempt.to_detected_page()) is not None
+                    )
+                    ocr_indices = tuple(
+                        attempt.page
+                        for attempt in digital_attempts
+                        if not attempt.eligible
+                    )
+                    ocr_pages = ()
+                    if self.pdf_text_mode == PdfTextMode.OCR_ONLY or ocr_indices:
+                        with timing.measure("PdfPageCache", "render"):
+                            entry_dir = self.cache.cache_entry_dir(
+                                pdf_path, self.render_dpi, data=pdf_bytes
+                            )
+                            ocr_pages = self.cache.render_pages(
+                                pdf_path,
+                                self.render_dpi,
+                                persist_images=self.persist_images,
+                                page_indices=(
+                                    None
+                                    if self.pdf_text_mode == PdfTextMode.OCR_ONLY
+                                    else ocr_indices
+                                ),
+                                data=pdf_bytes,
+                                document=document,
+                            )
                 ocr_detections: tuple[DetectedPage, ...] = ()
                 if ocr_pages:
                     self.detector.timing_tracker = timing
@@ -403,12 +413,18 @@ class MT5InferenceService:
             )
         cache = PdfPageCache(Path(cfg.CACHE_DIR).expanduser())
         detector = PaddleOCRDetector(settings.PADDLEOCR, cache)
+        render_dpi = (
+            200
+            if settings.PADDLEOCR.PROFILE == OcrProfile.MOBILE_FAST
+            and "RENDER_DPI" not in cfg.model_fields_set
+            else cfg.RENDER_DPI
+        )
         service = cls(
             (loaded,),
             MT5InvoicePreprocessor(
                 cache,
                 detector,
-                render_dpi=cfg.RENDER_DPI,
+                render_dpi=render_dpi,
                 digital_render_dpi=cfg.DIGITAL_RENDER_DPI,
                 pdf_text_mode=cfg.PDF_TEXT_MODE,
                 digital_min_words=cfg.DIGITAL_MIN_WORDS,

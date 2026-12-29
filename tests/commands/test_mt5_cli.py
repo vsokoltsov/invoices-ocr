@@ -22,7 +22,7 @@ from app.config import (
     Settings,
 )
 from app.datasets.docile.preprocess import DocileSource
-from app.detection.paddleocr import PdfTextMode
+from app.detection.paddleocr import OcrProfile, PdfTextMode
 from app.extraction.mt5 import artifacts as artifacts_module
 from app.extraction.mt5 import checkpoint as checkpoint_module
 from app.extraction.mt5 import comparison as comparison_module
@@ -649,3 +649,81 @@ def test_predict_mt5_batch_writes_outputs_and_benchmark(tmp_path, monkeypatch):
     )
     lines = [json.loads(line) for line in benchmark.read_text().splitlines()]
     assert lines[-1]["record_type"] == "summary"
+
+
+@pytest.mark.parametrize(
+    "profile,expected_dpi,expected_orientation,expected_det",
+    [
+        ("server_fast", 300, False, ""),
+        ("mobile_fast", 200, False, "PP-OCRv5_mobile_det"),
+    ],
+)
+def test_predict_mt5_ocr_profile_and_explicit_overrides(
+    tmp_path, monkeypatch, profile, expected_dpi, expected_orientation, expected_det
+):
+    for option in (
+        "PADDLEOCR_PROFILE",
+        "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
+        "PADDLEOCR_DET_MODEL_NAME",
+        "PADDLEOCR_REC_MODEL_NAME",
+        "PADDLEOCR_ENABLE_HPI",
+        "INFERENCE_RENDER_DPI",
+    ):
+        monkeypatch.delenv(option, raising=False)
+    settings = Settings(
+        _env_file=None,
+        INFERENCE=InferenceConfig(
+            _env_file=None,
+            MT5_MODEL_NAME="mt5-custom",
+            MODELS_CACHE_DIR=str(tmp_path / "models"),
+            CACHE_DIR=str(tmp_path / "cache"),
+        ),
+        PADDLEOCR=PaddleOCRConfig(_env_file=None, DEVICE=LayoutLMDevice.AUTO),
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    from app.extraction.mt5 import inference as mt5_inference
+
+    factory = Mock()
+    service = Mock()
+    service.predict_pdf.return_value = {"invoice": {"seller_name": "Acme"}}
+    factory.return_value = service
+    monkeypatch.setattr(mt5_inference.MT5InferenceService, "from_settings", factory)
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+
+    cli.main(["predict", "mt5", "--pdf", str(pdf), "--ocr-profile", profile])
+    active = factory.call_args.args[0]
+    assert active.INFERENCE.RENDER_DPI == expected_dpi
+    assert active.PADDLEOCR.PROFILE == OcrProfile(profile)
+    assert active.PADDLEOCR.USE_TEXTLINE_ORIENTATION is expected_orientation
+    assert active.PADDLEOCR.ENABLE_HPI is True
+    assert active.PADDLEOCR.DET_MODEL_NAME == expected_det
+    assert active.PADDLEOCR.REC_MODEL_NAME == (
+        "PP-OCRv5_mobile_rec" if profile == "mobile_fast" else ""
+    )
+
+    factory.reset_mock()
+    cli.main(
+        [
+            "predict",
+            "mt5",
+            "--pdf",
+            str(pdf),
+            "--ocr-profile",
+            profile,
+            "--render-dpi",
+            "350",
+            "--ocr-textline-orientation",
+            "--no-ocr-enable-hpi",
+            "--ocr-det-model-name",
+            "custom-det",
+            "--ocr-rec-model-name",
+            "custom-rec",
+        ]
+    )
+    overridden = factory.call_args.args[0]
+    assert overridden.INFERENCE.RENDER_DPI == 350
+    assert overridden.PADDLEOCR.USE_TEXTLINE_ORIENTATION is True
+    assert overridden.PADDLEOCR.ENABLE_HPI is False
+    assert overridden.PADDLEOCR.DET_MODEL_NAME == "custom-det"
+    assert overridden.PADDLEOCR.REC_MODEL_NAME == "custom-rec"

@@ -1,5 +1,6 @@
 """Check that the adapter and page cache work without a Paddle runtime."""
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from PIL import Image
 
 from app.config import PaddleOCRConfig
 from app.detection.paddleocr import (
+    OcrProfile,
     PaddleOCRDetector,
     PdfPageCache,
     RenderedPage,
@@ -572,3 +574,131 @@ def test_detect_pages_with_status_isolates_partial_page_cache(
     assert cached_full_path == full_path
     assert cached_full_hit is True
     assert len(predictions) == 2
+
+
+def test_ocr_profiles_apply_defaults_and_preserve_explicit_overrides() -> None:
+    default = PaddleOCRConfig(_env_file=None)
+    assert default.PROFILE == OcrProfile.DEFAULT
+    assert default.USE_TEXTLINE_ORIENTATION is True
+    assert default.ENABLE_HPI is False
+    assert default.DET_MODEL_NAME == ""
+    assert default.REC_MODEL_NAME == ""
+
+    server = PaddleOCRConfig(_env_file=None, PROFILE=OcrProfile.SERVER_FAST)
+    assert server.USE_TEXTLINE_ORIENTATION is False
+    assert server.ENABLE_HPI is True
+    assert server.DET_MODEL_NAME == ""
+    assert server.REC_MODEL_NAME == ""
+
+    mobile = PaddleOCRConfig(_env_file=None, PROFILE=OcrProfile.MOBILE_FAST)
+    assert mobile.USE_TEXTLINE_ORIENTATION is False
+    assert mobile.ENABLE_HPI is True
+    assert mobile.DET_MODEL_NAME == "PP-OCRv5_mobile_det"
+    assert mobile.REC_MODEL_NAME == "PP-OCRv5_mobile_rec"
+
+    overridden = PaddleOCRConfig(
+        _env_file=None,
+        PROFILE=OcrProfile.MOBILE_FAST,
+        USE_TEXTLINE_ORIENTATION=True,
+        ENABLE_HPI=False,
+        DET_MODEL_NAME="det",
+        REC_MODEL_NAME="rec",
+    )
+    assert overridden.USE_TEXTLINE_ORIENTATION is True
+    assert overridden.ENABLE_HPI is False
+    assert overridden.DET_MODEL_NAME == "det"
+    assert overridden.REC_MODEL_NAME == "rec"
+
+
+def test_ocr_profiles_produce_distinct_cache_hashes() -> None:
+    page_path = Path("pages/page_0000.png")
+    paths = {
+        PdfPageCache.ocr_path(
+            page_path,
+            300,
+            PaddleOCRConfig(_env_file=None, PROFILE=profile).model_dump_json(),
+        )
+        for profile in OcrProfile
+    }
+    assert len(paths) == len(list(OcrProfile))
+
+
+def test_download_models_loads_backend_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setups, predictions = _install_modern_backend(monkeypatch)
+    config = PaddleOCRConfig(
+        _env_file=None, PROFILE=OcrProfile.MOBILE_FAST, DEVICE="cpu"
+    )
+    detector = PaddleOCRDetector(config, PdfPageCache(tmp_path / "cache"))
+
+    detector.download_models()
+    detector.download_models()
+
+    assert len(setups) == 1
+    assert predictions == []
+
+
+def test_build_backend_retries_without_hpi_and_logs_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    setups: list[bool] = []
+
+    class Backend:
+        def __init__(self, *, lang: str = "en", enable_hpi: bool = False) -> None:
+            setups.append(enable_hpi)
+            if enable_hpi:
+                raise ValueError("HPI plugin unavailable")
+
+        def predict(self, path: str, *, return_word_box: bool = False) -> list:
+            return []
+
+    monkeypatch.setattr(
+        "app.detection.paddleocr.engine.importlib.import_module",
+        lambda name: SimpleNamespace(PaddleOCR=Backend),
+    )
+    config = PaddleOCRConfig(_env_file=None, ENABLE_HPI=True, DEVICE="cpu")
+    detector = PaddleOCRDetector(config, PdfPageCache(tmp_path / "cache"))
+
+    with caplog.at_level("WARNING", logger="app.detection.paddleocr.engine"):
+        detector.download_models()
+
+    assert setups == [True, False]
+    assert any(
+        record.levelno == logging.WARNING and "enable_hpi" in record.message
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize("persist_images", [False, True])
+def test_render_pages_reuses_supplied_document_without_file_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persist_images: bool
+) -> None:
+    pdf = _make_pdf(tmp_path / "invoice.pdf", "Invoice")
+    data = pdf.read_bytes()
+    cache = PdfPageCache(tmp_path / "cache")
+
+    def fail(*args: object, **kwargs: object) -> object:
+        raise AssertionError("render_pages must not read or open the PDF file")
+
+    with pymupdf.open(stream=data, filetype="pdf") as document:
+        monkeypatch.setattr(Path, "read_bytes", fail)
+        monkeypatch.setattr(pymupdf, "open", fail)
+        pages = cache.render_pages(
+            pdf,
+            300,
+            persist_images=persist_images,
+            data=data,
+            document=document,
+        )
+
+    assert len(pages) == 1
+    page = pages[0]
+    assert page.rgb.shape == (page.height, page.width, 3)
+    if persist_images:
+        assert page.path is not None and page.path.is_file()
+    else:
+        assert page.path is None
+        assert not cache.cache_dir.exists()

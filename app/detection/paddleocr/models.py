@@ -17,6 +17,14 @@ class PdfTextMode(StrEnum):
     DIGITAL_ONLY = "digital_only"
 
 
+class OcrProfile(StrEnum):
+    """Select a named set of PaddleOCR runtime defaults."""
+
+    DEFAULT = "default"
+    SERVER_FAST = "server_fast"
+    MOBILE_FAST = "mobile_fast"
+
+
 @dataclass(frozen=True)
 class DetectedWord:
     """Store a word with an axis-aligned box normalized to the source image."""

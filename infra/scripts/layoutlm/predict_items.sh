@@ -2,7 +2,8 @@
 set -euo pipefail
 
 if (( $# < 1 || $# > 2 )); then
-    printf 'Usage: %s <pdf_path_or_docile_test_id> [model_name]\n' "$0" >&2
+    printf 'Usage: %s <pdf|docile_id[.pdf]|--docile-test' "$0" >&2
+    printf ' [model_name]|--docile-val [model_name]>\n' >&2
     exit 2
 fi
 

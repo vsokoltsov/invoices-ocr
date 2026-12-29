@@ -16,9 +16,33 @@ import os
 import sys
 from pathlib import Path
 
+all_log = os.getenv("STUB_ALL_LOG")
+if all_log:
+    with open(all_log, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "argv": sys.argv[1:],
+            "uv_no_sync": os.getenv("UV_NO_SYNC", ""),
+        }) + "\\n")
 if "-c" in sys.argv:
+    code = sys.argv[sys.argv.index("-c") + 1]
+    if "ultra_infer" in code:
+        sys.exit(1 if os.getenv("MISSING_HPI") else 0)
     print("check PaddleOCR")
+    sys.exit(1 if os.getenv("MISSING_OCR_PACKAGES") else 0)
+if sys.argv[1:2] == ["sync"]:
+    print("uv sync " + " ".join(sys.argv[2:]))
     sys.exit(0)
+if sys.argv[1:3] == ["pip", "install"]:
+    print("uv pip install " + " ".join(sys.argv[3:]))
+    sys.exit(0)
+if "install_hpi_deps" in sys.argv:
+    if os.getenv("FAIL_HPI_INSTALL"):
+        print("HPI install failed")
+        sys.exit(1)
+    print("install hpi " + sys.argv[-1])
+    sys.exit(0)
+if "commands.cli" not in sys.argv:
+    sys.exit(9)
 args = sys.argv[sys.argv.index("commands.cli") + 1:]
 def path(flag):
     return Path(args[args.index(flag) + 1])
@@ -30,10 +54,17 @@ if args[:3] == ["datasets", "download", "clearml"]:
     if not os.getenv("INCOMPLETE_BUNDLE"):
         (bundle / "raw.parquet").write_bytes(b"Parquet")
     print("dataset download " + args[args.index("--dataset-id") + 1])
+elif args[:2] == ["datasets", "stage-pdfs"]:
+    output_dir = path("--output-dir")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "val.pdf").write_bytes(b"PDF")
+    print("stage pdfs")
 elif args[:2] == ["models", "download-layoutlm"]:
     print("download " + args[2])
     if os.getenv("FAIL_DOWNLOAD") == args[2]:
         sys.exit(6)
+elif args[:2] == ["models", "download-paddleocr"]:
+    print("download paddleocr")
 elif args[:2] == ["predict", "layoutlm"]:
     print("inference log")
     if os.getenv("FAIL_PREDICTION"):
@@ -62,6 +93,11 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     for option in (
         "DOCILE_TEST_DATASET_ID",
+        "DOCILE_VAL_DATASET_ID",
+        "DOCILE_VAL_DATA_DIR",
+        "DOCILE_RAW",
+        "DOWNLOAD_OCR_MODELS",
+        "INSTALL_OCR_PACKAGES",
         "LAYOUTLM_ITEMS_ONLY",
         "LAYOUTLM_OUTPUT_SUFFIX",
         "INSTALL_LINUX_PACKAGES",
@@ -79,6 +115,9 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "PADDLEOCR_REC_BATCH_SIZE",
         "PADDLEOCR_DET_LIMIT_SIDE_LEN",
         "PADDLEOCR_PRECISION",
+        "PADDLEOCR_PROFILE",
+        "PADDLEOCR_LANG",
+        "PADDLEOCR_DEVICE",
         "PADDLEOCR_ENABLE_HPI",
         "INFERENCE_CACHE_DIR",
         "INFERENCE_MODELS_CACHE_DIR",
@@ -88,6 +127,11 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "OCR_SOURCE",
         "TRACE_OUTPUT",
         "DEVICE",
+        "UV_NO_SYNC",
+        "STUB_ALL_LOG",
+        "MISSING_OCR_PACKAGES",
+        "MISSING_HPI",
+        "FAIL_HPI_INSTALL",
         "INFERENCE_CACHE_IMAGES",
         "INFERENCE_WARMUP_OCR",
         "INFERENCE_USE_FP16",
@@ -209,6 +253,7 @@ def test_predict_script_installs_linux_libraries_only_on_request(
         "download body",
         "download items",
         "check PaddleOCR",
+        "download paddleocr",
         "inference log",
     ]
     assert json.loads(result.stdout)[:2] == ["predict", "layoutlm"]
@@ -271,6 +316,7 @@ def test_predict_script_downloads_and_reuses_docile_benchmark_bundle(
         "download body",
         "download items",
         "check PaddleOCR",
+        "download paddleocr",
         "inference log",
     ]
     args = json.loads((tmp_path / "predictions/args.json").read_text())
@@ -309,7 +355,7 @@ def test_docile_download_and_dual_model_forwarding(
     monkeypatch.setenv("INFERENCE_ITEMS_MODEL_NAME", "items")
     result = _run(scripts / "predict.sh", document)
     assert result.returncode == 0, result.stderr
-    ocr_check = ["check PaddleOCR"] if ocr_source == "pdf" else []
+    ocr_check = ["check PaddleOCR", "download paddleocr"] if ocr_source == "pdf" else []
     assert result.stderr.splitlines() == [
         "dataset download 171adfc338fc42b5bc89d03c5f2b1b1a",
         "download body",
@@ -649,3 +695,203 @@ def test_predict_script_forwards_inference_runtime_flags(
     assert "--no-cache-images" in args
     assert "--warmup-ocr" in args
     assert "--no-fp16" in args
+
+
+def _write_stub(tmp_path: Path, name: str, body: str) -> None:
+    """Install one shell command stub in tmp_path."""
+    path = tmp_path / name
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+def _all_records(path: Path) -> list[dict]:
+    """Read JSON records from the all-command stub log."""
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_predict_script_auto_installs_missing_linux_libraries(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, present: bool
+) -> None:
+    _write_stub(tmp_path, "uname", "echo Linux")
+    _write_stub(tmp_path, "sudo", 'exec "$@"')
+    _write_stub(tmp_path, "apt-get", 'echo "apt-get $*"')
+    _write_stub(tmp_path, "apt-cache", "exit 1")
+    _write_stub(tmp_path, "dpkg", f"exit {int(not present)}")
+    monkeypatch.delenv("INSTALL_LINUX_PACKAGES", raising=False)
+
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stderr.splitlines()
+    expected = [
+        "apt-get update",
+        "apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0",
+    ]
+    if present:
+        assert "apt-get update" not in lines
+    else:
+        assert lines[:2] == expected
+
+
+def test_predict_script_installs_gpu_ocr_hpi_and_downloads_weights(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_stub(
+        tmp_path,
+        "uname",
+        'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac',
+    )
+    log = tmp_path / "all.jsonl"
+    monkeypatch.setenv("STUB_ALL_LOG", str(log))
+    monkeypatch.setenv("INSTALL_LINUX_PACKAGES", "0")
+    monkeypatch.setenv("MISSING_OCR_PACKAGES", "1")
+    monkeypatch.setenv("PADDLEOCR_DEVICE", "cuda")
+    monkeypatch.setenv("PADDLEOCR_PROFILE", "mobile_fast")
+    monkeypatch.setenv("PADDLEOCR_ENABLE_HPI", "true")
+    monkeypatch.setenv("MISSING_HPI", "1")
+
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+
+    assert result.returncode == 0, result.stderr
+    records = _all_records(log)
+    argvs = [record["argv"] for record in records]
+    assert ["sync", "--extra", "ocr-gpu"] in argvs
+    assert ["pip", "install", "pip>=24.0"] in argvs
+    assert [
+        "run",
+        "--no-sync",
+        "paddleocr",
+        "install_hpi_deps",
+        "gpu",
+    ] in argvs
+    download = next(
+        argv
+        for argv in argvs
+        if argv[:5] == ["run", "python", "-m", "commands.cli", "models"]
+        and "download-paddleocr" in argv
+    )
+    assert download[download.index("--ocr-profile") + 1] == "mobile_fast"
+    assert download[download.index("--ocr-device") + 1] == "cuda"
+    predict = next(
+        record
+        for record in records
+        if "predict" in record["argv"] and "layoutlm" in record["argv"]
+    )
+    assert predict["uv_no_sync"] == "1"
+
+
+def test_predict_script_cpu_ocr_install_and_hpi_failure_warns(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_stub(
+        tmp_path,
+        "uname",
+        'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac',
+    )
+    log = tmp_path / "all.jsonl"
+    monkeypatch.setenv("STUB_ALL_LOG", str(log))
+    monkeypatch.setenv("INSTALL_LINUX_PACKAGES", "0")
+    monkeypatch.setenv("MISSING_OCR_PACKAGES", "1")
+    monkeypatch.setenv("PADDLEOCR_DEVICE", "cpu")
+    monkeypatch.setenv("PADDLEOCR_ENABLE_HPI", "true")
+    monkeypatch.setenv("MISSING_HPI", "1")
+    monkeypatch.setenv("FAIL_HPI_INSTALL", "1")
+
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+
+    assert result.returncode == 0, result.stderr
+    argvs = [record["argv"] for record in _all_records(log)]
+    assert ["sync"] in argvs
+    assert ["sync", "--extra", "ocr-gpu"] not in argvs
+    assert [
+        "pip",
+        "install",
+        "paddlepaddle>=3.0.0",
+        "paddleocr>=2.9.1",
+    ] in argvs
+    assert ["pip", "install", "pip>=24.0"] in argvs
+    assert [
+        "run",
+        "--no-sync",
+        "paddleocr",
+        "install_hpi_deps",
+        "cpu",
+    ] in argvs
+    assert "Warning: PaddleX HPI dependencies are unavailable." in result.stderr
+    assert "inference log" in result.stderr
+
+
+def test_predict_script_missing_ocr_fails_only_when_install_disabled(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "all.jsonl"
+    monkeypatch.setenv("STUB_ALL_LOG", str(log))
+    monkeypatch.setenv("MISSING_OCR_PACKAGES", "1")
+    monkeypatch.setenv("INSTALL_OCR_PACKAGES", "0")
+
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+
+    assert result.returncode == 1
+    assert "Install PaddleOCR" in result.stderr
+    assert "inference log" not in result.stderr
+    assert not any(record["argv"][:1] == ["sync"] for record in _all_records(log))
+
+
+def test_predict_script_can_skip_ocr_model_weight_download(
+    scripts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DOWNLOAD_OCR_MODELS", "0")
+    result = _run(scripts / "predict.sh", "May 1.final.pdf")
+    assert result.returncode == 0, result.stderr
+    assert "download paddleocr" not in result.stderr
+    assert "check PaddleOCR" in result.stderr
+
+
+def test_predict_script_downloads_and_stages_docile_validation_bundle(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    val_id = "1b154ac732494dd580f0b3544b7ea5aa"
+    val_dir = tmp_path / "val bundle"
+    monkeypatch.setenv("DOCILE_VAL_DATA_DIR", str(val_dir))
+    monkeypatch.setenv("BENCHMARK_OUTPUT", "batch timings.jsonl")
+    script = scripts / "predict.sh"
+
+    first = _run(script, "--docile-val")
+
+    assert first.returncode == 0, first.stderr
+    lines = first.stderr.splitlines()
+    assert f"dataset download {val_id}" in lines
+    assert "stage pdfs" in lines
+    assert "download body" in lines
+    assert "download items" in lines
+    assert "check PaddleOCR" in lines
+    assert "download paddleocr" in lines
+    args = json.loads((tmp_path / "predictions/args.json").read_text())
+    assert args[args.index("--pdf-dir") + 1] == str(val_dir / "val_pdfs")
+
+    second = _run(script, "--docile-val")
+    assert second.returncode == 0, second.stderr
+    assert "dataset download" not in second.stderr
+
+
+def test_predict_items_script_downloads_custom_items_checkpoint(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "all.jsonl"
+    monkeypatch.setenv("STUB_ALL_LOG", str(log))
+    monkeypatch.setenv("INFERENCE_MODEL_NAME", "custom-items")
+
+    result = _run(scripts / "predict_items.sh", "May 1.final.pdf")
+
+    assert result.returncode == 0, result.stderr
+    argvs = [record["argv"] for record in _all_records(log)]
+    download = next(
+        argv
+        for argv in argvs
+        if argv[:5] == ["run", "python", "-m", "commands.cli", "models"]
+        and "download-layoutlm" in argv
+    )
+    assert download[download.index("--model-name") + 1] == "custom-items"
+    assert download[download.index("download-layoutlm") + 1] == "items"
+    assert not any("download-layoutlm" in argv and "body" in argv for argv in argvs)

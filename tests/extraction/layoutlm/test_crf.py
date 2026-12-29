@@ -1,3 +1,4 @@
+import copy
 from itertools import product
 
 import pytest
@@ -358,7 +359,7 @@ def _sequential_decode(crf, emissions, word_ids, o_bias):
     )
     predictions = torch.zeros(emissions.shape[:3], dtype=torch.long)
     for head_index, packed in crf._pack_word_emissions(emissions, word_ids):
-        packed_emissions, mask, rows, columns, _, _ = packed
+        packed_emissions, mask, _, rows, columns, _, _ = packed
         if active_bias is not None and active_bias[head_index] != 0.0:
             packed_emissions = packed_emissions.clone()
             packed_emissions[..., 0] -= active_bias[head_index]
@@ -407,7 +408,7 @@ def _sequential_marginals(crf, emissions, word_ids, o_bias):
     emissions_fp32 = emissions.float()
     probabilities = torch.zeros_like(emissions_fp32)
     for head_index, packed in crf._pack_word_emissions(emissions_fp32, word_ids):
-        packed_emissions, mask, rows, columns, row_idx, dst_col = packed
+        packed_emissions, mask, _, rows, columns, row_idx, dst_col = packed
         if active_bias is not None and active_bias[head_index] != 0.0:
             packed_emissions = packed_emissions.clone()
             packed_emissions[..., 0] -= active_bias[head_index]
@@ -502,4 +503,150 @@ def test_parallel_crf_matches_sequential_reference(length):
         _sequential_marginals(crf, emissions, word_ids, marginal_bias),
         atol=1e-4,
         rtol=1e-4,
+    )
+
+
+@pytest.mark.parametrize(
+    "word_ids",
+    [
+        pytest.param(
+            torch.tensor(
+                [
+                    [-1, -1, -1, -1, -1, -1],
+                    [-1, 0, 0, -1, -1, -1],
+                    [0, 0, 1, 2, 2, -1],
+                    [-1, 0, 1, 2, 3, 4],
+                ]
+            ),
+            id="mixed-window-lengths",
+        ),
+        pytest.param(torch.full((2, 5), -1, dtype=torch.long), id="all-padding"),
+        pytest.param(torch.tensor([[0], [-1], [5]]), id="single-token"),
+        pytest.param(torch.empty((2, 0), dtype=torch.long), id="empty-tokens"),
+    ],
+)
+def test_grouped_crf_decode_matches_single_head_reference(word_ids):
+    torch.manual_seed(19)
+    id2label = {
+        0: "O",
+        1: "B-NAME",
+        2: "I-NAME",
+        3: "B-ADDRESS",
+        4: "I-ADDRESS",
+    }
+    bias = (0.7, -0.4)
+    crf = GroupedBIOCRF([[0, 1, 2], [0, 3, 4]], id2label, o_bias=bias)
+    with torch.no_grad():
+        for parameter in crf.transitions:
+            parameter.normal_(0.0, 0.3)
+    emissions = torch.randn(word_ids.shape[0], 2, word_ids.shape[1], 5)
+    if word_ids.shape[1] > 0:
+        emissions[:, :, ::5, 1] = -torch.inf
+
+    decoded = crf.decode(emissions, word_ids)
+    assert torch.equal(decoded, _sequential_decode(crf, emissions, word_ids, None))
+    for head_index, ids in enumerate(crf.head_label_ids):
+        single = GroupedBIOCRF([list(ids)], id2label, o_bias=(bias[head_index],))
+        with torch.no_grad():
+            single.transitions[0].copy_(crf.transitions[head_index])
+        single_decoded = single.decode(
+            emissions[:, head_index : head_index + 1], word_ids
+        )
+        assert torch.equal(decoded[:, head_index], single_decoded[:, 0])
+
+    override = (0.0, 0.9)
+    decoded_combined, marginals = crf.decode_and_marginals(
+        emissions,
+        word_ids,
+        decode_o_bias=override,
+        marginal_o_bias=None,
+    )
+    assert torch.equal(
+        decoded_combined, _sequential_decode(crf, emissions, word_ids, override)
+    )
+    assert torch.equal(
+        decoded_combined, crf.decode(emissions, word_ids, o_bias=override)
+    )
+    assert not torch.isnan(marginals).any()
+    torch.testing.assert_close(
+        marginals,
+        _sequential_marginals(crf, emissions, word_ids, None),
+        atol=1e-4,
+        rtol=1e-4,
+    )
+
+
+def test_grouped_crf_decode_does_not_call_tensor_tolist_on_backpointers(monkeypatch):
+    torch.manual_seed(23)
+    crf = GroupedBIOCRF(
+        [[0, 1, 2], [0, 3, 4]],
+        {
+            0: "O",
+            1: "B-NAME",
+            2: "I-NAME",
+            3: "B-ADDRESS",
+            4: "I-ADDRESS",
+        },
+        o_bias=(0.4, -0.2),
+    )
+    with torch.no_grad():
+        for parameter in crf.transitions:
+            parameter.normal_(0.0, 0.3)
+    emissions = torch.randn(4, 2, 9, 5)
+    word_ids = torch.tensor(
+        [
+            [0, 0, 1, 2, 2, -1, -1, 3, 4],
+            [-1, -1, -1, -1, -1, -1, -1, -1, -1],
+            [-1, 0, 0, 1, 1, 2, 2, 3, 3],
+            [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        ]
+    )
+    expected_decode = _sequential_decode(crf, emissions, word_ids, None)
+    expected_decoded, expected_marginals = crf.decode_and_marginals(emissions, word_ids)
+
+    def banned_tolist(_tensor, *_args, **_kwargs):
+        raise AssertionError("CRF decoding must not call Tensor.tolist")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "tolist", banned_tolist)
+        decoded = crf.decode(emissions, word_ids)
+        decoded_combined, marginals = crf.decode_and_marginals(emissions, word_ids)
+
+    assert torch.equal(decoded, expected_decode)
+    assert torch.equal(decoded_combined, expected_decoded)
+    assert torch.equal(marginals, expected_marginals)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_grouped_crf_decode_matches_cpu_on_cuda():
+    torch.manual_seed(29)
+    crf = GroupedBIOCRF(
+        [[0, 1, 2], [0, 3, 4]],
+        {
+            0: "O",
+            1: "B-NAME",
+            2: "I-NAME",
+            3: "B-ADDRESS",
+            4: "I-ADDRESS",
+        },
+        o_bias=(0.4, -0.2),
+    )
+    with torch.no_grad():
+        for parameter in crf.transitions:
+            parameter.normal_(0.0, 0.3)
+    emissions = torch.randn(3, 2, 7, 5)
+    word_ids = torch.tensor(
+        [[0, 0, 1, 2, -1, 3, 3], [-1, -1, -1, -1, -1, -1, -1], [0, 1, 2, 3, 4, 5, 6]]
+    )
+    expected_decode = crf.decode(emissions, word_ids)
+    expected_decoded, expected_marginals = crf.decode_and_marginals(emissions, word_ids)
+    cuda_crf = copy.deepcopy(crf).cuda()
+    decoded = cuda_crf.decode(emissions.cuda(), word_ids)
+    decoded_combined, marginals = cuda_crf.decode_and_marginals(
+        emissions.cuda(), word_ids
+    )
+    assert torch.equal(decoded.cpu(), expected_decode)
+    assert torch.equal(decoded_combined.cpu(), expected_decoded)
+    torch.testing.assert_close(
+        marginals.cpu(), expected_marginals, atol=1e-5, rtol=1e-5
     )

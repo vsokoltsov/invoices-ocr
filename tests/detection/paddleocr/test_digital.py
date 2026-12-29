@@ -230,3 +230,64 @@ def test_text_modes_control_eligibility(tmp_path: Path) -> None:
     assert not ocr_only.eligible
     assert ocr_only.reason == "ocr_only"
     assert ocr_only.to_detected_page() is None
+
+
+def test_extract_collapses_faux_bold_duplicates_and_keeps_table_cells(
+    tmp_path: Path,
+) -> None:
+    width, height = 600, 300
+    pdf = tmp_path / "faux_bold.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page(width=width, height=height)
+        for offset in range(4):
+            page.insert_text((50 + offset * 0.1, 60), "Remit To:", fontsize=10)
+        for offset in range(4):
+            page.insert_text((50 + offset * 0.1, 90), "Bank Name", fontsize=10)
+        for x, y in ((50, 160), (50, 210), (320, 160)):
+            page.insert_text((x, y), "Total", fontsize=10)
+        document.save(pdf)
+    with pymupdf.open(pdf) as document:
+        raw_words = [word for word in document[0].get_text("words") if word[4].strip()]
+    raw_boxes: dict[str, list[tuple[float, float, float, float]]] = {}
+    for word in raw_words:
+        if word[4] in {"Remit", "To:", "Bank", "Name"}:
+            raw_boxes.setdefault(word[4], []).append(
+                _expected_box(tuple(word[:4]), 0, width, height)
+            )
+
+    (attempt,) = PdfDigitalTextExtractor().extract(pdf, mode=PdfTextMode.DIGITAL_ONLY)
+
+    texts = [word.text for word in attempt.words]
+    assert texts.count("Remit") == texts.count("To:") == 1
+    assert texts.count("Bank") == texts.count("Name") == 1
+    assert texts.count("Total") == 3
+    for text, boxes in raw_boxes.items():
+        assert len(boxes) == 4
+        merged = next(word for word in attempt.words if word.text == text)
+        expected_union = (
+            min(box[0] for box in boxes),
+            min(box[1] for box in boxes),
+            max(box[2] for box in boxes),
+            max(box[3] for box in boxes),
+        )
+        assert merged.bbox == pytest.approx(expected_union)
+    total_boxes = {word.bbox for word in attempt.words if word.text == "Total"}
+    assert len(total_boxes) == 3
+
+
+def test_extract_reuses_supplied_bytes_and_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _make_pdf(tmp_path / "invoice.pdf")
+    expected = PdfDigitalTextExtractor().extract(pdf)
+    data = pdf.read_bytes()
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("extract must reuse supplied PDF bytes and document")
+
+    with pymupdf.open(stream=data, filetype="pdf") as document:
+        monkeypatch.setattr(Path, "read_bytes", fail)
+        monkeypatch.setattr(pymupdf, "open", fail)
+        actual = PdfDigitalTextExtractor().extract(pdf, data=data, document=document)
+
+    assert actual == expected

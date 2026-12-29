@@ -68,12 +68,8 @@ class FieldWindow:
         else:
             predictions = predictions.to(logits.device)
             confidence = probs.gather(-1, predictions.unsqueeze(-1)).squeeze(-1)
-        targets, predictions, confidence = (
-            targets.detach().cpu(),
-            predictions.cpu(),
-            confidence.cpu(),
-        )
-        auxiliary: dict[int, dict[str, torch.Tensor]] = {}
+
+        auxiliary_entries: list[tuple[int, str, int, int]] = []
         if layout is not None and layout.mode == ClassifierMode.GROUPED:
             auxiliary_fields = (
                 {
@@ -93,31 +89,96 @@ class FieldWindow:
                 head = layout.head_for_entity(entity)
                 begin = layout.schema.label2id[f"B-{entity}"]
                 inside = layout.schema.label2id[f"I-{entity}"]
-                score = probs[:, head, :, begin] + probs[:, head, :, inside]
-                auxiliary.setdefault(head, {})[entity.lower()] = score.cpu()
-        for batch_index in range(len(targets)):
-            heads = range(targets.shape[1]) if targets.ndim == 3 else [None]
+                auxiliary_entries.append((head, entity.lower(), begin, inside))
+        auxiliary_by_head: dict[int, list[tuple[str, int]]] = {}
+        for position, (head, name, _, _) in enumerate(auxiliary_entries):
+            auxiliary_by_head.setdefault(head, []).append((name, position))
+
+        detach_targets = targets.detach()
+        detach_predictions = predictions.detach()
+        # Label tensors need one common dtype for the bulk transfer.
+        target_dtype = detach_targets.dtype
+        if target_dtype != detach_predictions.dtype:
+            detach_targets = detach_targets.to(detach_predictions.dtype)
+        if detach_targets.device == detach_predictions.device:
+            integer_cpu = torch.stack((detach_targets, detach_predictions), dim=0).cpu()
+        elif detach_targets.device.type == "cpu":
+            integer_cpu = torch.stack((detach_targets, detach_predictions.cpu()), dim=0)
+        elif detach_predictions.device.type == "cpu":
+            integer_cpu = torch.stack((detach_targets.cpu(), detach_predictions), dim=0)
+        else:
+            integer_cpu = torch.stack(
+                (detach_targets.cpu(), detach_predictions.cpu()), dim=0
+            )
+        targets_cpu = integer_cpu[0]
+        if targets_cpu.dtype != target_dtype:
+            targets_cpu = targets_cpu.to(target_dtype)
+        predictions_cpu = integer_cpu[1]
+
+        aux_cpu: torch.Tensor | None = None
+        if auxiliary_entries:
+            head_indices = torch.tensor(
+                [entry[0] for entry in auxiliary_entries],
+                dtype=torch.long,
+                device=probs.device,
+            )
+            begin_ids = torch.tensor(
+                [entry[2] for entry in auxiliary_entries],
+                dtype=torch.long,
+                device=probs.device,
+            )
+            inside_ids = torch.tensor(
+                [entry[3] for entry in auxiliary_entries],
+                dtype=torch.long,
+                device=probs.device,
+            )
+            # Separated advanced indices place the auxiliary entry axis first.
+            aux_scores = (
+                probs[:, head_indices, :, begin_ids]
+                + probs[:, head_indices, :, inside_ids]
+            ).transpose(0, 1)
+            if confidence.ndim == 3:
+                confidence_count = confidence.shape[1]
+                combined = torch.cat((confidence, aux_scores), dim=1)
+                combined_cpu = combined.cpu()
+                confidence_cpu = combined_cpu[:, :confidence_count]
+                aux_cpu = combined_cpu[:, confidence_count:]
+            else:
+                combined = torch.cat((confidence.unsqueeze(1), aux_scores), dim=1)
+                combined_cpu = combined.cpu()
+                confidence_cpu = combined_cpu[:, 0]
+                aux_cpu = combined_cpu[:, 1:]
+        else:
+            confidence_cpu = confidence.cpu()
+
+        probs_cpu = probs.detach().cpu() if include_probabilities else None
+        for batch_index in range(len(targets_cpu)):
+            heads = range(targets_cpu.shape[1]) if targets_cpu.ndim == 3 else [None]
             for head in heads:
                 index = (batch_index, head) if head is not None else (batch_index,)
                 trace_probs = None
-                if include_probabilities:
-                    trace_probs = probs[index]
+                if probs_cpu is not None:
+                    trace_probs = (
+                        probs_cpu[batch_index, head]
+                        if head is not None
+                        else probs_cpu[batch_index]
+                    )
                     if layout is not None and head is not None:
                         trace_probs = trace_probs[
                             :, list(layout.label_ids_for_head(head))
                         ]
-                    trace_probs = trace_probs.cpu()
+                auxiliary: dict[str, torch.Tensor] = {}
+                if head is not None and aux_cpu is not None:
+                    auxiliary = {
+                        name: aux_cpu[batch_index, position]
+                        for name, position in auxiliary_by_head.get(head, [])
+                    }
                 yield cls(
                     batch_index,
                     head,
-                    targets[index],
-                    predictions[index],
-                    confidence[index],
-                    {
-                        name: scores[batch_index]
-                        for name, scores in auxiliary.get(head, {}).items()
-                    }
-                    if head is not None
-                    else {},
+                    targets_cpu[index],
+                    predictions_cpu[index],
+                    confidence_cpu[index],
+                    auxiliary,
                     trace_probs,
                 )

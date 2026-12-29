@@ -478,23 +478,38 @@ uv run python -m commands.cli predict layoutlm --pdf invoice.pdf \
 ./infra/scripts/layoutlm/predict_items.sh invoice.pdf
 ```
 
-On Debian or Ubuntu with an x86-64 NVIDIA CUDA runtime, install the project
-with the CUDA 12.6 PaddleOCR extra. Set `INSTALL_LINUX_PACKAGES=1` on the
-first prediction run to install `libgl1`, `libgomp1`, and the GLib runtime
-with APT. The script needs root or `sudo` for this step. It does not install
-`uv` or NVIDIA drivers. Set up ClearML credentials before the first run with
-published models.
+The prediction wrappers are self-bootstrapping. On Debian or Ubuntu they
+install missing `libgl1`, `libgomp1`, and GLib runtime packages with APT when
+`INSTALL_LINUX_PACKAGES=auto` (default). Set `INSTALL_LINUX_PACKAGES=1` to
+force the APT installation or `0` to disable it. Missing PaddlePaddle,
+PaddleOCR, PaddleX HPI plugins, ClearML checkpoints, ClearML datasets, and
+PaddleOCR model weights are downloaded or installed before inference. Set
+`INSTALL_OCR_PACKAGES=auto|1|0` and `DOWNLOAD_OCR_MODELS=0|1` to control that
+bootstrap. The scripts set `UV_NO_SYNC=1` after preparing the environment so
+`uv run` preserves the OCR packages. They require root or `sudo` for APT, and
+they need ClearML credentials before the first published-model download.
 
 ```sh
-uv sync --extra ocr-gpu
-INSTALL_LINUX_PACKAGES=1 UV_NO_SYNC=1 DEVICE=cuda \
-  ./infra/scripts/layoutlm/predict.sh invoice.pdf
+DEVICE=cuda ./infra/scripts/layoutlm/predict.sh invoice.pdf
+PADDLEOCR_PROFILE=mobile_fast ./infra/scripts/layoutlm/predict.sh invoice.pdf
 ```
 
-Omit `INSTALL_LINUX_PACKAGES=1` after system setup. For CPU instead of CUDA,
-run `uv sync` and `uv pip install 'paddlepaddle>=3.0.0' 'paddleocr>=2.9.1'`
-in a project environment without the GPU extra. Use `UV_NO_SYNC=1 DEVICE=cpu`
-when you run the wrapper with that environment.
+Use `PADDLEOCR_PROFILE=default|server_fast|mobile_fast` to select OCR
+defaults. `mobile_fast` uses `200` DPI and `PP-OCRv5_mobile_det` with
+`PP-OCRv5_mobile_rec`; `server_fast` keeps `300` DPI and server models.
+Explicit `--ocr-*` flags and explicit environment fields override profile
+defaults. Run `models download-paddleocr` to pre-download the configured
+PaddleOCR weights without running inference:
+
+```sh
+uv run --env-file .env python -m commands.cli models download-paddleocr \
+  --ocr-profile mobile_fast --device cuda
+```
+
+`--ocr-profile` on `predict layoutlm` and `predict mt5` accepts the same
+values. Explicit `--render-dpi`, `--ocr-textline-orientation`,
+`--ocr-det-model-name`, `--ocr-rec-model-name`, and `--ocr-enable-hpi` flags
+always win over the selected profile.
 
 The Python command prints JSON to stdout by default. Use `--output` to
 write a file atomically. Result metadata includes the model IDs, render DPI,
@@ -599,10 +614,23 @@ to change the output path and `TRACE_OUTPUT` to save diagnostics. Set
 argument is a directory, `predict.sh` runs a warm batch with `--pdf-dir`
 and writes under `OUTPUT_DIR` (default `./predictions`).
 
-To benchmark the full DocILE test bundle, pass `--docile-test`. The wrapper
-also accepts the configured bundle's `pdfs/` path, even before it exists.
-It downloads the bundle from ClearML on the first run and reuses it on later
-runs. Use a new benchmark output file and an empty cache for each comparison:
+To benchmark the full DocILE test bundle, pass `--docile-test`. To evaluate
+the leakage-free internal validation split, pass `--docile-val`. The wrappers
+download the bundle from ClearML on the first run, stage the internal
+validation PDFs under `${DOCILE_VAL_DATA_DIR:-data/interim/docile-val-clearml/${val_dataset_id}}/val_pdfs`,
+and reuse the bundle on later runs. Stage validation PDFs directly with:
+
+```sh
+uv run python -m commands.cli datasets stage-pdfs \
+  --bundle-dir ./data/interim/docile-val-clearml/$DOCILE_VAL_ID \
+  --split val --output-dir ./val_pdfs
+```
+
+`datasets stage-pdfs` partitions `raw.parquet` through
+`DatasetsSplit.from_source` so `--split val` selects only the internal
+validation documents and never the held-out test documents. `--docile-test`
+also accepts the configured bundle's `pdfs/` path before it exists. Use a new
+benchmark output file and an empty cache for each comparison:
 
 ```sh
 mkdir -p data/interim
@@ -1100,7 +1128,10 @@ uv run --env-file .env python -m commands.cli models download-mt5 \
 ```
 
 The command uses `INFERENCE_MT5_MODEL_NAME` when `--model-name` is absent and
-stores the bundle in `INFERENCE_MODELS_CACHE_DIR`.
+stores the bundle in `INFERENCE_MODELS_CACHE_DIR`. For line-item checkpoints,
+`models download-layoutlm items --model-name NAME` selects an exact published
+model; without `--model-name` it uses `INFERENCE_ITEMS_MODEL_NAME` and then
+falls back to `INFERENCE_MODEL_NAME`.
 
 ### Predict with mT5
 
@@ -1120,14 +1151,17 @@ latency records. `--docile-raw` uses a local DocILE bundle for OCR parity.
 Blank PDFs return null body fields without generation.
 
 `predict mt5` uses the same two-tier PDF text extraction settings and CLI
-options as `predict layoutlm`: `--pdf-text-mode`, `--digital-render-dpi`,
-`--digital-min-words`, `--ocr-rec-batch-size`, `--ocr-det-limit-side-len`,
-and `--ocr-precision`. Because mT5 consumes text only, born-digital pages skip
-page rendering and PaddleOCR calls, and hybrid PDFs render and run OCR only
-for ineligible pages. Trace `ocr.source` reports `pymupdf`, `paddleocr`, or
-`hybrid`, and each trace page includes its `source`. The same
-`PaddleWordSplitter` sub-word regrouping and PaddleOCR batching, HPI, and
-precision settings apply. See [Predict with LayoutLM](#predict-with-layoutlm)
+options as `predict layoutlm`: `--ocr-profile`, `--pdf-text-mode`,
+`--digital-render-dpi`, `--digital-min-words`, `--ocr-rec-batch-size`,
+`--ocr-det-limit-side-len`, and `--ocr-precision`. Because mT5 consumes text
+only, born-digital pages skip page rendering and PaddleOCR calls, and hybrid
+PDFs render and run OCR only for ineligible pages. Trace `ocr.source` reports
+`pymupdf`, `paddleocr`, or `hybrid`, and each trace page includes its
+`source`. The same `PaddleWordSplitter` sub-word regrouping and PaddleOCR
+batching, HPI, and precision settings apply. `./infra/scripts/mt5/predict.sh`
+and `./infra/scripts/mt5/evaluate_body.sh` also bootstrap missing packages,
+checkpoints, datasets, and weights, accept `--docile-test` and `--docile-val`,
+and keep `.env` optional. See [Predict with LayoutLM](#predict-with-layoutlm)
 for the pipeline, guard defaults, and Kubernetes pod environment settings.
 
 ## ClearML training pipelines

@@ -14,6 +14,7 @@ class _PackedHead(NamedTuple):
 
     emissions: torch.Tensor
     mask: torch.Tensor
+    lengths: torch.Tensor
     source_rows: torch.Tensor
     source_columns: torch.Tensor
     packed_rows: torch.Tensor
@@ -344,28 +345,95 @@ class GroupedBIOCRF(nn.Module):
             if o_bias is not None
             else self.o_bias
         )
-        device = emissions.device
-        predictions = torch.zeros(emissions.shape[:3], dtype=torch.long, device=device)
-        for head_index, packed in self._pack_word_emissions(
-            emissions, word_ids, head_index
-        ):
-            packed_emissions, packed_mask, rows, columns, _, _ = packed
-            if active_o_bias is not None and active_o_bias[head_index] != 0.0:
-                packed_emissions[..., 0] -= active_o_bias[head_index]
-            lengths_cpu = packed_mask.sum(dim=1).tolist()
-            global_ids_tuple = self.head_label_ids[head_index]
-            paths = self._batched_viterbi(
+        packed_heads = list(self._pack_word_emissions(emissions, word_ids, head_index))
+        return self._decode_packed_heads(
+            packed_heads,
+            active_o_bias,
+            shape=emissions.shape[:3],
+            device=emissions.device,
+        )
+
+    def _decode_packed_heads(
+        self,
+        packed_heads: Sequence[tuple[int, _PackedHead]],
+        o_bias: Sequence[float] | None,
+        *,
+        shape: tuple[int, ...],
+        device: torch.device,
+    ) -> torch.Tensor:
+        """Decode all packed heads with one bulk device transfer."""
+        if not packed_heads:
+            return torch.zeros(shape, dtype=torch.long, device=device)
+        max_len = max(packed.emissions.shape[1] for _, packed in packed_heads)
+        max_labels = max(packed.emissions.shape[-1] for _, packed in packed_heads)
+        last_tags_list: list[torch.Tensor] = []
+        backpointers_list: list[torch.Tensor] = []
+        for head_index, packed in packed_heads:
+            packed_emissions = packed.emissions
+            if o_bias is not None and o_bias[head_index] != 0.0:
+                packed_emissions = packed_emissions.clone()
+                packed_emissions[..., 0] -= o_bias[head_index]
+            last_tags, backpointers = self._viterbi_tables(
                 packed_emissions,
-                packed_mask,
-                lengths_cpu,
+                packed.mask,
+                packed.lengths,
                 self._scores(head_index),
                 self._allowed_starts(head_index),
             )
-            flat_global = [global_ids_tuple[tag] for path in paths for tag in path]
-            predictions[rows, head_index, columns] = torch.tensor(
-                flat_global, dtype=torch.long, device=device
+            if (
+                backpointers.shape[1] != max_len - 1
+                or backpointers.shape[-1] != max_labels
+            ):
+                padded = backpointers.new_zeros(
+                    (backpointers.shape[0], max_len - 1, max_labels)
+                )
+                padded[:, : backpointers.shape[1], : backpointers.shape[-1]] = (
+                    backpointers
+                )
+                backpointers = padded
+            last_tags_list.append(last_tags)
+            backpointers_list.append(backpointers)
+
+        lengths = packed_heads[0][1].lengths
+        rows = packed_heads[0][1].source_rows
+        columns = packed_heads[0][1].source_columns
+        num_heads = len(packed_heads)
+        n_seq = lengths.numel()
+        stacked_last_tags = torch.stack(last_tags_list, dim=0)
+        stacked_backpointers = torch.stack(backpointers_list, dim=0)
+        n_last_tags = stacked_last_tags.numel()
+        transferred = torch.cat(
+            (
+                lengths.reshape(-1),
+                stacked_last_tags.reshape(-1),
+                stacked_backpointers.reshape(-1),
+                rows.reshape(-1),
+                columns.reshape(-1),
             )
-        return predictions
+        ).cpu()
+        lengths_cpu = transferred[:n_seq]
+        tags_end = n_seq + n_last_tags
+        last_tags_cpu = transferred[n_seq:tags_end].view(num_heads, n_seq)
+        backpointers_end = tags_end + stacked_backpointers.numel()
+        backpointers_cpu = transferred[tags_end:backpointers_end].view(
+            num_heads, n_seq, max_len - 1, max_labels
+        )
+        rows_cpu = transferred[backpointers_end : backpointers_end + rows.numel()]
+        columns_cpu = transferred[backpointers_end + rows.numel() :]
+
+        predictions = torch.zeros(shape, dtype=torch.long)
+        for head_position, (head_index, _) in enumerate(packed_heads):
+            paths = self._batched_viterbi(
+                backpointers_cpu[head_position],
+                last_tags_cpu[head_position],
+                lengths_cpu,
+            )
+            global_ids = self.head_label_ids[head_index]
+            flat_global = [global_ids[tag] for path in paths for tag in path]
+            predictions[rows_cpu, head_index, columns_cpu] = torch.tensor(
+                flat_global, dtype=torch.long
+            )
+        return predictions.to(device)
 
     @staticmethod
     def _scan_max_plus(potentials: torch.Tensor) -> torch.Tensor:
@@ -440,14 +508,14 @@ class GroupedBIOCRF(nn.Module):
         )
 
     @staticmethod
-    def _batched_viterbi(
+    def _viterbi_tables(
         emissions: torch.Tensor,
         mask: torch.Tensor,
-        lengths: list[int],
+        lengths: torch.Tensor,
         transitions: torch.Tensor,
         allowed_start: torch.Tensor,
-    ) -> list[list[int]]:
-        """Return the best local label sequence for each packed batch item."""
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute last tags and backpointers for packed sequences on device."""
         n_seq, max_len, num_labels = emissions.shape
         start = emissions[:, 0].masked_fill(~allowed_start.unsqueeze(0), -torch.inf)
         if max_len == 1:
@@ -468,21 +536,28 @@ class GroupedBIOCRF(nn.Module):
                 + transitions.view(1, 1, num_labels, num_labels)
             ).argmax(dim=2)
 
-        lengths_tensor = torch.tensor(
-            lengths, dtype=torch.long, device=emissions.device
-        )
         rows = torch.arange(n_seq, device=emissions.device)
-        last_tags = all_scores[rows, lengths_tensor - 1].argmax(dim=1).tolist()
-        bp_cpu = backpointers.cpu().tolist()
+        last_tags = all_scores[rows, lengths - 1].argmax(dim=1)
+        return last_tags, backpointers
+
+    @staticmethod
+    def _batched_viterbi(
+        backpointers: torch.Tensor,
+        last_tags: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> list[list[int]]:
+        """Backtrack local tag paths over zero-copy views of CPU tensors."""
+        lengths_np = lengths.detach().numpy()
+        last_tags_np = last_tags.detach().numpy()
+        backpointers_np = backpointers.detach().numpy()
         paths: list[list[int]] = []
-        for batch_index, seq_len in enumerate(lengths):
-            tag = last_tags[batch_index]
+        for batch_index in range(last_tags_np.shape[0]):
+            seq_len = int(lengths_np[batch_index])
+            tag = int(last_tags_np[batch_index])
             path = [tag]
-            if seq_len > 1:
-                seq_bp = bp_cpu[batch_index]
-                for position in range(seq_len - 1, 0, -1):
-                    tag = seq_bp[position - 1][tag]
-                    path.append(tag)
+            for position in range(seq_len - 1, 0, -1):
+                tag = int(backpointers_np[batch_index, position - 1, tag])
+                path.append(tag)
             path.reverse()
             paths.append(path)
         return paths
@@ -526,7 +601,7 @@ class GroupedBIOCRF(nn.Module):
         emissions_fp32 = emissions.float()
         probabilities = torch.zeros_like(emissions_fp32)
         for head_index, packed in self._pack_word_emissions(emissions_fp32, word_ids):
-            packed_emissions, packed_mask, rows, columns, row_idx, dst_col = packed
+            packed_emissions, packed_mask, _, rows, columns, row_idx, dst_col = packed
             if active_o_bias is not None and active_o_bias[head_index] != 0.0:
                 packed_emissions[..., 0] -= active_o_bias[head_index]
             global_ids = self.get_buffer(f"global_ids_{head_index}")
@@ -594,29 +669,19 @@ class GroupedBIOCRF(nn.Module):
         packed_heads: list[tuple[int, _PackedHead]] = []
 
         def run_decode() -> None:
+            nonlocal predictions
             packed_heads.extend(self._pack_word_emissions(emissions_fp32, word_ids))
-            for head_index, packed in packed_heads:
-                packed_emissions, packed_mask, rows, columns, _, _ = packed
-                if decode_bias is not None and decode_bias[head_index] != 0.0:
-                    packed_emissions = packed_emissions.clone()
-                    packed_emissions[..., 0] -= decode_bias[head_index]
-                lengths_cpu = packed_mask.sum(dim=1).tolist()
-                global_ids_tuple = self.head_label_ids[head_index]
-                paths = self._batched_viterbi(
-                    packed_emissions,
-                    packed_mask,
-                    lengths_cpu,
-                    self._scores(head_index),
-                    self._allowed_starts(head_index),
-                )
-                flat_global = [global_ids_tuple[tag] for path in paths for tag in path]
-                predictions[rows, head_index, columns] = torch.tensor(
-                    flat_global, dtype=torch.long, device=device
-                )
+            predictions = self._decode_packed_heads(
+                packed_heads,
+                decode_bias,
+                shape=emissions.shape[:3],
+                device=device,
+            )
 
         def run_marginals() -> None:
             for head_index, packed in packed_heads:
-                packed_emissions, packed_mask, rows, columns, row_idx, dst_col = packed
+                packed_mask = packed.mask
+                packed_emissions = packed.emissions
                 if marginal_bias is not None and marginal_bias[head_index] != 0.0:
                     packed_emissions = packed_emissions.clone()
                     packed_emissions[..., 0] -= marginal_bias[head_index]
@@ -628,11 +693,11 @@ class GroupedBIOCRF(nn.Module):
                     self._allowed_starts(head_index),
                 )
                 probabilities[
-                    rows.unsqueeze(1),
+                    packed.source_rows.unsqueeze(1),
                     head_index,
-                    columns.unsqueeze(1),
+                    packed.source_columns.unsqueeze(1),
                     global_ids.unsqueeze(0),
-                ] = local_probs[row_idx, dst_col]
+                ] = local_probs[packed.packed_rows, packed.packed_columns]
 
         if phase_context is None:
             run_decode()
@@ -653,7 +718,8 @@ class GroupedBIOCRF(nn.Module):
         """Yield one head at a time with indices for scattering to source tokens."""
         if word_ids.shape[1] == 0:
             return
-        word_ids = word_ids.to(emissions.device)
+        if word_ids.device != emissions.device:
+            word_ids = word_ids.to(emissions.device)
         first_subtoken = word_ids.ge(0)
         first_subtoken[:, 1:] &= word_ids[:, 1:] != word_ids[:, :-1]
         lengths = first_subtoken.sum(dim=1)
@@ -679,7 +745,15 @@ class GroupedBIOCRF(nn.Module):
             packed[row_idx, dst_col] = values
             yield (
                 head_index,
-                _PackedHead(packed, packed_mask, rows, columns, row_idx, dst_col),
+                _PackedHead(
+                    packed,
+                    packed_mask,
+                    lengths,
+                    rows,
+                    columns,
+                    row_idx,
+                    dst_col,
+                ),
             )
 
     @staticmethod

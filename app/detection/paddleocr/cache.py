@@ -71,6 +71,8 @@ class PdfPageCache:
         persist_images: bool = True,
         page_indices: Sequence[int] | None = None,
         page_dpis: Mapping[int, int] | None = None,
+        data: bytes | None = None,
+        document: pymupdf.Document | None = None,
     ) -> tuple[RenderedPage, ...]:
         """Render selected RGB pages in memory, optionally writing cached PNGs."""
         if page_indices is not None:
@@ -79,23 +81,58 @@ class PdfPageCache:
                 return ()
         else:
             indices = None
-        data = pdf_path.read_bytes()
-        with pymupdf.open(stream=data, filetype="pdf") as document:
-            selected = range(len(document)) if indices is None else indices
-            directories: dict[int, Path] = {}
-            pages: list[RenderedPage] = []
-            for index in selected:
-                page_dpi = (
-                    render_dpi
-                    if page_dpis is None
-                    else page_dpis.get(index, render_dpi)
-                )
+        if document is not None:
+            if persist_images and data is None:
+                data = document.tobytes()
+            return self._render_pages(
+                pdf_path,
+                document,
+                render_dpi,
+                persist_images=persist_images,
+                indices=indices,
+                page_dpis=page_dpis,
+                data=data,
+            )
+        if data is None:
+            data = pdf_path.read_bytes()
+        with pymupdf.open(stream=data, filetype="pdf") as opened:
+            return self._render_pages(
+                pdf_path,
+                opened,
+                render_dpi,
+                persist_images=persist_images,
+                indices=indices,
+                page_dpis=page_dpis,
+                data=data,
+            )
+
+    def _render_pages(
+        self,
+        pdf_path: Path,
+        document: pymupdf.Document,
+        render_dpi: int,
+        *,
+        persist_images: bool,
+        indices: tuple[int, ...] | None,
+        page_dpis: Mapping[int, int] | None,
+        data: bytes | None,
+    ) -> tuple[RenderedPage, ...]:
+        """Render selected pages from an open document into memory."""
+        selected = range(len(document)) if indices is None else indices
+        directories: dict[int, Path] = {}
+        pages: list[RenderedPage] = []
+        for index in selected:
+            page_dpi = (
+                render_dpi if page_dpis is None else page_dpis.get(index, render_dpi)
+            )
+            path: Path | None = None
+            if persist_images:
                 if page_dpi not in directories:
                     directories[page_dpi] = self.cache_entry_dir(
                         pdf_path, page_dpi, data=data
                     )
                 path = directories[page_dpi] / f"page_{index:04d}.png"
-                if persist_images and path.is_file():
+                if path.is_file():
                     with Image.open(path) as image:
                         rgb = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
                     pages.append(
@@ -109,26 +146,26 @@ class PdfPageCache:
                         )
                     )
                     continue
-                pixmap = document[index].get_pixmap(
-                    dpi=page_dpi, colorspace=pymupdf.csRGB, alpha=False
+            pixmap = document[index].get_pixmap(
+                dpi=page_dpi, colorspace=pymupdf.csRGB, alpha=False
+            )
+            rgb = (
+                np.frombuffer(pixmap.samples, dtype=np.uint8)
+                .reshape(pixmap.height, pixmap.width, 3)
+                .copy()
+            )
+            if persist_images and path is not None:
+                self._write(path, pixmap.tobytes("png"))
+            pages.append(
+                RenderedPage(
+                    index,
+                    int(pixmap.width),
+                    int(pixmap.height),
+                    page_dpi,
+                    rgb,
+                    path,
                 )
-                rgb = (
-                    np.frombuffer(pixmap.samples, dtype=np.uint8)
-                    .reshape(pixmap.height, pixmap.width, 3)
-                    .copy()
-                )
-                if persist_images:
-                    self._write(path, pixmap.tobytes("png"))
-                pages.append(
-                    RenderedPage(
-                        index,
-                        int(pixmap.width),
-                        int(pixmap.height),
-                        page_dpi,
-                        rgb,
-                        path if persist_images else None,
-                    )
-                )
+            )
         return tuple(pages)
 
     @staticmethod

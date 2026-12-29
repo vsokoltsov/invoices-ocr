@@ -19,6 +19,7 @@ from app.config import (
     DocileInvoicesConfig,
     LayoutLMConfig,
     MT5Config,
+    PaddleOCRConfig,
     Settings,
     get_settings,
 )
@@ -26,7 +27,7 @@ from app.datasets.docile.downloader import DocileDataset, DocileDatasetDownloade
 from app.datasets.docile.enums import DocileSplit
 from app.datasets.docile.loader import DocileDatasetLoader
 from app.datasets.docile.preprocess import DocileSource
-from app.detection.paddleocr import PdfTextMode
+from app.detection.paddleocr import OcrProfile, PdfTextMode
 from app.extraction.bert.debug import BertPytorchDebugPipeline
 from app.extraction.bert.item_preprocess import ItemPreprocessor
 from app.extraction.bert.preprocess import InvoicePreprocessor as BertPreprocessor
@@ -806,16 +807,18 @@ def download_layoutlm_bundle(args: argparse.Namespace, settings: Settings) -> No
     """Download a missing published bundle into the inference model cache.
 
     Args:
-        args: Model role, either body or items.
+        args: Model role, either body or items, and optional model name.
         settings: Inference model names, ClearML project, and local cache root.
     """
     from app.extraction.layoutlm.inference import ClearMLModelCache
 
     config = settings.INFERENCE
-    if args.role == "body":
+    if args.model_name:
+        name = args.model_name
+    elif args.role == "body":
         name = config.BODY_MODEL_NAME or LAYOUTLM_BODY_MODEL
     else:
-        name = config.ITEMS_MODEL_NAME or LAYOUTLM_ITEMS_MODEL
+        name = config.ITEMS_MODEL_NAME or config.MODEL_NAME
     cache = ClearMLModelCache(
         Path(config.MODELS_CACHE_DIR).expanduser(), config.PROJECT
     )
@@ -839,6 +842,89 @@ def download_mt5_model(args: argparse.Namespace, settings: Settings) -> None:
     )
     with cache.resolve(name) as bundle:
         print(bundle)
+
+
+_OCR_PROFILE_FIELDS = frozenset(
+    {
+        "USE_TEXTLINE_ORIENTATION",
+        "ENABLE_HPI",
+        "DET_MODEL_NAME",
+        "REC_MODEL_NAME",
+    }
+)
+
+
+def _resolve_paddleocr_config(
+    settings: Settings,
+    *,
+    profile: OcrProfile,
+    overrides: dict[str, object],
+    device: LayoutLMDevice | None,
+    ocr_device: LayoutLMDevice | None,
+) -> PaddleOCRConfig:
+    """Resolve OCR settings from profile defaults and explicit overrides."""
+    explicit = settings.PADDLEOCR.model_fields_set
+    values = {
+        key: value
+        for key, value in settings.PADDLEOCR.model_dump().items()
+        if key not in _OCR_PROFILE_FIELDS or key in explicit
+    }
+    values["PROFILE"] = profile
+    values.update({key: value for key, value in overrides.items() if value is not None})
+    if ocr_device is not None:
+        values["DEVICE"] = ocr_device
+    elif settings.PADDLEOCR.DEVICE == LayoutLMDevice.AUTO and device is not None:
+        values["DEVICE"] = device
+    return PaddleOCRConfig(_env_file=None, **values)
+
+
+def _resolve_render_dpi(
+    settings: Settings, profile: OcrProfile, render_dpi: int | None
+) -> int:
+    """Choose an explicit render DPI, a mobile profile default, or settings."""
+    if render_dpi is not None:
+        return render_dpi
+    if (
+        profile == OcrProfile.MOBILE_FAST
+        and "RENDER_DPI" not in settings.INFERENCE.model_fields_set
+    ):
+        return 200
+    return settings.INFERENCE.RENDER_DPI
+
+
+def download_paddleocr_models(args: argparse.Namespace, settings: Settings) -> None:
+    """Download the configured PaddleOCR and PaddleX model weights."""
+    from app.detection.paddleocr import PaddleOCRDetector, PdfPageCache
+
+    ocr = _resolve_paddleocr_config(
+        settings,
+        profile=args.ocr_profile,
+        overrides={
+            "LANG": args.ocr_lang,
+            "DET_MODEL_NAME": args.ocr_det_model_name,
+            "REC_MODEL_NAME": args.ocr_rec_model_name,
+            "USE_TEXTLINE_ORIENTATION": args.ocr_textline_orientation,
+            "ENABLE_HPI": args.ocr_enable_hpi,
+        },
+        device=args.device,
+        ocr_device=args.ocr_device,
+    )
+    cache = PdfPageCache(Path(settings.INFERENCE.CACHE_DIR).expanduser())
+    PaddleOCRDetector(ocr, cache).download_models()
+
+
+def stage_pdfs(args: argparse.Namespace, settings: Settings) -> None:
+    """Stage PDFs for one split from a local DocILE bundle."""
+    from app.datasets.docile.staging import stage_docile_split_pdfs
+
+    staged = stage_docile_split_pdfs(
+        args.bundle_dir.expanduser(),
+        args.split,
+        args.output_dir.expanduser(),
+        random_seed=args.random_seed,
+        use_official_split=args.use_official_split,
+    )
+    print(staged)
 
 
 def download_clearml_model(args: argparse.Namespace, settings: Settings) -> None:
@@ -880,7 +966,7 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     import sys
     from contextlib import redirect_stdout
 
-    from app.config import InferenceConfig, PaddleOCRConfig
+    from app.config import InferenceConfig
     from app.extraction.layoutlm.benchmark import JsonlBenchmarkObserver
     from app.extraction.layoutlm.inference import LayoutLMInferenceService
 
@@ -944,6 +1030,7 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     if benchmark is not None and (benchmark.exists() or benchmark.is_symlink()):
         raise FileExistsError(f"Benchmark output already exists: {benchmark}")
 
+    render_dpi = _resolve_render_dpi(settings, args.ocr_profile, args.render_dpi)
     inference = InferenceConfig.model_validate(
         {
             **settings.INFERENCE.model_dump(),
@@ -955,7 +1042,7 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
             "PROJECT": args.project,
             "MODELS_CACHE_DIR": str(models_cache),
             "CACHE_DIR": str(cache),
-            "RENDER_DPI": args.render_dpi,
+            "RENDER_DPI": render_dpi,
             "PDF_TEXT_MODE": args.pdf_text_mode,
             "DIGITAL_RENDER_DPI": args.digital_render_dpi,
             "DIGITAL_MIN_WORDS": args.digital_min_words,
@@ -966,23 +1053,23 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
             "USE_FP16": args.fp16,
         }
     )
-    ocr_values = {
-        **settings.PADDLEOCR.model_dump(),
-        "LANG": args.ocr_lang,
-        "MIN_CONFIDENCE": args.ocr_min_confidence,
-        "USE_TEXTLINE_ORIENTATION": args.ocr_textline_orientation,
-        "DET_MODEL_NAME": args.ocr_det_model_name,
-        "REC_MODEL_NAME": args.ocr_rec_model_name,
-        "ENABLE_HPI": args.ocr_enable_hpi,
-        "REC_BATCH_SIZE": args.ocr_rec_batch_size,
-        "DET_LIMIT_SIDE_LEN": args.ocr_det_limit_side_len,
-        "PRECISION": args.ocr_precision,
-    }
-    if args.ocr_device is not None:
-        ocr_values["DEVICE"] = args.ocr_device
-    elif settings.PADDLEOCR.DEVICE == LayoutLMDevice.AUTO:
-        ocr_values["DEVICE"] = args.device
-    ocr = PaddleOCRConfig.model_validate(ocr_values)
+    ocr = _resolve_paddleocr_config(
+        settings,
+        profile=args.ocr_profile,
+        overrides={
+            "LANG": args.ocr_lang,
+            "MIN_CONFIDENCE": args.ocr_min_confidence,
+            "USE_TEXTLINE_ORIENTATION": args.ocr_textline_orientation,
+            "DET_MODEL_NAME": args.ocr_det_model_name,
+            "REC_MODEL_NAME": args.ocr_rec_model_name,
+            "ENABLE_HPI": args.ocr_enable_hpi,
+            "REC_BATCH_SIZE": args.ocr_rec_batch_size,
+            "DET_LIMIT_SIDE_LEN": args.ocr_det_limit_side_len,
+            "PRECISION": args.ocr_precision,
+        },
+        device=args.device,
+        ocr_device=args.ocr_device,
+    )
     observer = JsonlBenchmarkObserver(benchmark) if benchmark is not None else None
     try:
         active_settings = settings.model_copy(
@@ -1038,7 +1125,7 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
     import sys
     from contextlib import redirect_stdout
 
-    from app.config import InferenceConfig, PaddleOCRConfig
+    from app.config import InferenceConfig
     from app.extraction.layoutlm.benchmark import JsonlBenchmarkObserver
     from app.extraction.mt5.inference import MT5InferenceService
 
@@ -1102,6 +1189,7 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
     if benchmark is not None and (benchmark.exists() or benchmark.is_symlink()):
         raise FileExistsError(f"Benchmark output already exists: {benchmark}")
 
+    render_dpi = _resolve_render_dpi(settings, args.ocr_profile, args.render_dpi)
     inference = InferenceConfig.model_validate(
         {
             **settings.INFERENCE.model_dump(),
@@ -1109,7 +1197,7 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
             "PROJECT": args.project,
             "MODELS_CACHE_DIR": str(models_cache),
             "CACHE_DIR": str(cache),
-            "RENDER_DPI": args.render_dpi,
+            "RENDER_DPI": render_dpi,
             "PDF_TEXT_MODE": args.pdf_text_mode,
             "DIGITAL_RENDER_DPI": args.digital_render_dpi,
             "DIGITAL_MIN_WORDS": args.digital_min_words,
@@ -1119,23 +1207,23 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
             "WARMUP_OCR": args.warmup_ocr,
         }
     )
-    ocr_values = {
-        **settings.PADDLEOCR.model_dump(),
-        "LANG": args.ocr_lang,
-        "MIN_CONFIDENCE": args.ocr_min_confidence,
-        "USE_TEXTLINE_ORIENTATION": args.ocr_textline_orientation,
-        "DET_MODEL_NAME": args.ocr_det_model_name,
-        "REC_MODEL_NAME": args.ocr_rec_model_name,
-        "ENABLE_HPI": args.ocr_enable_hpi,
-        "REC_BATCH_SIZE": args.ocr_rec_batch_size,
-        "DET_LIMIT_SIDE_LEN": args.ocr_det_limit_side_len,
-        "PRECISION": args.ocr_precision,
-    }
-    if args.ocr_device is not None:
-        ocr_values["DEVICE"] = args.ocr_device
-    elif settings.PADDLEOCR.DEVICE == LayoutLMDevice.AUTO:
-        ocr_values["DEVICE"] = args.device
-    ocr = PaddleOCRConfig.model_validate(ocr_values)
+    ocr = _resolve_paddleocr_config(
+        settings,
+        profile=args.ocr_profile,
+        overrides={
+            "LANG": args.ocr_lang,
+            "MIN_CONFIDENCE": args.ocr_min_confidence,
+            "USE_TEXTLINE_ORIENTATION": args.ocr_textline_orientation,
+            "DET_MODEL_NAME": args.ocr_det_model_name,
+            "REC_MODEL_NAME": args.ocr_rec_model_name,
+            "ENABLE_HPI": args.ocr_enable_hpi,
+            "REC_BATCH_SIZE": args.ocr_rec_batch_size,
+            "DET_LIMIT_SIDE_LEN": args.ocr_det_limit_side_len,
+            "PRECISION": args.ocr_precision,
+        },
+        device=args.device,
+        ocr_device=args.ocr_device,
+    )
     observer = JsonlBenchmarkObserver(benchmark) if benchmark is not None else None
     try:
         active_settings = settings.model_copy(
@@ -1259,7 +1347,13 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layoutlm.add_argument("--cache-dir", type=Path, default=inference.CACHE_DIR)
     layoutlm.add_argument("--refresh-model", action="store_true")
     layoutlm.add_argument("--refresh-ocr", action="store_true")
-    layoutlm.add_argument("--render-dpi", type=int, default=inference.RENDER_DPI)
+    layoutlm.add_argument(
+        "--ocr-profile",
+        type=OcrProfile,
+        choices=list(OcrProfile),
+        default=settings.PADDLEOCR.PROFILE,
+    )
+    layoutlm.add_argument("--render-dpi", type=int, default=None)
     layoutlm.add_argument(
         "--pdf-text-mode",
         type=PdfTextMode,
@@ -1304,18 +1398,14 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     layoutlm.add_argument(
         "--ocr-textline-orientation",
         action=argparse.BooleanOptionalAction,
-        default=settings.PADDLEOCR.USE_TEXTLINE_ORIENTATION,
+        default=None,
     )
-    layoutlm.add_argument(
-        "--ocr-det-model-name", default=settings.PADDLEOCR.DET_MODEL_NAME
-    )
-    layoutlm.add_argument(
-        "--ocr-rec-model-name", default=settings.PADDLEOCR.REC_MODEL_NAME
-    )
+    layoutlm.add_argument("--ocr-det-model-name", default=None)
+    layoutlm.add_argument("--ocr-rec-model-name", default=None)
     layoutlm.add_argument(
         "--ocr-enable-hpi",
         action=argparse.BooleanOptionalAction,
-        default=settings.PADDLEOCR.ENABLE_HPI,
+        default=None,
     )
     layoutlm.add_argument(
         "--ocr-rec-batch-size",
@@ -1374,7 +1464,13 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     mt5_predict.add_argument("--cache-dir", type=Path, default=inference.CACHE_DIR)
     mt5_predict.add_argument("--refresh-model", action="store_true")
     mt5_predict.add_argument("--refresh-ocr", action="store_true")
-    mt5_predict.add_argument("--render-dpi", type=int, default=inference.RENDER_DPI)
+    mt5_predict.add_argument(
+        "--ocr-profile",
+        type=OcrProfile,
+        choices=list(OcrProfile),
+        default=settings.PADDLEOCR.PROFILE,
+    )
+    mt5_predict.add_argument("--render-dpi", type=int, default=None)
     mt5_predict.add_argument(
         "--pdf-text-mode",
         type=PdfTextMode,
@@ -1420,18 +1516,14 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     mt5_predict.add_argument(
         "--ocr-textline-orientation",
         action=argparse.BooleanOptionalAction,
-        default=settings.PADDLEOCR.USE_TEXTLINE_ORIENTATION,
+        default=None,
     )
-    mt5_predict.add_argument(
-        "--ocr-det-model-name", default=settings.PADDLEOCR.DET_MODEL_NAME
-    )
-    mt5_predict.add_argument(
-        "--ocr-rec-model-name", default=settings.PADDLEOCR.REC_MODEL_NAME
-    )
+    mt5_predict.add_argument("--ocr-det-model-name", default=None)
+    mt5_predict.add_argument("--ocr-rec-model-name", default=None)
     mt5_predict.add_argument(
         "--ocr-enable-hpi",
         action=argparse.BooleanOptionalAction,
-        default=settings.PADDLEOCR.ENABLE_HPI,
+        default=None,
     )
     mt5_predict.add_argument(
         "--ocr-rec-batch-size",
@@ -1483,6 +1575,7 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         help="Download a missing body or line-item model into the inference cache",
     )
     bundle.add_argument("role", choices=("body", "items"))
+    bundle.add_argument("--model-name", default=None)
     bundle.set_defaults(handler=download_layoutlm_bundle)
     mt5_bundle = registry_commands.add_parser(
         "download-mt5",
@@ -1490,6 +1583,42 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
     )
     mt5_bundle.add_argument("--model-name", default=settings.INFERENCE.MT5_MODEL_NAME)
     mt5_bundle.set_defaults(handler=download_mt5_model)
+    paddle_bundle = registry_commands.add_parser(
+        "download-paddleocr",
+        help="Download PaddleOCR and PaddleX model weights into the cache",
+    )
+    paddle_bundle.add_argument(
+        "--ocr-profile",
+        type=OcrProfile,
+        choices=list(OcrProfile),
+        default=settings.PADDLEOCR.PROFILE,
+    )
+    paddle_bundle.add_argument("--ocr-lang", default=settings.PADDLEOCR.LANG)
+    paddle_bundle.add_argument("--ocr-det-model-name", default=None)
+    paddle_bundle.add_argument("--ocr-rec-model-name", default=None)
+    paddle_bundle.add_argument(
+        "--ocr-textline-orientation",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
+    paddle_bundle.add_argument(
+        "--ocr-enable-hpi",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
+    paddle_bundle.add_argument(
+        "--device",
+        type=LayoutLMDevice,
+        choices=list(LayoutLMDevice),
+        default=settings.INFERENCE.DEVICE,
+    )
+    paddle_bundle.add_argument(
+        "--ocr-device",
+        type=LayoutLMDevice,
+        choices=list(LayoutLMDevice),
+        default=None,
+    )
+    paddle_bundle.set_defaults(handler=download_paddleocr_models)
     model_download = registry_commands.add_parser(
         "download", help="Download a ClearML checkpoint and processor"
     )
@@ -1744,6 +1873,24 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--destination-path", required=True, help="New or empty local directory."
     )
     clearml_download.set_defaults(handler=download_clearml_dataset)
+
+    stage_pdfs_parser = dataset_commands.add_parser(
+        "stage-pdfs", help="Stage the PDFs for one DocILE split"
+    )
+    stage_pdfs_parser.add_argument("--bundle-dir", type=Path, required=True)
+    stage_pdfs_parser.add_argument(
+        "--split", choices=("train", "val", "test"), required=True
+    )
+    stage_pdfs_parser.add_argument("--output-dir", type=Path, required=True)
+    stage_pdfs_parser.add_argument(
+        "--random-seed", type=int, default=settings.RANDOM_SEED
+    )
+    stage_pdfs_parser.add_argument(
+        "--use-official-split",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    stage_pdfs_parser.set_defaults(handler=stage_pdfs)
 
     upload = dataset_commands.add_parser(
         "upload", help="Upload versioned datasets to ClearML"

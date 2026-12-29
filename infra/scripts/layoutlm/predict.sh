@@ -4,77 +4,172 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 if (( $# != 1 )); then
-    printf 'Usage: %s <pdf|docile_id[.pdf]|pdf_dir|--docile-test>\n' "$0" >&2
+    printf 'Usage: %s <pdf|docile_id[.pdf]|pdf_dir|--docile-test' "$0" >&2
+    printf '|--docile-val>\n' >&2
     printf 'Set INSTALL_LINUX_PACKAGES=1 to install system libraries.\n' >&2
     exit 2
 fi
 
-input="$1"
-pdf="${input}"
-dataset_id="${DOCILE_TEST_DATASET_ID:-171adfc338fc42b5bc89d03c5f2b1b1a}"
-default_dir="data/interim/docile-clearml/${dataset_id}"
-dataset_dir="${DOCILE_TEST_DATA_DIR:-${default_dir}}"
-bundle_pdfs="${dataset_dir%/}/pdfs"
-
-input_path="${input%/}"
-bundle_path="${bundle_pdfs}"
-if [[ "${input_path}" != /* ]]; then
-    input_path="${PWD}/${input_path#./}"
-fi
-if [[ "${bundle_path}" != /* ]]; then
-    bundle_path="${PWD}/${bundle_path#./}"
-fi
-is_directory=0
-use_docile_bundle=0
-if [[ "${input}" == --docile-test ]] ||
-   [[ "${input_path}" == "${bundle_path}" ]]; then
-    use_docile_bundle=1
-    is_directory=1
-    pdf="${bundle_pdfs}"
-elif [[ -d "${input}" ]]; then
-    is_directory=1
-fi
-ocr_source="${OCR_SOURCE:-pdf}"
-cli=(uv run)
-if [[ -f .env ]]; then
-    cli+=(--env-file .env)
-fi
-
-if [[ "${ocr_source}" != pdf && "${ocr_source}" != docile ]]; then
-    printf 'OCR_SOURCE must be pdf or docile.\n' >&2
-    exit 2
-fi
-
-if [[ "${is_directory}" == 0 ]] &&
-   [[ "${ocr_source}" == docile || ! -f "${pdf}" ]]; then
-    if [[ "${pdf}" =~ ^([[:alnum:]_-]+)(\.pdf)?$ ]]; then
-        use_docile_bundle=1
-        pdf="${bundle_pdfs}/${BASH_REMATCH[1]}.pdf"
-    elif [[ "${ocr_source}" == docile ]]; then
-        printf 'DocILE OCR requires a DocILE document ID or PDF name.\n' >&2
-        exit 2
+abs_path() {
+    local path="$1"
+    if [[ "${path}" != /* ]]; then
+        path="${PWD}/${path#./}"
     fi
-fi
+    printf '%s' "${path}"
+}
 
-if [[ "${INSTALL_LINUX_PACKAGES:-0}" == 1 ]]; then
-    if [[ "$(uname -s)" != Linux ]] || ! command -v apt-get >/dev/null; then
+install_linux_packages() {
+    local mode="${INSTALL_LINUX_PACKAGES:-auto}"
+    local glib=libglib2.0-0
+    case "${mode}" in
+        auto|1|0) ;;
+        *)
+            printf 'INSTALL_LINUX_PACKAGES must be auto, 1, or 0.\n' >&2
+            exit 2
+            ;;
+    esac
+    if command -v apt-cache >/dev/null 2>&1 &&
+       apt-cache show libglib2.0-0t64 >/dev/null 2>&1; then
+        glib=libglib2.0-0t64
+    fi
+    if [[ "${mode}" == 0 ]]; then
+        return 0
+    fi
+    if [[ "${mode}" == auto ]]; then
+        [[ "$(uname -s)" == Linux ]] || return 0
+        command -v apt-get >/dev/null 2>&1 || return 0
+        command -v dpkg >/dev/null 2>&1 || return 0
+        if dpkg -s libgl1 libgomp1 "${glib}" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    if [[ "$(uname -s)" != Linux ]] ||
+       ! command -v apt-get >/dev/null 2>&1; then
         printf 'System package setup requires Debian or Ubuntu with APT.\n' >&2
         exit 1
     fi
-    apt=(env DEBIAN_FRONTEND=noninteractive apt-get)
+    local apt=(env DEBIAN_FRONTEND=noninteractive apt-get)
     if (( EUID != 0 )); then
-        if ! command -v sudo >/dev/null; then
+        if ! command -v sudo >/dev/null 2>&1; then
             printf 'System package setup requires root or sudo.\n' >&2
             exit 1
         fi
         apt=(sudo "${apt[@]}")
     fi
     "${apt[@]}" update >&2
-    glib=libglib2.0-0
-    if apt-cache show libglib2.0-0t64 >/dev/null 2>&1; then
-        glib=libglib2.0-0t64
+    "${apt[@]}" install -y --no-install-recommends \
+        libgl1 libgomp1 "${glib}" >&2
+}
+
+resolve_ocr_device() {
+    local device="${PADDLEOCR_DEVICE:-}"
+    if [[ -z "${device}" || "${device}" == auto ]]; then
+        device="${DEVICE:-}"
     fi
-    "${apt[@]}" install -y --no-install-recommends libgl1 libgomp1 "$glib" >&2
+    if [[ -z "${device}" || "${device}" == auto ]]; then
+        if command -v nvidia-smi >/dev/null 2>&1 &&
+           nvidia-smi >/dev/null 2>&1; then
+            device=cuda
+        else
+            device=cpu
+        fi
+    fi
+    case "${device}" in
+        cuda|CUDA|gpu|GPU) printf '%s' cuda ;;
+        *) printf '%s' cpu ;;
+    esac
+}
+
+hpi_enabled() {
+    local value="${PADDLEOCR_ENABLE_HPI:-}"
+    if [[ -n "${value}" ]]; then
+        case "${value}" in
+            true|TRUE|True|1|yes|YES) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    case "${PADDLEOCR_PROFILE:-}" in
+        server_fast|SERVER_FAST|mobile_fast|MOBILE_FAST) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+install_linux_packages
+
+uname_s="$(uname -s)"
+uname_m="$(uname -m)"
+is_linux_x86=0
+if [[ "${uname_s}" == Linux ]]; then
+    case "${uname_m}" in
+        x86_64|amd64|Linux) is_linux_x86=1 ;;
+    esac
+fi
+
+cli=(uv run)
+if [[ -f .env ]]; then
+    cli+=(--env-file .env)
+fi
+if [[ -d .venv ]]; then
+    export UV_NO_SYNC=1
+fi
+
+input="$1"
+ocr_source="${OCR_SOURCE:-pdf}"
+if [[ "${ocr_source}" != pdf && "${ocr_source}" != docile ]]; then
+    printf 'OCR_SOURCE must be pdf or docile.\n' >&2
+    exit 2
+fi
+
+test_dataset_id="${DOCILE_TEST_DATASET_ID:-171adfc338fc42b5bc89d03c5f2b1b1a}"
+test_default_dir="data/interim/docile-clearml/${test_dataset_id}"
+test_dir="${DOCILE_TEST_DATA_DIR:-${test_default_dir}}"
+test_bundle="${test_dir%/}/pdfs"
+
+val_dataset_id="${DOCILE_VAL_DATASET_ID:-1b154ac732494dd580f0b3544b7ea5aa}"
+val_default_dir="data/interim/docile-val-clearml/${val_dataset_id}"
+val_dir="${DOCILE_VAL_DATA_DIR:-${val_default_dir}}"
+val_bundle="${val_dir%/}/pdfs"
+val_pdfs="${val_dir%/}/val_pdfs"
+
+pdf="${input}"
+dataset_id="${test_dataset_id}"
+dataset_dir="${test_dir}"
+bundle_pdfs="${test_bundle}"
+is_directory=0
+use_docile_bundle=0
+need_stage_val=0
+
+input_path="$(abs_path "${input%/}")"
+test_bundle_path="$(abs_path "${test_bundle%/}")"
+val_pdfs_path="$(abs_path "${val_pdfs%/}")"
+
+if [[ "${input}" == --docile-test ]] ||
+   [[ "${input_path}" == "${test_bundle_path}" ]]; then
+    use_docile_bundle=1
+    is_directory=1
+    pdf="${test_bundle}"
+elif [[ "${input}" == --docile-val ]] ||
+     [[ "${input_path}" == "${val_pdfs_path}" ]]; then
+    use_docile_bundle=1
+    is_directory=1
+    need_stage_val=1
+    dataset_id="${val_dataset_id}"
+    dataset_dir="${val_dir}"
+    bundle_pdfs="${val_bundle}"
+    pdf="${val_pdfs}"
+elif [[ -d "${input}" ]]; then
+    is_directory=1
+fi
+
+if [[ "${is_directory}" == 0 ]] &&
+   [[ "${ocr_source}" == docile || ! -f "${pdf}" ]]; then
+    if [[ "${pdf}" =~ ^([[:alnum:]_-]+)(\.pdf)?$ ]]; then
+        use_docile_bundle=1
+        pdf="${test_bundle}/${BASH_REMATCH[1]}.pdf"
+    elif [[ "${ocr_source}" == docile ]]; then
+        printf 'DocILE OCR requires a DocILE document ID or PDF name.\n' >&2
+        exit 2
+    fi
 fi
 
 raw="${dataset_dir}/raw.parquet"
@@ -83,9 +178,18 @@ if [[ "${use_docile_bundle}" == 1 ]] &&
     "${cli[@]}" python -m commands.cli datasets download clearml \
         --dataset-id "${dataset_id}" --destination-path "${dataset_dir}" >&2
 fi
-if [[ -z "${MODEL_DIR:-}" && "${LAYOUTLM_ITEMS_ONLY:-0}" != 1 ]]; then
-    "${cli[@]}" python -m commands.cli models download-layoutlm body >&2
-    "${cli[@]}" python -m commands.cli models download-layoutlm items >&2
+
+if [[ -z "${MODEL_DIR:-}" ]]; then
+    if [[ "${LAYOUTLM_ITEMS_ONLY:-0}" == 1 ]]; then
+        "${cli[@]}" python -m commands.cli models download-layoutlm items \
+            --model-name \
+            "${INFERENCE_MODEL_NAME:-layoutlmv3-items-best}" >&2
+    else
+        "${cli[@]}" python -m commands.cli models download-layoutlm body >&2
+        "${cli[@]}" python -m commands.cli models download-layoutlm items \
+            --model-name \
+            "${INFERENCE_ITEMS_MODEL_NAME:-layoutlmv3-items-best}" >&2
+    fi
 fi
 
 if [[ "${use_docile_bundle}" == 1 ]] &&
@@ -94,6 +198,11 @@ if [[ "${use_docile_bundle}" == 1 ]] &&
     printf 'Invalid DocILE bundle; need pdfs/ and readable raw.parquet: %s\n' \
         "${dataset_dir}" >&2
     exit 1
+fi
+if [[ "${need_stage_val}" == 1 ]]; then
+    "${cli[@]}" python -m commands.cli datasets stage-pdfs \
+        --bundle-dir "${dataset_dir}" --split val \
+        --output-dir "${val_pdfs}" >&2
 fi
 if [[ "${is_directory}" == 1 ]]; then
     if ! compgen -G "${pdf}/*.pdf" >/dev/null; then
@@ -127,6 +236,9 @@ if [[ -n "${INFERENCE_BODY_MODEL_NAME:-}" ]]; then
 fi
 if [[ -n "${INFERENCE_ITEMS_MODEL_NAME:-}" ]]; then
     options+=(--items-model-name "${INFERENCE_ITEMS_MODEL_NAME}")
+fi
+if [[ -n "${PADDLEOCR_PROFILE:-}" ]]; then
+    options+=(--ocr-profile "${PADDLEOCR_PROFILE}")
 fi
 if [[ -n "${INFERENCE_RENDER_DPI:-}" ]]; then
     options+=(--render-dpi "${INFERENCE_RENDER_DPI}")
@@ -206,14 +318,108 @@ fi
 
 if [[ "${ocr_source}" == docile ]]; then
     options+=(--docile-raw "${raw}")
-elif [[ "${INFERENCE_PDF_TEXT_MODE:-}" != digital_only ]]; then
+elif [[ -n "${DOCILE_RAW:-}" ]]; then
+    options+=(--docile-raw "${DOCILE_RAW}")
+fi
+
+ocr_active=1
+if [[ "${ocr_source}" == docile || -n "${DOCILE_RAW:-}" ||
+      "${INFERENCE_PDF_TEXT_MODE:-}" == digital_only ]]; then
+    ocr_active=0
+fi
+if [[ "${ocr_active}" == 1 ]]; then
+    install_ocr="${INSTALL_OCR_PACKAGES:-auto}"
+    case "${install_ocr}" in
+        auto|1|0) ;;
+        *)
+            printf 'INSTALL_OCR_PACKAGES must be auto, 1, or 0.\n' >&2
+            exit 2
+            ;;
+    esac
     check='import importlib.util as u
 missing = any(u.find_spec(n) is None for n in ("paddle", "paddleocr"))
 raise SystemExit(missing)'
-    if ! "${cli[@]}" python -c "${check}" >&2; then
-        printf '%s\n' \
-            'Install PaddleOCR and the CPU or CUDA PaddlePaddle package.' >&2
+    packages_present=0
+    if "${cli[@]}" python -c "${check}" >&2; then
+        packages_present=1
+    fi
+    if [[ "${packages_present}" == 0 && "${install_ocr}" == 0 ]]; then
+        msg='Install PaddleOCR and the CPU or CUDA PaddlePaddle package.'
+        printf '%s\n' "${msg}" >&2
         exit 1
+    fi
+    if [[ "${install_ocr}" == 1 ||
+          ( "${install_ocr}" == auto && "${packages_present}" == 0 ) ]]; then
+        ocr_device="$(resolve_ocr_device)"
+        if [[ "${is_linux_x86}" == 1 && "${ocr_device}" == cuda ]]; then
+            uv sync --extra ocr-gpu >&2
+        else
+            uv sync >&2
+            uv pip install "paddlepaddle>=3.0.0" "paddleocr>=2.9.1" >&2
+        fi
+        export UV_NO_SYNC=1
+    else
+        export UV_NO_SYNC=1
+    fi
+    if [[ "${is_linux_x86}" == 1 ]] && hpi_enabled; then
+        hpi_check='import importlib.util as u
+missing = u.find_spec("ultra_infer") is None and \
+u.find_spec("onnxruntime") is None
+raise SystemExit(missing)'
+        if ! "${cli[@]}" python -c "${hpi_check}" >/dev/null 2>&1; then
+            hpi_device=gpu
+            if [[ "$(resolve_ocr_device)" != cuda ]]; then
+                hpi_device=cpu
+            fi
+            if ! uv pip install "pip>=24.0" >&2; then
+                printf 'Warning: could not install pip for HPI.\n' >&2
+            elif ! uv run --no-sync paddleocr install_hpi_deps \
+                "${hpi_device}" >&2; then
+                printf 'Warning: PaddleX HPI dependencies are unavailable.\n' \
+                    >&2
+            fi
+        fi
+    fi
+    if [[ "${DOWNLOAD_OCR_MODELS:-1}" != 0 ]]; then
+        download_options=()
+        if [[ -n "${PADDLEOCR_PROFILE:-}" ]]; then
+            download_options+=(--ocr-profile "${PADDLEOCR_PROFILE}")
+        fi
+        if [[ -n "${PADDLEOCR_LANG:-}" ]]; then
+            download_options+=(--ocr-lang "${PADDLEOCR_LANG}")
+        fi
+        if [[ -n "${PADDLEOCR_DET_MODEL_NAME:-}" ]]; then
+            download_options+=(--ocr-det-model-name \
+                "${PADDLEOCR_DET_MODEL_NAME}")
+        fi
+        if [[ -n "${PADDLEOCR_REC_MODEL_NAME:-}" ]]; then
+            download_options+=(--ocr-rec-model-name \
+                "${PADDLEOCR_REC_MODEL_NAME}")
+        fi
+        if [[ -n "${PADDLEOCR_USE_TEXTLINE_ORIENTATION:-}" ]]; then
+            case "${PADDLEOCR_USE_TEXTLINE_ORIENTATION}" in
+                true|TRUE|True|1|yes|YES)
+                    download_options+=(--ocr-textline-orientation) ;;
+                false|FALSE|False|0|no|NO)
+                    download_options+=(--no-ocr-textline-orientation) ;;
+            esac
+        fi
+        if [[ -n "${PADDLEOCR_ENABLE_HPI:-}" ]]; then
+            case "${PADDLEOCR_ENABLE_HPI}" in
+                true|TRUE|True|1|yes|YES)
+                    download_options+=(--ocr-enable-hpi) ;;
+                false|FALSE|False|0|no|NO)
+                    download_options+=(--no-ocr-enable-hpi) ;;
+            esac
+        fi
+        if [[ -n "${DEVICE:-}" ]]; then
+            download_options+=(--device "${DEVICE}")
+        fi
+        if [[ -n "${PADDLEOCR_DEVICE:-}" ]]; then
+            download_options+=(--ocr-device "${PADDLEOCR_DEVICE}")
+        fi
+        "${cli[@]}" python -m commands.cli models download-paddleocr \
+            ${download_options[@]+"${download_options[@]}"} >&2
     fi
 fi
 

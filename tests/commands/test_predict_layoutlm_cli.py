@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 
+from app.aggregates.layoutlm.params import LayoutLMDevice
 from app.config import InferenceConfig, PaddleOCRConfig, Settings
-from app.detection.paddleocr import PdfTextMode
+from app.detection.paddleocr import OcrProfile, PdfTextMode
 from app.extraction.layoutlm import inference
 from commands import cli
 
@@ -370,3 +372,348 @@ def test_runtime_and_ocr_flags_wire_into_config(
     assert config.PADDLEOCR.REC_BATCH_SIZE == 48
     assert config.PADDLEOCR.DET_LIMIT_SIDE_LEN == 1280
     assert config.PADDLEOCR.PRECISION == "fp32"
+
+
+def _write_staging_bundle(tmp_path: Path) -> tuple[Path, list[str]]:
+    """Create a DocILE bundle with train vendors and held-out validation rows."""
+    bundle = tmp_path / "bundle"
+    (bundle / "pdfs").mkdir(parents=True)
+    rows = []
+    document_ids = [f"train_{index:02d}" for index in range(12)]
+    document_ids += [f"heldout_{index:02d}" for index in range(2)]
+    for index, document_id in enumerate(document_ids):
+        if document_id.startswith("train"):
+            split = "train"
+            seller = "Alpha" if index % 2 == 0 else "Beta"
+        else:
+            split = "val"
+            seller = "HeldOut"
+        rows.append(
+            {
+                "document_id": document_id,
+                "split": split,
+                "json_data": json.dumps(
+                    {"invoice": {"seller_name": {"value": seller}}}
+                ),
+            }
+        )
+        (bundle / "pdfs" / f"{document_id}.pdf").write_bytes(b"%PDF")
+    pd.DataFrame(rows).to_parquet(bundle / "raw.parquet", index=False)
+    return bundle, document_ids
+
+
+def test_datasets_stage_pdfs_stages_only_internal_validation_split(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.datasets.split import DatasetsSplit
+
+    bundle, _ = _write_staging_bundle(tmp_path)
+    frame = pd.read_parquet(
+        bundle / "raw.parquet", columns=["document_id", "split", "json_data"]
+    )
+    partitions = DatasetsSplit.from_source(
+        frame, random_seed=42, use_official_split=True
+    )
+    expected = {f"{value}.pdf" for value in partitions.val["document_id"]}
+    held_out = {f"{value}.pdf" for value in partitions.test["document_id"]}
+    assert expected and held_out and expected.isdisjoint(held_out)
+
+    output = tmp_path / "val_pdfs"
+    output.mkdir()
+    (output / "stale.pdf").write_bytes(b"stale")
+    monkeypatch.setattr(cli, "get_settings", lambda: Settings(_env_file=None))
+
+    cli.main(
+        [
+            "datasets",
+            "stage-pdfs",
+            "--bundle-dir",
+            str(bundle),
+            "--split",
+            "val",
+            "--output-dir",
+            str(output),
+        ]
+    )
+
+    assert Path(capsys.readouterr().out.strip()) == output
+    staged = {path.name for path in output.glob("*.pdf")}
+    assert staged == expected
+    assert "stale.pdf" not in staged
+    assert staged.isdisjoint(held_out)
+    for name in staged:
+        path = output / name
+        assert path.is_symlink()
+        assert path.resolve() == (bundle / "pdfs" / name).resolve()
+
+
+def test_stage_docile_split_pdfs_accepts_bundle_without_split_column(
+    tmp_path: Path,
+) -> None:
+    from app.datasets.docile.staging import stage_docile_split_pdfs
+
+    bundle, document_ids = _write_staging_bundle(tmp_path)
+    frame = pd.read_parquet(bundle / "raw.parquet").drop(columns=["split"])
+    frame.to_parquet(bundle / "raw.parquet", index=False)
+    output = stage_docile_split_pdfs(bundle, "val", tmp_path / "val_no_split")
+    staged = {path.name for path in output.glob("*.pdf")}
+    assert staged
+    assert staged <= {f"{document_id}.pdf" for document_id in document_ids}
+
+
+@pytest.mark.parametrize(
+    (
+        "profile",
+        "expected_dpi",
+        "expected_orientation",
+        "expected_hpi",
+        "expected_det",
+        "expected_rec",
+    ),
+    [
+        pytest.param(
+            "default",
+            300,
+            True,
+            False,
+            "",
+            "",
+            id="default",
+        ),
+        pytest.param(
+            "server_fast",
+            300,
+            False,
+            True,
+            "",
+            "",
+            id="server-fast",
+        ),
+        pytest.param(
+            "mobile_fast",
+            200,
+            False,
+            True,
+            "PP-OCRv5_mobile_det",
+            "PP-OCRv5_mobile_rec",
+            id="mobile-fast",
+        ),
+    ],
+)
+def test_predict_layoutlm_ocr_profile_resolves_defaults_and_cli_overrides(
+    service: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    profile: str,
+    expected_dpi: int,
+    expected_orientation: bool,
+    expected_hpi: bool,
+    expected_det: str,
+    expected_rec: str,
+) -> None:
+    for option in (
+        "PADDLEOCR_PROFILE",
+        "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
+        "PADDLEOCR_DET_MODEL_NAME",
+        "PADDLEOCR_REC_MODEL_NAME",
+        "PADDLEOCR_ENABLE_HPI",
+        "INFERENCE_RENDER_DPI",
+    ):
+        monkeypatch.delenv(option, raising=False)
+    pdf = tmp_path / "invoice.pdf"
+
+    cli.main(
+        [
+            "predict",
+            "layoutlm",
+            "--pdf",
+            str(pdf),
+            "--ocr-profile",
+            profile,
+        ]
+    )
+    config = service.call_args.args[0]
+    assert config.INFERENCE.RENDER_DPI == expected_dpi
+    assert config.PADDLEOCR.PROFILE == OcrProfile(profile)
+    assert config.PADDLEOCR.USE_TEXTLINE_ORIENTATION is expected_orientation
+    assert config.PADDLEOCR.ENABLE_HPI is expected_hpi
+    assert config.PADDLEOCR.DET_MODEL_NAME == expected_det
+    assert config.PADDLEOCR.REC_MODEL_NAME == expected_rec
+
+    service.reset_mock()
+    cli.main(
+        [
+            "predict",
+            "layoutlm",
+            "--pdf",
+            str(pdf),
+            "--ocr-profile",
+            profile,
+            "--render-dpi",
+            "320",
+            "--ocr-textline-orientation",
+            "--no-ocr-enable-hpi",
+            "--ocr-det-model-name",
+            "custom-det",
+            "--ocr-rec-model-name",
+            "custom-rec",
+        ]
+    )
+    overridden = service.call_args.args[0]
+    assert overridden.INFERENCE.RENDER_DPI == 320
+    assert overridden.PADDLEOCR.USE_TEXTLINE_ORIENTATION is True
+    assert overridden.PADDLEOCR.ENABLE_HPI is False
+    assert overridden.PADDLEOCR.DET_MODEL_NAME == "custom-det"
+    assert overridden.PADDLEOCR.REC_MODEL_NAME == "custom-rec"
+
+
+@pytest.mark.parametrize(
+    ("role", "settings_kwargs", "arguments", "expected"),
+    [
+        pytest.param(
+            "items",
+            {},
+            ["--model-name", "explicit-items"],
+            "explicit-items",
+            id="explicit-model-name",
+        ),
+        pytest.param(
+            "items",
+            {"ITEMS_MODEL_NAME": "configured-items"},
+            [],
+            "configured-items",
+            id="configured-items-name",
+        ),
+        pytest.param(
+            "items",
+            {"MODEL_NAME": "fallback-items", "ITEMS_MODEL_NAME": ""},
+            [],
+            "fallback-items",
+            id="model-name-fallback",
+        ),
+        pytest.param(
+            "body",
+            {"BODY_MODEL_NAME": ""},
+            [],
+            "layoutlmv3-body-best",
+            id="body-default",
+        ),
+    ],
+)
+def test_download_layoutlm_bundle_resolves_model_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    role: str,
+    settings_kwargs: dict[str, str],
+    arguments: list[str],
+    expected: str,
+) -> None:
+    from app.extraction.layoutlm import inference as layoutlm_inference
+
+    inference_config = InferenceConfig(
+        _env_file=None,
+        MODELS_CACHE_DIR=str(tmp_path / "models"),
+        MODEL_NAME=settings_kwargs.get("MODEL_NAME", "layoutlmv3-body-best"),
+        BODY_MODEL_NAME=settings_kwargs.get("BODY_MODEL_NAME", ""),
+        ITEMS_MODEL_NAME=settings_kwargs.get("ITEMS_MODEL_NAME", ""),
+    )
+    settings = Settings(_env_file=None, INFERENCE=inference_config)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    seen: dict[str, str] = {}
+    resolved = tmp_path / "models" / "bundle"
+
+    class FakeCache:
+        def __init__(self, root, project):
+            seen["root"] = str(root)
+            seen["project"] = project
+
+        def resolve(self, name):
+            seen["name"] = name
+
+            class Context:
+                def __enter__(self):
+                    return resolved
+
+                def __exit__(self, *args):
+                    return None
+
+            return Context()
+
+    monkeypatch.setattr(layoutlm_inference, "ClearMLModelCache", FakeCache)
+    cli.main(["models", "download-layoutlm", role, *arguments])
+    assert seen["name"] == expected
+    assert capsys.readouterr().out.strip() == str(resolved)
+
+
+def test_models_download_paddleocr_resolves_profile_and_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.detection.paddleocr import PaddleOCRDetector
+
+    for option in (
+        "PADDLEOCR_PROFILE",
+        "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
+        "PADDLEOCR_DET_MODEL_NAME",
+        "PADDLEOCR_REC_MODEL_NAME",
+        "PADDLEOCR_ENABLE_HPI",
+        "PADDLEOCR_DEVICE",
+    ):
+        monkeypatch.delenv(option, raising=False)
+    settings = Settings(
+        _env_file=None,
+        INFERENCE=InferenceConfig(
+            _env_file=None,
+            CACHE_DIR=str(tmp_path / "cache"),
+            DEVICE=LayoutLMDevice.AUTO,
+        ),
+        PADDLEOCR=PaddleOCRConfig(_env_file=None, DEVICE=LayoutLMDevice.AUTO),
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    configs: list[PaddleOCRConfig] = []
+    monkeypatch.setattr(
+        PaddleOCRDetector,
+        "download_models",
+        lambda self: configs.append(self.config),
+    )
+
+    cli.main(
+        [
+            "models",
+            "download-paddleocr",
+            "--ocr-profile",
+            "mobile_fast",
+            "--device",
+            "cpu",
+        ]
+    )
+    mobile = configs[-1]
+    assert mobile.PROFILE == OcrProfile.MOBILE_FAST
+    assert mobile.DET_MODEL_NAME == "PP-OCRv5_mobile_det"
+    assert mobile.REC_MODEL_NAME == "PP-OCRv5_mobile_rec"
+    assert mobile.USE_TEXTLINE_ORIENTATION is False
+    assert mobile.ENABLE_HPI is True
+    assert mobile.DEVICE == LayoutLMDevice.CPU
+
+    cli.main(
+        [
+            "models",
+            "download-paddleocr",
+            "--ocr-profile",
+            "mobile_fast",
+            "--ocr-det-model-name",
+            "custom-det",
+            "--ocr-rec-model-name",
+            "custom-rec",
+            "--ocr-textline-orientation",
+            "--no-ocr-enable-hpi",
+            "--ocr-device",
+            "cpu",
+        ]
+    )
+    overridden = configs[-1]
+    assert overridden.DET_MODEL_NAME == "custom-det"
+    assert overridden.REC_MODEL_NAME == "custom-rec"
+    assert overridden.USE_TEXTLINE_ORIENTATION is True
+    assert overridden.ENABLE_HPI is False
+    assert overridden.DEVICE == LayoutLMDevice.CPU

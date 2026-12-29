@@ -9,7 +9,12 @@ import pytest
 from PIL import Image
 
 from app.config import InferenceConfig, PaddleOCRConfig, Settings
-from app.detection.paddleocr import DetectedPage, DetectedWord, PdfPageCache
+from app.detection.paddleocr import (
+    DetectedPage,
+    DetectedWord,
+    OcrProfile,
+    PdfPageCache,
+)
 from app.extraction.enums import FIELD_TO_ENTITY
 from app.extraction.layoutlm.benchmark import JsonlBenchmarkObserver
 from app.extraction.mt5 import inference as inference_module
@@ -268,9 +273,19 @@ def _spy_digital_extract(
         pdf_path: Path,
         mode: Any = inference_module.PdfTextMode.AUTO,
         virtual_dpi: int = 300,
+        *,
+        data: bytes | None = None,
+        document: Any = None,
     ) -> Any:
         calls.append((pdf_path, mode, virtual_dpi))
-        return original(extractor, pdf_path, mode, virtual_dpi)
+        return original(
+            extractor,
+            pdf_path,
+            mode,
+            virtual_dpi,
+            data=data,
+            document=document,
+        )
 
     monkeypatch.setattr(inference_module.PdfDigitalTextExtractor, "extract", extract)
     return calls
@@ -288,6 +303,8 @@ def _spy_render_pages(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         persist_images: bool = True,
         page_indices: Any = None,
         page_dpis: Any = None,
+        data: bytes | None = None,
+        document: Any = None,
     ) -> Any:
         calls.append({"page_indices": page_indices, "page_dpis": page_dpis})
         return original(
@@ -297,6 +314,8 @@ def _spy_render_pages(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             persist_images=persist_images,
             page_indices=page_indices,
             page_dpis=page_dpis,
+            data=data,
+            document=document,
         )
 
     monkeypatch.setattr(inference_module.PdfPageCache, "render_pages", render_pages)
@@ -400,3 +419,79 @@ def test_service_hybrid_pdf_routes_only_scanned_page_and_merges_sources(
     assert [page["page"] for page in prepared.pages] == [0, 1]
     assert len(prepared.pages[0]["words"]) >= 10
     assert prepared.pages[1]["words"] == ["OCR1"]
+
+
+def test_service_born_digital_preparation_opens_pdf_once_without_cache_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _write_fixture_pdf(tmp_path / "digital.pdf", "digital")
+    cache = PdfPageCache(tmp_path / "cache")
+    detector = inference_module.PaddleOCRDetector(PaddleOCRConfig(DEVICE="cpu"), cache)
+    service = inference_module.MT5InferenceService(
+        (Mock(),),
+        inference_module.MT5InvoicePreprocessor(cache, detector, persist_images=False),
+    )
+    open_calls: list[tuple[object, object]] = []
+    original_open = pymupdf.open
+
+    def counting_open(*args: Any, **kwargs: Any) -> Any:
+        open_calls.append((args, kwargs))
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(pymupdf, "open", counting_open)
+
+    prepared = service.prepare_pdf(pdf)
+
+    assert len(open_calls) == 1
+    assert prepared.ocr_source == "pymupdf"
+    assert prepared.pages[0]["words"] == list("abcdefghijkl")
+    assert not cache.cache_dir.exists()
+
+
+def test_from_settings_mobile_fast_profile_uses_200_render_dpi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    bundle = tmp_path / "model"
+    (bundle / "processor").mkdir(parents=True)
+    (bundle / "best.pt").write_text("weights", encoding="utf-8")
+    loaded = SimpleNamespace(model_id="mt5-test")
+    monkeypatch.setattr(
+        inference_module.LoadedMT5Model, "load", lambda *args, **kwargs: loaded
+    )
+    mobile_settings = Settings(
+        _env_file=None,
+        INFERENCE=InferenceConfig(
+            _env_file=None,
+            MODELS_CACHE_DIR=str(tmp_path / "models"),
+            CACHE_DIR=str(tmp_path / "cache"),
+            DEVICE="cpu",
+        ),
+        PADDLEOCR=PaddleOCRConfig(
+            _env_file=None, PROFILE=OcrProfile.MOBILE_FAST, DEVICE="cpu"
+        ),
+    )
+    explicit_settings = Settings(
+        _env_file=None,
+        INFERENCE=InferenceConfig(
+            _env_file=None,
+            MODELS_CACHE_DIR=str(tmp_path / "models"),
+            CACHE_DIR=str(tmp_path / "cache"),
+            DEVICE="cpu",
+            RENDER_DPI=300,
+        ),
+        PADDLEOCR=PaddleOCRConfig(
+            _env_file=None, PROFILE=OcrProfile.MOBILE_FAST, DEVICE="cpu"
+        ),
+    )
+
+    mobile = inference_module.MT5InferenceService.from_settings(
+        mobile_settings, checkpoint_dir=bundle
+    )
+    explicit = inference_module.MT5InferenceService.from_settings(
+        explicit_settings, checkpoint_dir=bundle
+    )
+
+    assert mobile.preprocessor.render_dpi == 200
+    assert explicit.preprocessor.render_dpi == 300

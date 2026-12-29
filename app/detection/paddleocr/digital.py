@@ -1,6 +1,7 @@
 """Extract normalized word boxes from born-digital PDF pages."""
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,14 +57,29 @@ class PdfDigitalTextExtractor:
         pdf_path: Path,
         mode: PdfTextMode = PdfTextMode.AUTO,
         virtual_dpi: int = 300,
+        *,
+        data: bytes | None = None,
+        document: pymupdf.Document | None = None,
     ) -> tuple[DigitalPageAttempt, ...]:
         """Evaluate every page and return its vector text attempt."""
-        data = Path(pdf_path).read_bytes()
-        with pymupdf.open(stream=data, filetype="pdf") as document:
-            return tuple(
-                self._extract_page(page, index, virtual_dpi, mode)
-                for index, page in enumerate(document)
-            )
+        if document is not None:
+            return self._extract_document(document, virtual_dpi, mode)
+        if data is None:
+            data = Path(pdf_path).read_bytes()
+        with pymupdf.open(stream=data, filetype="pdf") as opened:
+            return self._extract_document(opened, virtual_dpi, mode)
+
+    def _extract_document(
+        self,
+        document: pymupdf.Document,
+        virtual_dpi: int,
+        mode: PdfTextMode,
+    ) -> tuple[DigitalPageAttempt, ...]:
+        """Extract all pages from an open PDF document."""
+        return tuple(
+            self._extract_page(document[index], index, virtual_dpi, mode)
+            for index in range(len(document))
+        )
 
     def _extract_page(
         self,
@@ -76,7 +92,7 @@ class PdfDigitalTextExtractor:
         width = math.ceil(page.rect.width * virtual_dpi / 72)
         height = math.ceil(page.rect.height * virtual_dpi / 72)
         max_single_coverage, total_coverage = self._image_coverage(page)
-        words = self._words(page, index)
+        words = self._deduplicate_words(self._words(page, index))
         garbled_rate = self._garbled_rate(words)
         eligible, reason = self._eligibility(
             mode, len(words), max_single_coverage, total_coverage, garbled_rate
@@ -116,7 +132,7 @@ class PdfDigitalTextExtractor:
         return True, "eligible"
 
     @staticmethod
-    def _words(page: pymupdf.Page, index: int) -> tuple[DetectedWord, ...]:
+    def _words(page: pymupdf.Page, index: int) -> list[DetectedWord]:
         """Read page words and rotate their boxes into upright coordinates."""
         words: list[DetectedWord] = []
         for raw in page.get_text("words"):
@@ -129,7 +145,61 @@ class PdfDigitalTextExtractor:
             if box is None:
                 continue
             words.append(DetectedWord(token, box, index, 1.0))
-        return tuple(words)
+        return words
+
+    @staticmethod
+    def _deduplicate_words(
+        words: Sequence[DetectedWord],
+    ) -> tuple[DetectedWord, ...]:
+        """Collapse same-page duplicate same-text boxes into union boxes."""
+        accepted: list[DetectedWord] = []
+        indices_by_text: dict[str, list[int]] = {}
+        for word in words:
+            duplicate = False
+            for index in indices_by_text.get(word.text, []):
+                existing = accepted[index]
+                if (
+                    existing.page != word.page
+                    or not PdfDigitalTextExtractor._is_overdrawn_box(
+                        existing.bbox, word.bbox
+                    )
+                ):
+                    continue
+                union_box = (
+                    min(existing.bbox[0], word.bbox[0]),
+                    min(existing.bbox[1], word.bbox[1]),
+                    max(existing.bbox[2], word.bbox[2]),
+                    max(existing.bbox[3], word.bbox[3]),
+                )
+                accepted[index] = DetectedWord(
+                    existing.text, union_box, existing.page, existing.confidence
+                )
+                duplicate = True
+                break
+            if not duplicate:
+                indices_by_text.setdefault(word.text, []).append(len(accepted))
+                accepted.append(word)
+        return tuple(accepted)
+
+    @staticmethod
+    def _is_overdrawn_box(first: WordBox, second: WordBox) -> bool:
+        """Report whether two normalized boxes represent one overdrawn word."""
+        intersection_width = max(
+            0.0, min(first[2], second[2]) - max(first[0], second[0])
+        )
+        intersection_height = max(
+            0.0, min(first[3], second[3]) - max(first[1], second[1])
+        )
+        intersection = intersection_width * intersection_height
+        first_area = max(0.0, first[2] - first[0]) * max(0.0, first[3] - first[1])
+        second_area = max(0.0, second[2] - second[0]) * max(0.0, second[3] - second[1])
+        union = first_area + second_area - intersection
+        if union > 0 and intersection / union >= 0.75:
+            return True
+        min_height = min(first[3] - first[1], second[3] - second[1])
+        vertical_overlap = intersection_height / min_height if min_height > 0 else 0.0
+        edge_offset = max(abs(first[i] - second[i]) for i in range(4))
+        return vertical_overlap >= 0.85 and edge_offset <= 0.0025
 
     @staticmethod
     def _normalize_box(page: pymupdf.Page, rect: pymupdf.Rect) -> WordBox | None:

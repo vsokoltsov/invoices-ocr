@@ -822,13 +822,26 @@ regroups `return_word_box` sub-word pieces into whitespace-delimited
 and `1,586.40` stay intact. If sub-word characters diverge from `rec_texts`,
 the splitter falls back to its existing box behavior.
 
+`PADDLEOCR_PROFILE` selects named OCR defaults: `default` keeps the server
+models, textline orientation, and HPI off; `server_fast` disables textline
+orientation and enables HPI; `mobile_fast` also selects `200` DPI render and
+the `PP-OCRv5_mobile_det` and `PP-OCRv5_mobile_rec` models. Explicit
+`--ocr-*` flags and explicit environment fields override the profile.
+`./infra/scripts/layoutlm/predict.sh` and `predict_items.sh` bootstrap missing
+system packages (`INSTALL_LINUX_PACKAGES=auto|1|0`), PaddleOCR and HPI
+packages (`INSTALL_OCR_PACKAGES=auto|1|0`), ClearML inputs, and PaddleOCR
+weights (`DOWNLOAD_OCR_MODELS=0|1`). Use `--docile-test` for the held-out
+test bundle and `--docile-val` for the internal validation PDFs staged with
+`datasets stage-pdfs --split val`.
+
 Use `PADDLEOCR_ENABLE_HPI=true`, `PADDLEOCR_USE_TEXTLINE_ORIENTATION=false`,
 and the mobile `PADDLEOCR_DET_MODEL_NAME` and `PADDLEOCR_REC_MODEL_NAME` for
 high-performance inference on upright pages. The CLI exposes the same settings
-as `--pdf-text-mode`, `--digital-render-dpi`, `--digital-min-words`,
-`--ocr-rec-batch-size`, `--ocr-det-limit-side-len`, `--ocr-precision`,
-`--ocr-det-model-name`, `--ocr-rec-model-name`, `--ocr-enable-hpi`, and
-`--ocr-textline-orientation`.
+as `--ocr-profile`, `--pdf-text-mode`, `--digital-render-dpi`,
+`--digital-min-words`, `--ocr-rec-batch-size`, `--ocr-det-limit-side-len`,
+`--ocr-precision`, `--ocr-det-model-name`, `--ocr-rec-model-name`,
+`--ocr-enable-hpi`, and `--ocr-textline-orientation`. Pre-download weights with
+`python -m commands.cli models download-paddleocr`.
 
 Warm batches accept repeated `--pdf` options or `--pdf-dir`, write per-invoice
 results under `--output-dir`, and can record startup, invoice, and summary

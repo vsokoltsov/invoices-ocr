@@ -16,6 +16,30 @@ import os
 import sys
 from pathlib import Path
 
+all_log = os.getenv("STUB_ALL_LOG")
+if all_log:
+    with open(all_log, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "argv": sys.argv[1:],
+            "uv_no_sync": os.getenv("UV_NO_SYNC", ""),
+        }) + "\\n")
+if "-c" in sys.argv:
+    code = sys.argv[sys.argv.index("-c") + 1]
+    if "ultra_infer" in code:
+        sys.exit(1 if os.getenv("MISSING_HPI") else 0)
+    sys.exit(1 if os.getenv("MISSING_OCR_PACKAGES") else 0)
+if sys.argv[1:2] == ["sync"]:
+    print("uv sync " + " ".join(sys.argv[2:]))
+    sys.exit(0)
+if sys.argv[1:3] == ["pip", "install"]:
+    print("uv pip install " + " ".join(sys.argv[3:]))
+    sys.exit(0)
+if "install_hpi_deps" in sys.argv:
+    if os.getenv("FAIL_HPI_INSTALL"):
+        print("HPI install failed")
+        sys.exit(1)
+    print("install hpi " + sys.argv[-1])
+    sys.exit(0)
 if "commands.cli" not in sys.argv:
     os.execv(sys.executable, [sys.executable, *sys.argv[sys.argv.index("python") + 1:]])
 args = sys.argv[sys.argv.index("commands.cli") + 1:]
@@ -24,14 +48,25 @@ with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as stream:
 if args[:3] == ["datasets", "download", "clearml"]:
     destination = Path(args[args.index("--destination-path") + 1])
     destination.mkdir(parents=True, exist_ok=True)
+    (destination / "pdfs").mkdir(parents=True, exist_ok=True)
+    (destination / "pdfs" / "first.pdf").write_bytes(b"PDF")
     if not os.getenv("OMIT_RAW_PARQUET"):
         (destination / "raw.parquet").write_text("raw")
+elif args[:2] == ["datasets", "stage-pdfs"]:
+    output = Path(args[args.index("--output-dir") + 1])
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "val.pdf").write_bytes(b"PDF")
+    print("stage pdfs")
 elif args[:2] == ["preprocess", "mt5"]:
     source = Path(args[args.index("--source-path") + 1])
     assert source.is_file()
     output = Path(args[args.index("--output-path") + 1])
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("prepared")
+elif args[:2] == ["models", "download-mt5"]:
+    print("download mt5")
+elif args[:2] == ["models", "download-paddleocr"]:
+    print("download paddleocr")
 elif args[:2] == ["predict", "mt5"]:
     print(json.dumps(args))
 """
@@ -411,3 +446,254 @@ def test_predict_script_forwards_directory_batch(tmp_path, stub_uv):
     assert args[args.index("--output-dir") + 1] == str(output_dir)
     assert args[args.index("--trace-dir") + 1] == str(trace_dir)
     assert args[args.index("--benchmark-output") + 1] == str(benchmark)
+
+
+def _write_stub(tmp_path: Path, name: str, body: str) -> None:
+    """Install one shell command stub in tmp_path."""
+    path = tmp_path / name
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+def _all_records(path: Path) -> list[dict]:
+    """Read JSON records from the all-command stub log."""
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_predict_script_auto_installs_missing_linux_libraries(
+    tmp_path: Path, stub_uv: Path, monkeypatch: pytest.MonkeyPatch, present: bool
+) -> None:
+    _write_stub(tmp_path, "uname", "echo Linux")
+    _write_stub(tmp_path, "sudo", 'exec "$@"')
+    _write_stub(tmp_path, "apt-get", 'echo "apt-get $*"')
+    _write_stub(tmp_path, "apt-cache", "exit 1")
+    _write_stub(tmp_path, "dpkg", f"exit {int(not present)}")
+    monkeypatch.delenv("INSTALL_LINUX_PACKAGES", raising=False)
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+
+    result = _run(
+        "predict.sh",
+        str(pdf),
+        cwd=tmp_path,
+        env={"MODEL_DIR": str(tmp_path / "missing-model")},
+    )
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stderr.splitlines()
+    if present:
+        assert "apt-get update" not in lines
+    else:
+        assert lines[:2] == [
+            "apt-get update",
+            "apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("ocr_device", "expected_install"),
+    [
+        ("cuda", ["sync", "--extra", "ocr-gpu"]),
+        ("cpu", ["sync"]),
+    ],
+)
+def test_predict_script_bootstraps_ocr_hpi_weights_and_checkpoint(
+    tmp_path: Path,
+    stub_uv: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ocr_device: str,
+    expected_install: list[str],
+) -> None:
+    _write_stub(
+        tmp_path,
+        "uname",
+        'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac',
+    )
+    log = tmp_path / "all.jsonl"
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+    for option in ("MODEL_DIR", "CHECKPOINT_DIR", "DEVICE"):
+        monkeypatch.delenv(option, raising=False)
+
+    result = _run(
+        "predict.sh",
+        str(pdf),
+        cwd=tmp_path,
+        env={
+            "STUB_ALL_LOG": str(log),
+            "INSTALL_LINUX_PACKAGES": "0",
+            "MISSING_OCR_PACKAGES": "1",
+            "PADDLEOCR_DEVICE": ocr_device,
+            "PADDLEOCR_PROFILE": "mobile_fast",
+            "PADDLEOCR_ENABLE_HPI": "true",
+            "MISSING_HPI": "1",
+            "MODEL_NAME": "mt5-custom",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    records = _all_records(log)
+    argvs = [record["argv"] for record in records]
+    assert expected_install in argvs
+    if ocr_device == "cpu":
+        assert [
+            "pip",
+            "install",
+            "paddlepaddle>=3.0.0",
+            "paddleocr>=2.9.1",
+        ] in argvs
+    assert ["pip", "install", "pip>=24.0"] in argvs
+    assert [
+        "run",
+        "--no-sync",
+        "paddleocr",
+        "install_hpi_deps",
+        "gpu" if ocr_device == "cuda" else "cpu",
+    ] in argvs
+    checkpoint = next(
+        argv for argv in argvs if "models" in argv and "download-mt5" in argv
+    )
+    assert checkpoint[checkpoint.index("--model-name") + 1] == "mt5-custom"
+    download = next(argv for argv in argvs if "download-paddleocr" in argv)
+    assert download[download.index("--ocr-profile") + 1] == "mobile_fast"
+    assert download[download.index("--ocr-device") + 1] == ocr_device
+    predict = next(record for record in records if "predict" in record["argv"])
+    assert predict["uv_no_sync"] == "1"
+    args = json.loads(result.stdout)
+    assert args[args.index("--ocr-profile") + 1] == "mobile_fast"
+
+
+@pytest.mark.parametrize(
+    ("flag", "env_var", "dataset_id", "dir_name", "expected_subdir"),
+    [
+        (
+            "--docile-test",
+            "DOCILE_TEST_DATA_DIR",
+            "171adfc338fc42b5bc89d03c5f2b1b1a",
+            "test bundle",
+            "pdfs",
+        ),
+        (
+            "--docile-val",
+            "DOCILE_VAL_DATA_DIR",
+            "1b154ac732494dd580f0b3544b7ea5aa",
+            "val bundle",
+            "val_pdfs",
+        ),
+    ],
+)
+def test_predict_script_downloads_and_stages_docile_bundles(
+    tmp_path: Path,
+    stub_uv: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+    env_var: str,
+    dataset_id: str,
+    dir_name: str,
+    expected_subdir: str,
+) -> None:
+    directory = tmp_path / dir_name
+    monkeypatch.setenv(env_var, str(directory))
+
+    first = _run(
+        "predict.sh",
+        flag,
+        cwd=tmp_path,
+        env={"MODEL_DIR": str(tmp_path / "missing-model")},
+    )
+
+    assert first.returncode == 0, first.stderr
+    assert _logged(stub_uv)[0] == [
+        "datasets",
+        "download",
+        "clearml",
+        "--dataset-id",
+        dataset_id,
+        "--destination-path",
+        str(directory),
+    ]
+    if flag == "--docile-val":
+        assert _logged(stub_uv)[1][:2] == ["datasets", "stage-pdfs"]
+        assert _logged(stub_uv)[1][_logged(stub_uv)[1].index("--split") + 1] == "val"
+        assert _logged(stub_uv)[1][
+            _logged(stub_uv)[1].index("--output-dir") + 1
+        ] == str(directory / "val_pdfs")
+    else:
+        assert all(args[:2] != ["datasets", "stage-pdfs"] for args in _logged(stub_uv))
+    args = json.loads(first.stdout)
+    assert args[args.index("--pdf-dir") + 1] == str(directory / expected_subdir)
+
+    second = _run(
+        "predict.sh",
+        flag,
+        cwd=tmp_path,
+        env={"MODEL_DIR": str(tmp_path / "missing-model")},
+    )
+    assert second.returncode == 0, second.stderr
+    downloads = [
+        args
+        for args in _logged(stub_uv)
+        if args[:3] == ["datasets", "download", "clearml"]
+    ]
+    assert len(downloads) == 1
+
+
+def test_predict_script_single_docile_id_downloads_test_bundle(
+    tmp_path: Path, stub_uv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "single bundle"
+    monkeypatch.setenv("DOCILE_TEST_DATA_DIR", str(directory))
+
+    result = _run(
+        "predict.sh",
+        "first",
+        cwd=tmp_path,
+        env={"MODEL_DIR": str(tmp_path / "missing-model")},
+    )
+
+    assert result.returncode == 0, result.stderr
+    commands = _logged(stub_uv)
+    assert commands[0][:3] == ["datasets", "download", "clearml"]
+    args = json.loads(result.stdout)
+    assert args[args.index("--pdf") + 1] == str(directory / "pdfs/first.pdf")
+
+
+def test_evaluate_body_downloads_model_and_dataset_when_missing(
+    tmp_path: Path, stub_uv: Path
+) -> None:
+    checkpoint = tmp_path / "model" / "best.pt"
+    dataset = tmp_path / "prepared.parquet"
+    raw_dir = tmp_path / "raw"
+    output = tmp_path / "out" / "run"
+    result = _run(
+        "evaluate_body.sh",
+        cwd=tmp_path,
+        env={
+            "CHECKPOINT_PATH": str(checkpoint),
+            "MODEL_NAME": "mt5-published",
+            "DATASET_PATH": str(dataset),
+            "RAW_DIR": str(raw_dir),
+            "OUTPUT_DIR": str(output),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    commands = _logged(stub_uv)
+    assert commands[0][:2] == ["models", "download"]
+    assert commands[0][commands[0].index("--name") + 1] == "mt5-published"
+    assert commands[0][commands[0].index("--destination-path") + 1] == str(
+        checkpoint.parent
+    )
+    assert commands[1][:3] == ["datasets", "download", "clearml"]
+    assert commands[1][commands[1].index("--dataset-id") + 1] == (
+        "1b154ac732494dd580f0b3544b7ea5aa"
+    )
+    assert commands[1][commands[1].index("--destination-path") + 1] == str(raw_dir)
+    assert commands[2][:2] == ["preprocess", "mt5"]
+    assert commands[2][commands[2].index("--source-path") + 1] == str(
+        raw_dir / "raw.parquet"
+    )
+    assert commands[2][commands[2].index("--output-path") + 1] == str(dataset)
+    assert commands[3][:2] == ["evaluate", "mt5"]
+    assert commands[3][commands[3].index("--checkpoint-path") + 1] == str(checkpoint)

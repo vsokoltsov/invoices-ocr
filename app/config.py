@@ -2,7 +2,7 @@ import math
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.aggregates.layoutlm.params import LayoutLMDevice, LayoutLMScheduler
@@ -14,7 +14,7 @@ from app.aggregates.mt5.params import (
 )
 from app.aggregates.pipeline import BertRunMode, PipelineExecution
 from app.datasets.docile.enums import DocileSplit
-from app.detection.paddleocr.models import PdfTextMode
+from app.detection.paddleocr.models import OcrProfile, PdfTextMode
 from app.extraction.layoutlm.head_layout import ClassifierMode
 from app.extraction.layoutlm.metrics import CheckpointMetric
 
@@ -507,6 +507,7 @@ class PaddleOCRConfig(BaseSettings):
         env_prefix="PADDLEOCR_", env_file=".env", extra="ignore"
     )
 
+    PROFILE: OcrProfile = OcrProfile.DEFAULT
     LANG: str = "en"
     MIN_CONFIDENCE: float = Field(default=0.30, ge=0.0, le=1.0)
     USE_TEXTLINE_ORIENTATION: bool = True
@@ -519,6 +520,24 @@ class PaddleOCRConfig(BaseSettings):
     REC_BATCH_SIZE: int = Field(default=32, gt=0)
     DET_LIMIT_SIDE_LEN: int = Field(default=960, ge=320, le=4096)
     PRECISION: Literal["fp16", "fp32"] = "fp16"
+
+    @model_validator(mode="after")
+    def _apply_profile_defaults(self) -> "PaddleOCRConfig":
+        """Populate omitted fields from the selected OCR profile."""
+        if self.PROFILE == OcrProfile.DEFAULT:
+            return self
+        explicit = self.model_fields_set
+        if self.PROFILE in {OcrProfile.SERVER_FAST, OcrProfile.MOBILE_FAST}:
+            if "USE_TEXTLINE_ORIENTATION" not in explicit:
+                object.__setattr__(self, "USE_TEXTLINE_ORIENTATION", False)
+            if "ENABLE_HPI" not in explicit:
+                object.__setattr__(self, "ENABLE_HPI", True)
+        if self.PROFILE == OcrProfile.MOBILE_FAST:
+            if "DET_MODEL_NAME" not in explicit:
+                object.__setattr__(self, "DET_MODEL_NAME", "PP-OCRv5_mobile_det")
+            if "REC_MODEL_NAME" not in explicit:
+                object.__setattr__(self, "REC_MODEL_NAME", "PP-OCRv5_mobile_rec")
+        return self
 
 
 class InferenceConfig(BaseSettings):
