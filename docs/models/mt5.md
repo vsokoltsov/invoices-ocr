@@ -179,8 +179,9 @@ such as `$3,966.00` and `1,586.40` stay intact. The prediction flags are
 `--pdf-text-mode`, `--digital-render-dpi`, `--digital-min-words`,
 `--ocr-rec-batch-size`, `--ocr-det-limit-side-len`, and `--ocr-precision`.
 `PADDLEOCR_PROFILE=default|server_fast|mobile_fast` selects named OCR
-defaults. `mobile_fast` sets `200` DPI and the mobile OCR models, while
-explicit `--ocr-*` flags or explicit environment fields override the profile.
+defaults. `mobile_fast` sets `200` DPI and the mobile OCR models. See
+[the CLI reference](../cli.md#predict-with-layoutlm) for how flags,
+shell variables, and `.env` settings interact.
 `./infra/scripts/mt5/predict.sh` automatically installs missing Linux system
 libraries (`INSTALL_LINUX_PACKAGES=auto|1|0`), PaddleOCR and HPI packages
 (`INSTALL_OCR_PACKAGES=auto|1|0`), and PaddleOCR weights

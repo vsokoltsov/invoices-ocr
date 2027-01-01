@@ -1,0 +1,69 @@
+{
+  "schema_version": 2,
+  "run_name": "layoutlm-v5.KE2rKE",
+  "run_dir": "/Users/vadim.sokoltsov/learning/ocr/data/interim/layoutlm-v5.KE2rKE",
+  "baseline_name": "layoutlm-v4.2HGMjm",
+  "report_path": "/Users/vadim.sokoltsov/learning/ocr/docs/reports/layoutlmv3-inference-benchmark_2027-01-01.md",
+  "track": {
+    "family": "layoutlm",
+    "task": "full_invoice_inference_benchmark"
+  },
+  "frozen_models": {
+    "body_model_id": "0afb051abf774642aa58b2d5f2e9f208",
+    "items_model_id": "d61719eb688e478d85e0d57a5538484c",
+    "training_frozen": true,
+    "max_tuning_iterations_after_plateau_used": 1
+  },
+  "cohort": {
+    "docile_test_pdfs": 1000,
+    "total_pages": 1321,
+    "source_counts": {
+      "pymupdf": 377,
+      "hybrid": 5,
+      "paddleocr": 618
+    },
+    "ocr_cache_hits": 0
+  },
+  "observed_metrics": {
+    "startup_total_ms": 13986.224,
+    "startup_ocr_warmup_ms": 9645.084,
+    "invoice_0_ms": 1327.742,
+    "batch_wall_seconds": 727.099,
+    "sustained_invoices_per_sec": 1.3753,
+    "mean_invoice_ms": 727.099,
+    "p50_invoice_ms": 600.86,
+    "p90_invoice_ms": 1365.695,
+    "p95_invoice_ms": 1800.803,
+    "p99_invoice_ms": 3446.758,
+    "pymupdf_mean_ms": 240.555,
+    "pymupdf_p50_ms": 165.64,
+    "hybrid_mean_ms": 279.606,
+    "paddleocr_mean_ms": 1027.528,
+    "paddleocr_p50_ms": 811.34,
+    "pcie_sync_4_steps_mean_ms": 16.083,
+    "faux_bold_pdfs_deduplicated": 25,
+    "faux_bold_duplicate_words_removed": 2178,
+    "empty_monetary_strings": 0,
+    "non_faux_bold_digital_discrete_parity_rate": 0.997159,
+    "reference_leakage_in_inference": 0.0
+  },
+  "open_deficits": [
+    {
+      "id": "env_file_shadows_ocr_profile",
+      "severity": "medium",
+      "component": "commands/cli.py + infra/scripts/*/predict.sh + .env.sample",
+      "evidence": "Cache hash 837a04c3e0d5 in cache/*/dpi_300/ocr_dpi300_837a04c3e0d5.json matches PROFILE='mobile_fast' with RENDER_DPI=300, USE_TEXTLINE_ORIENTATION=true, DET_MODEL_NAME='', REC_MODEL_NAME='', ENABLE_HPI=false because .env values injected via uv run --env-file .env and Settings(env_file='.env') populated model_fields_set and neutralized --ocr-profile mobile_fast."
+    },
+    {
+      "id": "unmeasured_docile_val_profile_gate",
+      "severity": "low",
+      "component": "operator_runbook",
+      "evidence": "Validation comparison of server_fast vs mobile_fast on --docile-val (<= 0.5 pp companion loss guard) remains UNMEASURED until profile shadowing is fixed."
+    }
+  ],
+  "planning_constraints": {
+    "exclude_agents_dir": true,
+    "layoutlm_training_frozen": true,
+    "zero_reference_leakage_in_inference": true
+  }
+}

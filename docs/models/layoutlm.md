@@ -825,8 +825,9 @@ the splitter falls back to its existing box behavior.
 `PADDLEOCR_PROFILE` selects named OCR defaults: `default` keeps the server
 models, textline orientation, and HPI off; `server_fast` disables textline
 orientation and enables HPI; `mobile_fast` also selects `200` DPI render and
-the `PP-OCRv5_mobile_det` and `PP-OCRv5_mobile_rec` models. Explicit
-`--ocr-*` flags and explicit environment fields override the profile.
+the `PP-OCRv5_mobile_det` and `PP-OCRv5_mobile_rec` models. See
+[the CLI reference](../cli.md#predict-with-layoutlm) for how flags,
+shell variables, and `.env` settings interact.
 `./infra/scripts/layoutlm/predict.sh` and `predict_items.sh` bootstrap missing
 system packages (`INSTALL_LINUX_PACKAGES=auto|1|0`), PaddleOCR and HPI
 packages (`INSTALL_OCR_PACKAGES=auto|1|0`), ClearML inputs, and PaddleOCR

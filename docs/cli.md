@@ -497,9 +497,11 @@ PADDLEOCR_PROFILE=mobile_fast ./infra/scripts/layoutlm/predict.sh invoice.pdf
 Use `PADDLEOCR_PROFILE=default|server_fast|mobile_fast` to select OCR
 defaults. `mobile_fast` uses `200` DPI and `PP-OCRv5_mobile_det` with
 `PP-OCRv5_mobile_rec`; `server_fast` keeps `300` DPI and server models.
-Explicit `--ocr-*` flags and explicit environment fields override profile
-defaults. Run `models download-paddleocr` to pre-download the configured
-PaddleOCR weights without running inference:
+Explicit `--ocr-*` flags always override profile defaults. The shell wrappers
+forward caller environment fields as explicit flags, so those fields also
+override the selected profile. `.env` entries for profile-managed fields do
+not override a non-default `PADDLEOCR_PROFILE`. Run `models download-paddleocr`
+to pre-download the configured PaddleOCR weights without running inference:
 
 ```sh
 uv run --env-file .env python -m commands.cli models download-paddleocr \
