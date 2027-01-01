@@ -17,6 +17,7 @@ from app.config import (
     BertPytorchDebugConfig,
     ClearMLPipelineConfig,
     DocileInvoicesConfig,
+    InferenceConfig,
     LayoutLMConfig,
     MT5Config,
     PaddleOCRConfig,
@@ -853,6 +854,33 @@ _OCR_PROFILE_FIELDS = frozenset(
     }
 )
 
+_OCR_PROFILE_DPI = {
+    OcrProfile.DEFAULT: 300,
+    OcrProfile.SERVER_FAST: 300,
+    OcrProfile.MOBILE_FAST: 200,
+}
+
+_OCR_PROFILE_VALUES: dict[OcrProfile, dict[str, object]] = {
+    OcrProfile.DEFAULT: {
+        "USE_TEXTLINE_ORIENTATION": True,
+        "ENABLE_HPI": False,
+        "DET_MODEL_NAME": "",
+        "REC_MODEL_NAME": "",
+    },
+    OcrProfile.SERVER_FAST: {
+        "USE_TEXTLINE_ORIENTATION": False,
+        "ENABLE_HPI": True,
+        "DET_MODEL_NAME": "",
+        "REC_MODEL_NAME": "",
+    },
+    OcrProfile.MOBILE_FAST: {
+        "USE_TEXTLINE_ORIENTATION": False,
+        "ENABLE_HPI": True,
+        "DET_MODEL_NAME": "PP-OCRv5_mobile_det",
+        "REC_MODEL_NAME": "PP-OCRv5_mobile_rec",
+    },
+}
+
 
 def _resolve_paddleocr_config(
     settings: Settings,
@@ -861,14 +889,24 @@ def _resolve_paddleocr_config(
     overrides: dict[str, object],
     device: LayoutLMDevice | None,
     ocr_device: LayoutLMDevice | None,
+    explicit_profile: bool = False,
 ) -> PaddleOCRConfig:
     """Resolve OCR settings from profile defaults and explicit overrides."""
-    explicit = settings.PADDLEOCR.model_fields_set
+    process_fields = PaddleOCRConfig(_env_file=None).model_fields_set
     values = {
         key: value
         for key, value in settings.PADDLEOCR.model_dump().items()
-        if key not in _OCR_PROFILE_FIELDS or key in explicit
+        if key not in _OCR_PROFILE_FIELDS
     }
+    for key in _OCR_PROFILE_FIELDS:
+        keep_settings = not explicit_profile and (
+            profile == OcrProfile.DEFAULT or key in process_fields
+        )
+        values[key] = (
+            getattr(settings.PADDLEOCR, key)
+            if keep_settings
+            else _OCR_PROFILE_VALUES[profile][key]
+        )
     values["PROFILE"] = profile
     values.update({key: value for key, value in overrides.items() if value is not None})
     if ocr_device is not None:
@@ -879,16 +917,21 @@ def _resolve_paddleocr_config(
 
 
 def _resolve_render_dpi(
-    settings: Settings, profile: OcrProfile, render_dpi: int | None
+    settings: Settings,
+    profile: OcrProfile,
+    render_dpi: int | None,
+    *,
+    explicit_profile: bool = False,
 ) -> int:
-    """Choose an explicit render DPI, a mobile profile default, or settings."""
+    """Choose an explicit render DPI, a profile default, or settings."""
     if render_dpi is not None:
         return render_dpi
-    if (
-        profile == OcrProfile.MOBILE_FAST
-        and "RENDER_DPI" not in settings.INFERENCE.model_fields_set
-    ):
-        return 200
+    if explicit_profile:
+        return _OCR_PROFILE_DPI[profile]
+    if profile != OcrProfile.DEFAULT:
+        process_fields = InferenceConfig(_env_file=None).model_fields_set
+        if "RENDER_DPI" not in process_fields:
+            return _OCR_PROFILE_DPI[profile]
     return settings.INFERENCE.RENDER_DPI
 
 
@@ -896,9 +939,11 @@ def download_paddleocr_models(args: argparse.Namespace, settings: Settings) -> N
     """Download the configured PaddleOCR and PaddleX model weights."""
     from app.detection.paddleocr import PaddleOCRDetector, PdfPageCache
 
+    explicit_profile = args.ocr_profile is not None
+    profile = args.ocr_profile or settings.PADDLEOCR.PROFILE
     ocr = _resolve_paddleocr_config(
         settings,
-        profile=args.ocr_profile,
+        profile=profile,
         overrides={
             "LANG": args.ocr_lang,
             "DET_MODEL_NAME": args.ocr_det_model_name,
@@ -908,6 +953,7 @@ def download_paddleocr_models(args: argparse.Namespace, settings: Settings) -> N
         },
         device=args.device,
         ocr_device=args.ocr_device,
+        explicit_profile=explicit_profile,
     )
     cache = PdfPageCache(Path(settings.INFERENCE.CACHE_DIR).expanduser())
     PaddleOCRDetector(ocr, cache).download_models()
@@ -1030,7 +1076,14 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     if benchmark is not None and (benchmark.exists() or benchmark.is_symlink()):
         raise FileExistsError(f"Benchmark output already exists: {benchmark}")
 
-    render_dpi = _resolve_render_dpi(settings, args.ocr_profile, args.render_dpi)
+    explicit_profile = args.ocr_profile is not None
+    profile = args.ocr_profile or settings.PADDLEOCR.PROFILE
+    render_dpi = _resolve_render_dpi(
+        settings,
+        profile,
+        args.render_dpi,
+        explicit_profile=explicit_profile,
+    )
     inference = InferenceConfig.model_validate(
         {
             **settings.INFERENCE.model_dump(),
@@ -1055,7 +1108,7 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
     )
     ocr = _resolve_paddleocr_config(
         settings,
-        profile=args.ocr_profile,
+        profile=profile,
         overrides={
             "LANG": args.ocr_lang,
             "MIN_CONFIDENCE": args.ocr_min_confidence,
@@ -1069,6 +1122,7 @@ def predict_layoutlm(args: argparse.Namespace, settings: Settings) -> None:
         },
         device=args.device,
         ocr_device=args.ocr_device,
+        explicit_profile=explicit_profile,
     )
     observer = JsonlBenchmarkObserver(benchmark) if benchmark is not None else None
     try:
@@ -1189,7 +1243,14 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
     if benchmark is not None and (benchmark.exists() or benchmark.is_symlink()):
         raise FileExistsError(f"Benchmark output already exists: {benchmark}")
 
-    render_dpi = _resolve_render_dpi(settings, args.ocr_profile, args.render_dpi)
+    explicit_profile = args.ocr_profile is not None
+    profile = args.ocr_profile or settings.PADDLEOCR.PROFILE
+    render_dpi = _resolve_render_dpi(
+        settings,
+        profile,
+        args.render_dpi,
+        explicit_profile=explicit_profile,
+    )
     inference = InferenceConfig.model_validate(
         {
             **settings.INFERENCE.model_dump(),
@@ -1209,7 +1270,7 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
     )
     ocr = _resolve_paddleocr_config(
         settings,
-        profile=args.ocr_profile,
+        profile=profile,
         overrides={
             "LANG": args.ocr_lang,
             "MIN_CONFIDENCE": args.ocr_min_confidence,
@@ -1223,6 +1284,7 @@ def predict_mt5(args: argparse.Namespace, settings: Settings) -> None:
         },
         device=args.device,
         ocr_device=args.ocr_device,
+        explicit_profile=explicit_profile,
     )
     observer = JsonlBenchmarkObserver(benchmark) if benchmark is not None else None
     try:
@@ -1351,7 +1413,7 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--ocr-profile",
         type=OcrProfile,
         choices=list(OcrProfile),
-        default=settings.PADDLEOCR.PROFILE,
+        default=None,
     )
     layoutlm.add_argument("--render-dpi", type=int, default=None)
     layoutlm.add_argument(
@@ -1468,7 +1530,7 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--ocr-profile",
         type=OcrProfile,
         choices=list(OcrProfile),
-        default=settings.PADDLEOCR.PROFILE,
+        default=None,
     )
     mt5_predict.add_argument("--render-dpi", type=int, default=None)
     mt5_predict.add_argument(
@@ -1591,7 +1653,7 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         "--ocr-profile",
         type=OcrProfile,
         choices=list(OcrProfile),
-        default=settings.PADDLEOCR.PROFILE,
+        default=None,
     )
     paddle_bundle.add_argument("--ocr-lang", default=settings.PADDLEOCR.LANG)
     paddle_bundle.add_argument("--ocr-det-model-name", default=None)

@@ -13,6 +13,35 @@ from app.detection.paddleocr import OcrProfile, PdfTextMode
 from app.extraction.layoutlm import inference
 from commands import cli
 
+_LEGACY_DOTENV = {
+    "PADDLEOCR_PROFILE": "default",
+    "PADDLEOCR_USE_TEXTLINE_ORIENTATION": "true",
+    "PADDLEOCR_DET_MODEL_NAME": "",
+    "PADDLEOCR_REC_MODEL_NAME": "",
+    "PADDLEOCR_ENABLE_HPI": "false",
+    "INFERENCE_RENDER_DPI": "300",
+}
+
+
+def _write_dotenv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    values: dict[str, str],
+    *,
+    promote: bool = False,
+) -> None:
+    """Write a test dotenv file and optionally export it like uv."""
+    for key in values:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(
+        "".join(f"{key}={value}\n" for key, value in values.items()),
+        encoding="utf-8",
+    )
+    if promote:
+        for key, value in values.items():
+            monkeypatch.setenv(key, value)
+
 
 @pytest.fixture
 def service(monkeypatch: pytest.MonkeyPatch) -> Mock:
@@ -644,6 +673,236 @@ def test_download_layoutlm_bundle_resolves_model_name(
     cli.main(["models", "download-layoutlm", role, *arguments])
     assert seen["name"] == expected
     assert capsys.readouterr().out.strip() == str(resolved)
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_dpi", "expected_det", "expected_rec"),
+    [
+        ("mobile_fast", 200, "PP-OCRv5_mobile_det", "PP-OCRv5_mobile_rec"),
+        ("server_fast", 300, "", ""),
+    ],
+)
+@pytest.mark.parametrize("promote", [False, True], ids=["dotenv", "promoted"])
+def test_predict_layoutlm_profile_beats_legacy_dotenv(
+    service: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    profile: str,
+    expected_dpi: int,
+    expected_det: str,
+    expected_rec: str,
+    promote: bool,
+) -> None:
+    _write_dotenv(tmp_path, monkeypatch, _LEGACY_DOTENV, promote=promote)
+    settings = Settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    cli.main(
+        [
+            "predict",
+            "layoutlm",
+            "--pdf",
+            str(tmp_path / "invoice.pdf"),
+            "--ocr-profile",
+            profile,
+        ]
+    )
+    active = service.call_args.args[0]
+    assert active.INFERENCE.RENDER_DPI == expected_dpi
+    assert active.PADDLEOCR.PROFILE == OcrProfile(profile)
+    assert active.PADDLEOCR.USE_TEXTLINE_ORIENTATION is False
+    assert active.PADDLEOCR.ENABLE_HPI is True
+    assert active.PADDLEOCR.DET_MODEL_NAME == expected_det
+    assert active.PADDLEOCR.REC_MODEL_NAME == expected_rec
+
+
+@pytest.mark.parametrize(
+    (
+        "dotenv_profile",
+        "cli_profile",
+        "expected_dpi",
+        "expected_profile",
+        "expected_orientation",
+        "expected_hpi",
+    ),
+    [
+        pytest.param(
+            "mobile_fast",
+            None,
+            200,
+            OcrProfile.MOBILE_FAST,
+            False,
+            True,
+            id="implicit-mobile",
+        ),
+        pytest.param(
+            "server_fast",
+            None,
+            300,
+            OcrProfile.SERVER_FAST,
+            False,
+            True,
+            id="implicit-server",
+        ),
+        pytest.param(
+            "default", None, 340, OcrProfile.DEFAULT, True, False, id="implicit-default"
+        ),
+        pytest.param(
+            "mobile_fast",
+            "default",
+            300,
+            OcrProfile.DEFAULT,
+            True,
+            False,
+            id="explicit-default",
+        ),
+        pytest.param(
+            "mobile_fast",
+            "server_fast",
+            300,
+            OcrProfile.SERVER_FAST,
+            False,
+            True,
+            id="explicit-server",
+        ),
+        pytest.param(
+            "mobile_fast",
+            "mobile_fast",
+            200,
+            OcrProfile.MOBILE_FAST,
+            False,
+            True,
+            id="explicit-mobile",
+        ),
+    ],
+)
+def test_predict_layoutlm_profile_and_dotenv_dpi_precedence(
+    service: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dotenv_profile: str,
+    cli_profile: str | None,
+    expected_dpi: int,
+    expected_profile: OcrProfile,
+    expected_orientation: bool,
+    expected_hpi: bool,
+) -> None:
+    values = {
+        **_LEGACY_DOTENV,
+        "PADDLEOCR_PROFILE": dotenv_profile,
+        "INFERENCE_RENDER_DPI": "340",
+    }
+    _write_dotenv(tmp_path, monkeypatch, values)
+    settings = Settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    options = ["predict", "layoutlm", "--pdf", str(tmp_path / "invoice.pdf")]
+    if cli_profile is not None:
+        options.extend(["--ocr-profile", cli_profile])
+    cli.main(options)
+    active = service.call_args.args[0]
+    assert active.INFERENCE.RENDER_DPI == expected_dpi
+    assert active.PADDLEOCR.PROFILE == expected_profile
+    assert active.PADDLEOCR.USE_TEXTLINE_ORIENTATION is expected_orientation
+    assert active.PADDLEOCR.ENABLE_HPI is expected_hpi
+
+
+def test_predict_layoutlm_caller_env_overrides_implicit_fast_profile(
+    service: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    values = {
+        **_LEGACY_DOTENV,
+        "PADDLEOCR_PROFILE": "mobile_fast",
+        "INFERENCE_RENDER_DPI": "340",
+    }
+    _write_dotenv(tmp_path, monkeypatch, values)
+    monkeypatch.setenv("INFERENCE_RENDER_DPI", "320")
+    monkeypatch.setenv("PADDLEOCR_ENABLE_HPI", "false")
+    monkeypatch.setenv("PADDLEOCR_DET_MODEL_NAME", "custom-det")
+    monkeypatch.setenv("PADDLEOCR_REC_MODEL_NAME", "custom-rec")
+    monkeypatch.setenv("PADDLEOCR_USE_TEXTLINE_ORIENTATION", "true")
+    settings = Settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    cli.main(["predict", "layoutlm", "--pdf", str(tmp_path / "invoice.pdf")])
+    active = service.call_args.args[0]
+    assert active.INFERENCE.RENDER_DPI == 320
+    assert active.PADDLEOCR.PROFILE == OcrProfile.MOBILE_FAST
+    assert active.PADDLEOCR.USE_TEXTLINE_ORIENTATION is True
+    assert active.PADDLEOCR.ENABLE_HPI is False
+    assert active.PADDLEOCR.DET_MODEL_NAME == "custom-det"
+    assert active.PADDLEOCR.REC_MODEL_NAME == "custom-rec"
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_det", "expected_rec"),
+    [
+        ("mobile_fast", "PP-OCRv5_mobile_det", "PP-OCRv5_mobile_rec"),
+        ("server_fast", "", ""),
+    ],
+)
+@pytest.mark.parametrize("promote", [False, True], ids=["dotenv", "promoted"])
+def test_download_paddleocr_profile_beats_legacy_dotenv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    expected_det: str,
+    expected_rec: str,
+    promote: bool,
+) -> None:
+    from app.detection.paddleocr import PaddleOCRDetector
+
+    _write_dotenv(tmp_path, monkeypatch, _LEGACY_DOTENV, promote=promote)
+    settings = Settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    configs: list[PaddleOCRConfig] = []
+    monkeypatch.setattr(
+        PaddleOCRDetector,
+        "download_models",
+        lambda self: configs.append(self.config),
+    )
+    cli.main(
+        [
+            "models",
+            "download-paddleocr",
+            "--ocr-profile",
+            profile,
+            "--device",
+            "cpu",
+        ]
+    )
+    active = configs[-1]
+    assert active.PROFILE == OcrProfile(profile)
+    assert active.USE_TEXTLINE_ORIENTATION is False
+    assert active.ENABLE_HPI is True
+    assert active.DET_MODEL_NAME == expected_det
+    assert active.REC_MODEL_NAME == expected_rec
+
+
+def test_env_sample_parses_and_comments_profile_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample_path = Path(__file__).resolve().parents[2] / ".env.sample"
+    text = sample_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    for line in (
+        "PADDLEOCR_PROFILE=default",
+        "# PADDLEOCR_USE_TEXTLINE_ORIENTATION=true",
+        "# PADDLEOCR_DET_MODEL_NAME=",
+        "# PADDLEOCR_REC_MODEL_NAME=",
+        "# PADDLEOCR_ENABLE_HPI=false",
+        "# INFERENCE_RENDER_DPI=300",
+    ):
+        assert line in lines
+    assert "Uncommenting any profile-managed field overrides PADDLEOCR_PROFILE." in text
+    for key in _LEGACY_DOTENV:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(text, encoding="utf-8")
+    settings = Settings()
+    assert settings.PADDLEOCR.PROFILE == OcrProfile.DEFAULT
+    assert settings.PADDLEOCR.USE_TEXTLINE_ORIENTATION is True
+    assert settings.PADDLEOCR.ENABLE_HPI is False
+    assert settings.PADDLEOCR.DET_MODEL_NAME == ""
+    assert settings.PADDLEOCR.REC_MODEL_NAME == ""
+    assert settings.INFERENCE.RENDER_DPI == 300
 
 
 def test_models_download_paddleocr_resolves_profile_and_overrides(

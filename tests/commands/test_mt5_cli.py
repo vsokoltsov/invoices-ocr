@@ -727,3 +727,103 @@ def test_predict_mt5_ocr_profile_and_explicit_overrides(
     assert overridden.PADDLEOCR.ENABLE_HPI is False
     assert overridden.PADDLEOCR.DET_MODEL_NAME == "custom-det"
     assert overridden.PADDLEOCR.REC_MODEL_NAME == "custom-rec"
+
+
+_LEGACY_DOTENV = {
+    "PADDLEOCR_PROFILE": "default",
+    "PADDLEOCR_USE_TEXTLINE_ORIENTATION": "true",
+    "PADDLEOCR_DET_MODEL_NAME": "",
+    "PADDLEOCR_REC_MODEL_NAME": "",
+    "PADDLEOCR_ENABLE_HPI": "false",
+    "INFERENCE_RENDER_DPI": "300",
+}
+
+
+def _write_dotenv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    values: dict[str, str],
+    *,
+    promote: bool = False,
+) -> None:
+    """Write a test dotenv file and optionally export it like uv."""
+    for key in values:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(
+        "".join(f"{key}={value}\n" for key, value in values.items()),
+        encoding="utf-8",
+    )
+    if promote:
+        for key, value in values.items():
+            monkeypatch.setenv(key, value)
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_dpi", "expected_det", "expected_rec"),
+    [
+        ("mobile_fast", 200, "PP-OCRv5_mobile_det", "PP-OCRv5_mobile_rec"),
+        ("server_fast", 300, "", ""),
+    ],
+)
+@pytest.mark.parametrize("promote", [False, True], ids=["dotenv", "promoted"])
+def test_predict_mt5_profile_beats_legacy_dotenv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    expected_dpi: int,
+    expected_det: str,
+    expected_rec: str,
+    promote: bool,
+) -> None:
+    from app.extraction.mt5 import inference as mt5_inference
+
+    _write_dotenv(tmp_path, monkeypatch, _LEGACY_DOTENV, promote=promote)
+    settings = Settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    factory = Mock()
+    factory.return_value.predict_pdf.return_value = {}
+    monkeypatch.setattr(mt5_inference.MT5InferenceService, "from_settings", factory)
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+    cli.main(["predict", "mt5", "--pdf", str(pdf), "--ocr-profile", profile])
+    active = factory.call_args.args[0]
+    assert active.INFERENCE.RENDER_DPI == expected_dpi
+    assert active.PADDLEOCR.PROFILE == OcrProfile(profile)
+    assert active.PADDLEOCR.USE_TEXTLINE_ORIENTATION is False
+    assert active.PADDLEOCR.ENABLE_HPI is True
+    assert active.PADDLEOCR.DET_MODEL_NAME == expected_det
+    assert active.PADDLEOCR.REC_MODEL_NAME == expected_rec
+
+
+def test_predict_mt5_caller_env_overrides_implicit_fast_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.extraction.mt5 import inference as mt5_inference
+
+    values = {
+        **_LEGACY_DOTENV,
+        "PADDLEOCR_PROFILE": "mobile_fast",
+        "INFERENCE_RENDER_DPI": "340",
+    }
+    _write_dotenv(tmp_path, monkeypatch, values)
+    monkeypatch.setenv("INFERENCE_RENDER_DPI", "320")
+    monkeypatch.setenv("PADDLEOCR_ENABLE_HPI", "false")
+    monkeypatch.setenv("PADDLEOCR_DET_MODEL_NAME", "custom-det")
+    monkeypatch.setenv("PADDLEOCR_REC_MODEL_NAME", "custom-rec")
+    monkeypatch.setenv("PADDLEOCR_USE_TEXTLINE_ORIENTATION", "true")
+    settings = Settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    factory = Mock()
+    factory.return_value.predict_pdf.return_value = {}
+    monkeypatch.setattr(mt5_inference.MT5InferenceService, "from_settings", factory)
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+    cli.main(["predict", "mt5", "--pdf", str(pdf)])
+    active = factory.call_args.args[0]
+    assert active.INFERENCE.RENDER_DPI == 320
+    assert active.PADDLEOCR.PROFILE == OcrProfile.MOBILE_FAST
+    assert active.PADDLEOCR.USE_TEXTLINE_ORIENTATION is True
+    assert active.PADDLEOCR.ENABLE_HPI is False
+    assert active.PADDLEOCR.DET_MODEL_NAME == "custom-det"
+    assert active.PADDLEOCR.REC_MODEL_NAME == "custom-rec"

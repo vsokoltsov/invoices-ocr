@@ -459,6 +459,173 @@ def test_predict_script_forwards_directory_batch(tmp_path, stub_uv):
     assert args[args.index("--benchmark-output") + 1] == str(benchmark)
 
 
+_LEGACY_DOTENV = (
+    "PADDLEOCR_PROFILE=mobile_fast\n"
+    "PADDLEOCR_USE_TEXTLINE_ORIENTATION=true\n"
+    "PADDLEOCR_DET_MODEL_NAME=\n"
+    "PADDLEOCR_REC_MODEL_NAME=\n"
+    "PADDLEOCR_ENABLE_HPI=false\n"
+    "INFERENCE_RENDER_DPI=300\n"
+)
+
+
+def test_predict_script_reads_dotenv_profile_for_predict_and_download(
+    tmp_path: Path, stub_uv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in (
+        "PADDLEOCR_PROFILE",
+        "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
+        "PADDLEOCR_DET_MODEL_NAME",
+        "PADDLEOCR_REC_MODEL_NAME",
+        "PADDLEOCR_ENABLE_HPI",
+        "INFERENCE_RENDER_DPI",
+        "INSTALL_OCR_PACKAGES",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / ".env").write_text(_LEGACY_DOTENV, encoding="utf-8")
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+
+    result = _run(
+        "predict.sh",
+        str(pdf),
+        cwd=tmp_path,
+        env={"MODEL_DIR": str(tmp_path / "model")},
+    )
+
+    assert result.returncode == 0, result.stderr
+    args = json.loads(result.stdout)
+    assert args[args.index("--ocr-profile") + 1] == "mobile_fast"
+    for flag in (
+        "--render-dpi",
+        "--ocr-det-model-name",
+        "--ocr-rec-model-name",
+        "--ocr-textline-orientation",
+        "--ocr-enable-hpi",
+    ):
+        assert flag not in args
+    download = next(argv for argv in _logged(stub_uv) if "download-paddleocr" in argv)
+    assert download[download.index("--ocr-profile") + 1] == "mobile_fast"
+    for flag in (
+        "--ocr-det-model-name",
+        "--ocr-rec-model-name",
+        "--ocr-textline-orientation",
+        "--ocr-enable-hpi",
+    ):
+        assert flag not in download
+
+
+def test_predict_script_parses_exported_dotenv_profile(
+    tmp_path: Path, stub_uv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in (
+        "PADDLEOCR_PROFILE",
+        "INSTALL_OCR_PACKAGES",
+        "DOWNLOAD_OCR_MODELS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / ".env").write_text(
+        'export PADDLEOCR_PROFILE="mobile_fast" # selected profile\n',
+        encoding="utf-8",
+    )
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+
+    result = _run(
+        "predict.sh",
+        str(pdf),
+        cwd=tmp_path,
+        env={
+            "MODEL_DIR": str(tmp_path / "model"),
+            "INSTALL_OCR_PACKAGES": "0",
+            "DOWNLOAD_OCR_MODELS": "0",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    args = json.loads(result.stdout)
+    assert args[args.index("--ocr-profile") + 1] == "mobile_fast"
+
+
+def test_predict_script_dotenv_fast_profile_enables_hpi_setup(
+    tmp_path: Path, stub_uv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forbidden = (
+        "PADDLEOCR_PROFILE",
+        "PADDLEOCR_ENABLE_HPI",
+        "PADDLEOCR_USE_TEXTLINE_ORIENTATION",
+        "PADDLEOCR_DET_MODEL_NAME",
+        "PADDLEOCR_REC_MODEL_NAME",
+        "INFERENCE_RENDER_DPI",
+    )
+    for key in forbidden:
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / ".env").write_text(_LEGACY_DOTENV, encoding="utf-8")
+    _write_stub(
+        tmp_path,
+        "uname",
+        'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac',
+    )
+    log = tmp_path / "all.jsonl"
+    monkeypatch.setenv("STUB_ALL_LOG", str(log))
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+
+    result = _run(
+        "predict.sh",
+        str(pdf),
+        cwd=tmp_path,
+        env={
+            "INSTALL_LINUX_PACKAGES": "0",
+            "PADDLEOCR_DEVICE": "cpu",
+            "MISSING_HPI": "1",
+            "MODEL_DIR": str(tmp_path / "model"),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    argvs = [record["argv"] for record in _all_records(log)]
+    assert ["run", "--no-sync", "paddleocr", "install_hpi_deps", "cpu"] in argvs
+    download = next(argv for argv in argvs if "download-paddleocr" in argv)
+    assert download[download.index("--ocr-profile") + 1] == "mobile_fast"
+
+
+def test_predict_script_caller_env_overrides_mobile_profile(
+    tmp_path: Path, stub_uv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"PDF")
+    result = _run(
+        "predict.sh",
+        str(pdf),
+        cwd=tmp_path,
+        env={
+            "MODEL_DIR": str(tmp_path / "model"),
+            "PADDLEOCR_PROFILE": "mobile_fast",
+            "INFERENCE_RENDER_DPI": "320",
+            "PADDLEOCR_ENABLE_HPI": "false",
+            "PADDLEOCR_USE_TEXTLINE_ORIENTATION": "true",
+            "PADDLEOCR_DET_MODEL_NAME": "custom-det",
+            "PADDLEOCR_REC_MODEL_NAME": "custom-rec",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    args = json.loads(result.stdout)
+    assert args[args.index("--ocr-profile") + 1] == "mobile_fast"
+    assert args[args.index("--render-dpi") + 1] == "320"
+    assert "--ocr-textline-orientation" in args
+    assert "--no-ocr-enable-hpi" in args
+    assert args[args.index("--ocr-det-model-name") + 1] == "custom-det"
+    assert args[args.index("--ocr-rec-model-name") + 1] == "custom-rec"
+    download = next(argv for argv in _logged(stub_uv) if "download-paddleocr" in argv)
+    assert download[download.index("--ocr-profile") + 1] == "mobile_fast"
+    assert "--ocr-textline-orientation" in download
+    assert "--no-ocr-enable-hpi" in download
+    assert download[download.index("--ocr-det-model-name") + 1] == "custom-det"
+    assert download[download.index("--ocr-rec-model-name") + 1] == "custom-rec"
+
+
 def _write_stub(tmp_path: Path, name: str, body: str) -> None:
     """Install one shell command stub in tmp_path."""
     path = tmp_path / name

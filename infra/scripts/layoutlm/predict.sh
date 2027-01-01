@@ -80,6 +80,44 @@ resolve_ocr_device() {
     esac
 }
 
+dotenv_value() {
+    local key="$1"
+    local line value
+    [[ -f .env ]] || return 0
+    line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}=" .env |
+        tail -n 1 || true)"
+    value="${line#*=}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    case "${value}" in
+        \"*\"*)
+            value="${value#\"}"
+            value="${value%%\"*}"
+            ;;
+        \'*\'*)
+            value="${value#\'}"
+            value="${value%%\'*}"
+            ;;
+        *)
+            value="${value%%[[:space:]]#*}"
+            value="${value%"${value##*[![:space:]]}"}"
+            ;;
+    esac
+    printf '%s' "${value}"
+}
+
+ocr_profile() {
+    local value="${PADDLEOCR_PROFILE:-}"
+    if [[ -n "${value}" ]]; then
+        printf '%s' "${value}"
+        return 0
+    fi
+    value="$(dotenv_value PADDLEOCR_PROFILE)"
+    case "${value}" in
+        ""|default|DEFAULT|Default) return 0 ;;
+    esac
+    printf '%s' "${value}"
+}
+
 hpi_enabled() {
     local value="${PADDLEOCR_ENABLE_HPI:-}"
     if [[ -n "${value}" ]]; then
@@ -88,10 +126,20 @@ hpi_enabled() {
             *) return 1 ;;
         esac
     fi
-    case "${PADDLEOCR_PROFILE:-}" in
+    local profile
+    profile="$(ocr_profile)"
+    case "${profile}" in
         server_fast|SERVER_FAST|mobile_fast|MOBILE_FAST) return 0 ;;
+        "") value="$(dotenv_value PADDLEOCR_ENABLE_HPI)" ;;
         *) return 1 ;;
     esac
+    if [[ -n "${value}" ]]; then
+        case "${value}" in
+            true|TRUE|True|1|yes|YES) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 1
 }
 
 install_linux_packages
@@ -113,6 +161,7 @@ if [[ -d .venv ]]; then
     export UV_NO_SYNC=1
 fi
 
+profile="$(ocr_profile)"
 input="$1"
 ocr_source="${OCR_SOURCE:-pdf}"
 if [[ "${ocr_source}" != pdf && "${ocr_source}" != docile ]]; then
@@ -237,8 +286,8 @@ fi
 if [[ -n "${INFERENCE_ITEMS_MODEL_NAME:-}" ]]; then
     options+=(--items-model-name "${INFERENCE_ITEMS_MODEL_NAME}")
 fi
-if [[ -n "${PADDLEOCR_PROFILE:-}" ]]; then
-    options+=(--ocr-profile "${PADDLEOCR_PROFILE}")
+if [[ -n "${profile}" ]]; then
+    options+=(--ocr-profile "${profile}")
 fi
 if [[ -n "${INFERENCE_RENDER_DPI:-}" ]]; then
     options+=(--render-dpi "${INFERENCE_RENDER_DPI}")
@@ -382,8 +431,8 @@ raise SystemExit(missing)'
     fi
     if [[ "${DOWNLOAD_OCR_MODELS:-1}" != 0 ]]; then
         download_options=()
-        if [[ -n "${PADDLEOCR_PROFILE:-}" ]]; then
-            download_options+=(--ocr-profile "${PADDLEOCR_PROFILE}")
+        if [[ -n "${profile}" ]]; then
+            download_options+=(--ocr-profile "${profile}")
         fi
         if [[ -n "${PADDLEOCR_LANG:-}" ]]; then
             download_options+=(--ocr-lang "${PADDLEOCR_LANG}")
